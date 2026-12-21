@@ -1,0 +1,129 @@
+// Shopify order-printing app (codename) — Prisma schema
+// SQLite for local dev; switch provider to postgresql + DATABASE_URL for production.
+// PII policy: print history stores order IDs/names and timestamps only — no
+// customer names, addresses, or emails are persisted.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = "file:dev.sqlite"
+}
+
+model Session {
+  id                  String    @id
+  shop                String
+  state               String
+  isOnline            Boolean   @default(false)
+  scope               String?
+  expires             DateTime?
+  accessToken         String
+  userId              BigInt?
+  firstName           String?
+  lastName            String?
+  email               String?
+  accountOwner        Boolean   @default(false)
+  locale              String?
+  collaborator        Boolean?  @default(false)
+  emailVerified       Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+// ---- Order printing domain models (Phase 1) ----
+
+model Shop {
+  id                String          @id @default(cuid())
+  shopDomain        String          @unique
+  planHandle        String          @default("free") // free|starter|growth (Phase 2 billing)
+  // No-code template settings JSON: { logoUrl, storeName, taxNumber,
+  // accentColour, showPrices, showSku, showBarcode, showCodAmount, showNotes,
+  // footerText } — see app/lib/settings.server.ts for defaults.
+  templateSettingsJson String?
+  // Print defaults
+  defaultDocuments  String          @default("packing_slip,invoice") // csv of invoice|packing_slip|pick_list
+  defaultPaperSize  String          @default("a4") // a4|letter|thermal_4x6
+  defaultSort       String          @default("age") // courier|cod|sku|age
+  pickListMode      String          @default("consolidated") // consolidated|per_order
+  printByFulfilment Boolean         @default(false)
+  autoEmailInvoice  Boolean         @default(false) // Phase 2 placeholder toggle
+  installedAt       DateTime        @default(now())
+  uninstalledAt     DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  printJobs         PrintJob[]
+  templatePresets   TemplatePreset[]
+  savedPresets      SavedPreset[]
+}
+
+model PrintJob {
+  id             String         @id @default(cuid())
+  shopId         String
+  shop           Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  documentTypes  String // csv: invoice,packing_slip,pick_list
+  orderIdsJson   String // JSON array of order GIDs in printed order
+  orderCount     Int
+  paperSize      String         @default("a4") // a4|letter|thermal_4x6
+  sortBy         String         @default("age") // courier|cod|sku|age
+  pickListMode   String         @default("consolidated")
+  byFulfilment   Boolean        @default(false)
+  status         String         @default("printed") // printed|reprint
+  isReprint      Boolean        @default(false)
+  createdBy      String? // staff email/name from session when available
+  createdAt      DateTime       @default(now())
+  items          PrintJobItem[]
+
+  @@index([shopId, createdAt])
+}
+
+// One row per printed document — enables one-click reprint of a single
+// order/document after a printer jam without reprinting the whole batch.
+model PrintJobItem {
+  id            String   @id @default(cuid())
+  printJobId    String
+  printJob      PrintJob @relation(fields: [printJobId], references: [id], onDelete: Cascade)
+  orderId       String // gid://shopify/Order/...
+  orderName     String // e.g. #1001 (not PII)
+  documentType  String // invoice|packing_slip|pick_list
+  fulfilmentId  String? // set when printed per-fulfilment (partial shipments)
+  position      Int      @default(0) // position within the collated batch
+  createdAt     DateTime @default(now())
+
+  @@index([printJobId])
+  @@index([orderId])
+}
+
+model TemplatePreset {
+  id           String   @id @default(cuid())
+  shopId       String
+  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name         String
+  documentType String // invoice|packing_slip|pick_list
+  settingsJson String // same shape as Shop.templateSettingsJson
+  isDefault    Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([shopId, documentType])
+}
+
+// Saved print presets, e.g. "Morning COD batch" — one click restores the
+// document set, paper, sort, and filters.
+model SavedPreset {
+  id            String   @id @default(cuid())
+  shopId        String
+  shop          Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name          String
+  documentTypes String // csv
+  paperSize     String   @default("a4")
+  sortBy        String   @default("age")
+  pickListMode  String   @default("consolidated")
+  byFulfilment  Boolean  @default(false)
+  filtersJson   String? // { fulfilmentStatus, payment, search, tag }
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([shopId])
+}

@@ -1,0 +1,117 @@
+import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
+import { authenticate } from "../shopify.server";
+import { MAX_BATCH_SIZE } from "../config/plans";
+import db from "../db.server";
+import { renderBatchDocuments, renderPrintDocument } from "../lib/documents";
+import { fetchOrdersByIds } from "../lib/orders.server";
+import { ensureShop, parseTemplateSettings } from "../lib/settings.server";
+import type { DocumentType, PaperSize, PickListMode, PrintOptions, SortBy } from "../lib/types";
+
+// Print route: receives the batch setup from the orders queue (or a single
+// document reprint from history), records a PrintJob + PrintJobItems, and
+// returns a collated HTML print view that triggers window.print().
+
+const DOCUMENT_TYPES: DocumentType[] = ["invoice", "packing_slip", "pick_list"];
+
+function parseOptions(form: FormData): PrintOptions {
+  const documents = form
+    .getAll("documents")
+    .map(String)
+    .filter((d): d is DocumentType => DOCUMENT_TYPES.includes(d as DocumentType));
+  const paperSize = String(form.get("paperSize") ?? "a4");
+  const sortBy = String(form.get("sortBy") ?? "age");
+  const pickListMode = String(form.get("pickListMode") ?? "consolidated");
+  return {
+    documents: documents.length ? documents : ["packing_slip"],
+    paperSize: (["a4", "letter", "thermal_4x6"].includes(paperSize)
+      ? paperSize
+      : "a4") as PaperSize,
+    sortBy: (["courier", "cod", "sku", "age"].includes(sortBy)
+      ? sortBy
+      : "age") as SortBy,
+    pickListMode: (pickListMode === "per_order"
+      ? "per_order"
+      : "consolidated") as PickListMode,
+    byFulfilment: form.get("byFulfilment") === "on" || form.get("byFulfilment") === "true",
+  };
+}
+
+export const action = async ({ request }: ActionFunctionArgs) => {
+  const { admin, session } = await authenticate.admin(request);
+  const shop = await ensureShop(session.shop);
+  const form = await request.formData();
+  const options = parseOptions(form);
+  const isReprint = form.get("isReprint") === "true";
+  const fulfilmentId = String(form.get("fulfilmentId") ?? "") || null;
+
+  const orderIds = [...new Set(form.getAll("orderIds").map(String))].slice(
+    0,
+    MAX_BATCH_SIZE,
+  );
+  if (orderIds.length === 0) {
+    return new Response("No orders selected.", { status: 400 });
+  }
+
+  const orders = await fetchOrdersByIds(admin, orderIds);
+  if (orders.length === 0) {
+    return new Response("Selected orders could not be loaded from Shopify.", {
+      status: 404,
+    });
+  }
+
+  // Single-document reprint may target one fulfilment of one order.
+  const effectiveOptions: PrintOptions =
+    isReprint && fulfilmentId
+      ? { ...options, byFulfilment: true }
+      : options;
+  let docs = renderBatchDocuments(orders, effectiveOptions, parseTemplateSettings(shop.templateSettingsJson));
+  if (isReprint && fulfilmentId) {
+    docs = docs.filter((d) => d.fulfilmentId === fulfilmentId);
+  }
+  if (docs.length === 0) {
+    return new Response("Nothing to print for this selection.", { status: 400 });
+  }
+
+  const job = await db.printJob.create({
+    data: {
+      shopId: shop.id,
+      documentTypes: options.documents.join(","),
+      orderIdsJson: JSON.stringify(orders.map((o) => o.id)),
+      orderCount: orders.length,
+      paperSize: options.paperSize,
+      sortBy: options.sortBy,
+      pickListMode: options.pickListMode,
+      byFulfilment: effectiveOptions.byFulfilment,
+      status: isReprint ? "reprint" : "printed",
+      isReprint,
+      createdBy: (session as { email?: string | null }).email ?? null,
+      items: {
+        create: docs.map((doc, index) => ({
+          orderId: doc.orderId,
+          orderName: doc.orderName,
+          documentType: doc.documentType,
+          fulfilmentId: doc.fulfilmentId,
+          position: index,
+        })),
+      },
+    },
+  });
+
+  const html = renderPrintDocument(
+    docs,
+    options,
+    parseTemplateSettings(shop.templateSettingsJson),
+    `Print job ${job.id.slice(-6)} — ${orders.length} orders`,
+  );
+  return new Response(html, {
+    headers: { "Content-Type": "text/html; charset=utf-8" },
+  });
+};
+
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  await authenticate.admin(request);
+  return new Response(
+    "Open the orders queue, select orders, and choose Print.",
+    { headers: { "Content-Type": "text/plain; charset=utf-8" } },
+  );
+};

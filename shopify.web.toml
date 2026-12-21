@@ -1,0 +1,7 @@
+name = "React Router"
+roles = ["frontend", "backend"]
+webhooks_path = "/webhooks/app/uninstalled"
+
+[commands]
+predev = "npx --yes prisma@6.19.0 generate"
+dev = "npx --yes prisma@6.19.0 migrate deploy && npm exec react-router dev"

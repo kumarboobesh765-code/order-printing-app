@@ -1,0 +1,99 @@
+# Order Printing App (codename)
+
+The print station for Shopify warehouses: bulk-print up to 500 orders in
+parcel order (pick list first, then packing slip + invoice per order),
+print by fulfilment for partial shipments, and reprint any single document
+in one click. Final brand name TBD at launch — all branding lives in
+`app/config/branding.ts`.
+
+Phase 1 (this build): embedded admin, orders queue with COD/prepaid +
+fulfilment filters, collated print setup (documents, A4/Letter/4×6 thermal,
+sort by courier/COD/SKU/age), consolidated + per-order pick lists, no-code
+templates, print history with single-document reprint, saved presets,
+settings/defaults. Billing, auto-print, and auto-email are Phase 2 (plan
+constants + usage counting already in `app/config/plans.ts`).
+
+## Windows setup (Ajith)
+
+Prereqs: Node 22+ and Shopify CLI (`npm i -g @shopify/cli`), logged in to
+your Partner account.
+
+```powershell
+cd C:\Shopifyapp
+git clone <private-repo-url> order-printing-app
+cd order-printing-app
+npm install
+npx prisma generate
+npx prisma migrate deploy
+npm run dev
+```
+
+On first `npm run dev`, Shopify CLI asks to link/create the app:
+
+- Create a **new app** named **Order Printing Dev** (or link the existing
+  one if already created in the Partner Dashboard).
+- Pick your dev store when prompted and install the app on it.
+- Scopes are read from `shopify.app.toml`:
+  `read_orders, read_products, read_locations, read_fulfillments`.
+  If CLI says the config file is missing, copy the template first:
+  `Copy-Item shopify.app.toml.example shopify.app.toml` then re-run
+  `npm run dev` / `shopify app config link`.
+
+Success looks like: the app opens embedded in your dev store admin with
+Home / Orders queue / Templates / Print history / Settings in the nav, and
+the orders queue lists your dev store orders. Select a few orders → Print →
+a new tab opens with the collated documents and the print dialog.
+
+Later updates:
+
+```powershell
+cd C:\Shopifyapp\order-printing-app
+git pull
+npm install
+npx prisma generate
+npx prisma migrate deploy
+npm run dev
+```
+
+## Config & secrets
+
+- `shopify.app.toml` (linked, contains client_id/URLs) is **gitignored** —
+  it stays on each machine. `shopify.app.toml.example` is the committed
+  template.
+- `.env` is gitignored and created/managed by Shopify CLI during dev.
+  Never commit it, and never paste API secrets into chat.
+- `prisma/dev.sqlite` is gitignored (local dev database).
+
+## Verify locally
+
+```powershell
+npm run test:smoke   # document rendering smoke test with mock orders
+npm run build
+npm run lint
+npm run typecheck
+```
+
+## Structure
+
+- `app/routes/app._index.tsx` — dashboard / onboarding checklist
+- `app/routes/app.orders.tsx` — orders queue + print setup + presets
+- `app/routes/app.print.tsx` — records PrintJob, returns collated print view
+- `app/routes/app.templates.tsx` — no-code template settings + preview
+- `app/routes/app.history.tsx` — print jobs, single-document reprint
+- `app/routes/app.settings.tsx` — print defaults, plan/usage
+- `app/lib/documents.ts` — invoice / packing slip / pick list rendering,
+  print CSS (A4 / Letter / 4×6), barcode + QR placeholders
+- `app/lib/orders.server.ts` — GraphQL order fetching, COD detection
+- `app/config/branding.ts` / `app/config/plans.ts` — brand + pricing config
+- `prisma/schema.prisma` — Shop, PrintJob, PrintJobItem, TemplatePreset,
+  SavedPreset (+ Session). Print history stores order IDs/names only, no
+  customer PII.
+
+## Known Phase 1 limits
+
+- Barcode/QR are deterministic visual placeholders, not scannable codes yet.
+- Print output is browser print (HTML + print CSS), not generated PDF.
+- Orders queue loads the 250 most recent matching orders per view;
+  selection/print batches support up to 500 orders.
+- COD detection is heuristic (gateway names, tags, outstanding amount).
+- No billing/plan gating yet (Phase 2); usage is counted from PrintJob.

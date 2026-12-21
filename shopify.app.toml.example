@@ -1,0 +1,40 @@
+# Shopify app configuration — order-printing-app (codename; final name TBD)
+# On Windows: copy to shopify.app.toml OR run `shopify app config link` and
+# create/link the dev app named "Order Printing Dev". The linked
+# shopify.app.toml (with client_id/URLs) is gitignored and stays local.
+name = "Order Printing Dev"
+client_id = ""
+application_url = "https://example.com" # replaced by Shopify CLI on link/dev
+embedded = true
+
+[access_scopes]
+scopes = "read_orders,read_products,read_locations,read_fulfillments"
+
+[auth]
+redirect_urls = [ "https://example.com/auth/callback" ] # CLI-managed
+
+[webhooks]
+api_version = "2026-10"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = [ "app/uninstalled" ]
+
+  [[webhooks.subscriptions]]
+  topics = [ "app/scopes_update" ]
+  uri = "/webhooks/app/scopes_update"
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/data_request"
+  compliance_topics = [ "customers/data_request" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/redact"
+  compliance_topics = [ "customers/redact" ]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/shop/redact"
+  compliance_topics = [ "shop/redact" ]
+
+[build]
+automatically_update_urls_on_dev = true
