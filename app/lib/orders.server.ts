@@ -27,7 +27,7 @@ const ORDER_FIELDS = `
   totalDiscountsSet { shopMoney { amount } }
   totalPriceSet { shopMoney { amount } }
   totalOutstandingSet { shopMoney { amount } }
-  customer { displayName email }
+  email
   shippingAddress { name address1 address2 city province zip country phone }
   billingAddress { name address1 address2 city province zip country phone }
   shippingLines(first: 5) { nodes { title } }
@@ -94,7 +94,7 @@ interface RawOrder {
   totalDiscountsSet: Money;
   totalPriceSet: Money;
   totalOutstandingSet: Money;
-  customer: { displayName: string; email: string | null } | null;
+  email: string | null;
   shippingAddress: RawAddress | null;
   billingAddress: RawAddress | null;
   shippingLines: { nodes: Array<{ title: string }> };
@@ -186,8 +186,8 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     currency: raw.currencyCode,
     tags: raw.tags,
     note: raw.note,
-    customerName: raw.customer?.displayName ?? raw.shippingAddress?.name ?? null,
-    email: raw.customer?.email ?? null,
+    customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
+    email: raw.email ?? null,
     shippingAddress: formatAddress(raw.shippingAddress),
     billingAddress: formatAddress(raw.billingAddress),
     courier:

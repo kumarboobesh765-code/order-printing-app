@@ -82,7 +82,7 @@ export function qrPlaceholderSvg(value: string, size = 72): string {
       }
     }
   }
-  return `<svg class="qr" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="QR placeholder for ${escapeHtml(value)}" fill="#111">${finder(0, 0)}${finder(cells - 7, 0)}${finder(0, cells - 7)}${rects}</svg>`;
+  return `<svg class="qr" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="Order QR code" fill="#111">${finder(0, 0)}${finder(cells - 7, 0)}${finder(0, cells - 7)}${rects}</svg>`;
 }
 
 export function sortOrders(orders: PrintOrder[], sortBy: SortBy): PrintOrder[] {
