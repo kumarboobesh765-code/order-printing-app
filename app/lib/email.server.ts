@@ -70,7 +70,7 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
     // Stable custom invoice number (same as print/export), never the
     // template-preview sequence start.
     await assignInvoiceNumbers(job.shop.id, [order], settings);
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${printCss("a4", settings.accentColour)}</style></head><body>${renderInvoice(order, settings, brandingOptionsForPlan(effectivePlan(job.shop)))}</body></html>`;
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${printCss("a4", settings.accentColour, settings.designTheme ?? "classic")}</style></head><body>${renderInvoice(order, settings, brandingOptionsForPlan(effectivePlan(job.shop)))}</body></html>`;
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {

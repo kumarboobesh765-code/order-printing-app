@@ -1,6 +1,8 @@
 import db from "../db.server";
+import { applyTemplateTheme } from "./themes";
 import {
   DEFAULT_CUSTOM_TEMPLATES,
+  isDesignThemeId,
   DEFAULT_TEMPLATE_SETTINGS,
   type CustomTemplates,
   type DocumentType,
@@ -34,6 +36,11 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
     return {
       ...DEFAULT_TEMPLATE_SETTINGS,
       ...parsed,
+      designTheme:
+        typeof parsed.designTheme === "string" &&
+        isDesignThemeId(parsed.designTheme)
+          ? parsed.designTheme
+          : DEFAULT_TEMPLATE_SETTINGS.designTheme,
       invoiceNumberStart:
         Number.isFinite(Number(parsed.invoiceNumberStart)) &&
         Number(parsed.invoiceNumberStart) >= 1
@@ -52,7 +59,13 @@ export function templateSettingsFromForm(
 ): TemplateSettings {
   const str = (key: string) => String(form.get(key) ?? "").trim();
   const bool = (key: string) => form.get(key) === "on" || form.get(key) === "true";
+  const designThemeRaw = str("designTheme");
   return {
+    // Gallery theme travels in a hidden field; absent/invalid keeps
+    // the saved theme so older forms never reset the design.
+    designTheme: isDesignThemeId(designThemeRaw)
+      ? designThemeRaw
+      : (existing?.designTheme ?? DEFAULT_TEMPLATE_SETTINGS.designTheme),
     // No-code form doesn't carry custom HTML — preserve what's saved
     // (advanced editor saves via its own intent) so saving settings
     // never wipes merchant templates.
@@ -109,4 +122,15 @@ export function withCustomTemplate(
       [documentType]: { enabled, html: sanitizeCustomHtml(html) },
     },
   };
+}
+
+/** Gallery one-click apply: theme + accent only, everything else
+ *  (store details, toggles, custom Liquid) preserved. */
+export function withDesignTheme(
+  existing: TemplateSettings,
+  themeId: string,
+): TemplateSettings {
+  return isDesignThemeId(themeId)
+    ? applyTemplateTheme(existing, themeId)
+    : existing;
 }

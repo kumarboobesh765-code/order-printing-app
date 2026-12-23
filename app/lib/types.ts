@@ -17,17 +17,78 @@ export const DOCUMENT_TYPES: DocumentType[] = [
 export function isDocumentType(value: string): value is DocumentType {
   return (DOCUMENT_TYPES as string[]).includes(value);
 }
-export type PaperSize = "a4" | "letter" | "thermal_4x6" | "receipt_80mm";
+export type PaperSize =
+  | "a4"
+  | "a5"
+  | "letter"
+  | "legal"
+  | "thermal_4x6"
+  | "label_3x5"
+  | "receipt_80mm"
+  | "receipt_roll"
+  | "thermal_58mm";
 
-export const PAPER_SIZES: PaperSize[] = [
-  "a4",
-  "letter",
-  "thermal_4x6",
-  "receipt_80mm",
+export interface PaperOption {
+  value: PaperSize;
+  /** Short merchant-facing name, e.g. "4×6 thermal label". */
+  label: string;
+  /** Plain-language "use this when…" hint for selects/cards. */
+  hint: string;
+  group: "Office paper" | "Labels" | "Thermal & receipt";
+  /** Printable width in mm — drives preview width + compact layout. */
+  widthMm: number;
+  /** Small/roll formats get the stacked compact document layout. */
+  compact: boolean;
+}
+
+/** Every paper a store can pick, in the order selects show them.
+ *  Stored as plain strings in the DB (defaults, presets, auto-print
+ *  jobs), so adding sizes needs no migration. */
+export const PAPER_OPTIONS: PaperOption[] = [
+  { value: "a4", label: "A4", hint: "Standard office printer", group: "Office paper", widthMm: 210, compact: false },
+  { value: "a5", label: "A5", hint: "Half of A4 — saves paper", group: "Office paper", widthMm: 148, compact: true },
+  { value: "letter", label: "Letter", hint: "US office printer", group: "Office paper", widthMm: 216, compact: false },
+  { value: "legal", label: "Legal", hint: "Long US office paper", group: "Office paper", widthMm: 216, compact: false },
+  { value: "thermal_4x6", label: "4×6 thermal label", hint: "Shipping-label printer", group: "Labels", widthMm: 102, compact: true },
+  { value: "label_3x5", label: "3×5 label", hint: "Small label printer", group: "Labels", widthMm: 76, compact: true },
+  { value: "receipt_80mm", label: "80mm receipt (thermal)", hint: "Counter / POS printer", group: "Thermal & receipt", widthMm: 80, compact: true },
+  { value: "receipt_roll", label: "Receipt roll 76mm (3″)", hint: "3-inch receipt roll", group: "Thermal & receipt", widthMm: 76, compact: true },
+  { value: "thermal_58mm", label: "58mm thermal receipt", hint: "Small POS / Bluetooth printer", group: "Thermal & receipt", widthMm: 58, compact: true },
 ];
+
+export const PAPER_SIZES: PaperSize[] = PAPER_OPTIONS.map((o) => o.value);
 
 export function isPaperSize(value: string): value is PaperSize {
   return (PAPER_SIZES as string[]).includes(value);
+}
+
+export function paperOption(paperSize: string): PaperOption {
+  return PAPER_OPTIONS.find((o) => o.value === paperSize) ?? PAPER_OPTIONS[0];
+}
+
+export function isCompactPaper(paperSize: string): boolean {
+  return paperOption(paperSize).compact;
+}
+
+/** Built-in design themes (template gallery). Stored in
+ *  templateSettingsJson; custom Liquid templates override the theme. */
+export type DesignThemeId =
+  | "classic"
+  | "modern"
+  | "bold"
+  | "compact_thermal"
+  | "elegant";
+
+export const DESIGN_THEME_IDS: DesignThemeId[] = [
+  "classic",
+  "modern",
+  "bold",
+  "compact_thermal",
+  "elegant",
+];
+
+export function isDesignThemeId(value: string): value is DesignThemeId {
+  return (DESIGN_THEME_IDS as string[]).includes(value);
 }
 export type SortBy = "courier" | "cod" | "sku" | "age";
 export type PickListMode = "consolidated" | "per_order";
@@ -111,6 +172,8 @@ export const DEFAULT_CUSTOM_TEMPLATES: CustomTemplates = {
 };
 
 export interface TemplateSettings {
+  /** Gallery design applied to built-in documents (all document types). */
+  designTheme: DesignThemeId;
   customTemplates: CustomTemplates;
   logoUrl: string;
   storeName: string;
@@ -135,6 +198,7 @@ export interface TemplateSettings {
 }
 
 export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
+  designTheme: "classic",
   customTemplates: {
     invoice: { enabled: false, html: "" },
     packing_slip: { enabled: false, html: "" },

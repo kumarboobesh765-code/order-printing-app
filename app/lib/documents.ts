@@ -11,7 +11,10 @@ import {
   renderCustomTemplate,
   type TemplateContext,
 } from "./custom-template.ts";
+import { themeCss } from "./themes.ts";
+import { paperOption, PAPER_OPTIONS } from "./types.ts";
 import type {
+  DesignThemeId,
   DocumentType,
   PaperSize,
   PrintLineItem,
@@ -468,7 +471,7 @@ export function renderCustomDocument(
       brandingOpts.showAppBranding !== false
         ? `<div class="printed-with" style="text-align:center;color:#8a909c;font-size:0.8em;margin-top:12px">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>`
         : "";
-    return `<section class="doc doc-custom doc-${documentType}">${html}${brandingFooter}</section>`;
+    return `<section class="doc doc-custom doc-${documentType} theme-${settings.designTheme ?? "classic"}">${html}${brandingFooter}</section>`;
   } catch (error) {
     console.error(
       `Custom ${documentType} template failed, using built-in design:`,
@@ -579,7 +582,7 @@ export function renderCreditNote(
   if (custom) return custom;
   const totals = creditNoteTotals(order, refund);
   const refundSettings = { ...settings, showPrices: true };
-  return `<section class="doc doc-credit-note">
+  return `<section class="doc doc-credit-note theme-${settings.designTheme ?? "classic"}">
     ${docHeader("Credit Note", order, settings, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, order.invoiceNumber ? `Against invoice ${order.invoiceNumber}` : "")}
     <div class="refund-banner">REFUND — ${formatMoney(refund.totalRefunded, order.currency)} returned to customer</div>
     <div class="addresses">
@@ -606,7 +609,7 @@ export function renderInvoice(
   const custom = renderCustomDocument("invoice", order, settings, brandingOpts);
   if (custom) return custom;
   const totals = invoiceTotals(order);
-  return `<section class="doc doc-invoice">
+  return `<section class="doc doc-invoice theme-${settings.designTheme ?? "classic"}">
     ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, settings) ? `Invoice ${invoiceNumberFor(order, settings)}` : "")}
     ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">
@@ -653,7 +656,7 @@ export function renderPackingSlip(
       ? `Courier: ${order.courier}`
       : "";
   const slipSettings = { ...settings, showPrices: false };
-  return `<section class="doc doc-packing-slip">
+  return `<section class="doc doc-packing-slip theme-${settings.designTheme ?? "classic"}">
     ${docHeader("Packing Slip", order, settings, subtitle, brandingOpts)}
     ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
@@ -673,7 +676,7 @@ export function renderPickListPerOrder(
   const totalUnits = order.items.reduce((sum, i) => sum + i.quantity, 0);
   const custom = renderCustomDocument("pick_list", order, settings, brandingOpts);
   if (custom) return custom;
-  return `<section class="doc doc-pick-list">
+  return `<section class="doc doc-pick-list theme-${settings.designTheme ?? "classic"}">
     ${docHeader("Pick List", order, settings, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
     ${paymentBanner(order, settings)}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
@@ -716,7 +719,7 @@ export function renderPickListConsolidated(
       </tr>`,
     )
     .join("");
-  return `<section class="doc doc-pick-list">
+  return `<section class="doc doc-pick-list theme-${settings.designTheme ?? "classic"}">
     <header class="doc-header">
       <div class="store-block">
         ${settings.logoUrl && brandingOpts.showMerchantLogo !== false ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
@@ -743,13 +746,62 @@ export function renderPickListConsolidated(
 
 const PAPER_CSS: Record<PaperSize, { page: string; margin: string; fontSize: string }> = {
   a4: { page: "A4", margin: "14mm", fontSize: "13px" },
+  a5: { page: "A5", margin: "10mm", fontSize: "12px" },
   letter: { page: "Letter", margin: "0.55in", fontSize: "13px" },
+  legal: { page: "Legal", margin: "0.55in", fontSize: "13px" },
   thermal_4x6: { page: "4in 6in", margin: "4mm", fontSize: "11px" },
+  label_3x5: { page: "3in 5in", margin: "3mm", fontSize: "10.5px" },
   receipt_80mm: { page: "80mm auto", margin: "3mm", fontSize: "11px" },
+  receipt_roll: { page: "76mm auto", margin: "3mm", fontSize: "11px" },
+  thermal_58mm: { page: "58mm auto", margin: "2mm", fontSize: "10px" },
 };
 
-export function printCss(paperSize: PaperSize, accentColour: string): string {
-  const paper = PAPER_CSS[paperSize];
+/** Compact stacked layout for small/roll papers (A5, labels, thermal,
+ *  receipt): one column, tighter spacing, big COD amount survives. */
+function compactPaperCss(): string {
+  const sel = (suffix: string) =>
+    PAPER_OPTIONS.filter((o) => o.compact)
+      .map((o) => `body.paper-${o.value} ${suffix}`)
+      .join(", ");
+  return `
+    ${sel(".doc")} { padding: 0; }
+    ${sel(".doc-header")} { gap: 10px; padding-bottom: 7px; margin-bottom: 8px; border-bottom-width: 2px; }
+    ${sel(".logo")} { max-height: 30px; max-width: 110px; margin-bottom: 3px; }
+    ${sel(".store")} { font-size: 1.1em; }
+    ${sel(".doc-title h1")} { font-size: 1.15em; }
+    ${sel(".order-name")} { font-size: 1.1em; }
+    ${sel(".cod")} { padding: 8px; gap: 8px; margin: 8px 0; border-left-width: 5px; }
+    ${sel(".cod-amount")} { font-size: 1.6em; }
+    ${sel(".prepaid")} { padding: 5px 8px; margin: 8px 0; }
+    ${sel(".addresses")} { flex-direction: column; gap: 8px; margin-bottom: 8px; }
+    ${sel(".address")} { padding: 7px 9px; }
+    ${sel("table.items thead th")} { padding: 5px 5px; }
+    ${sel("table.items tbody td")} { padding: 5px; }
+    ${sel(".sku")} { white-space: normal; overflow-wrap: anywhere; }
+    ${sel("table.totals")} { width: 100%; }
+    ${sel(".codes")} { gap: 14px; }
+    ${sel(".barcode")} { max-width: 58mm; height: auto; }
+    ${sel(".qr")} { width: 56px; height: 56px; }
+    ${sel(".doc-footer")} { margin-top: 10px; padding-top: 8px; }
+    /* 58mm is the narrowest roll: stack the header, shrink codes so
+       nothing clips off the printable width. */
+    body.paper-thermal_58mm .doc-header { flex-direction: column; gap: 4px; }
+    body.paper-thermal_58mm .doc-title { text-align: left; }
+    body.paper-thermal_58mm .cod-amount { font-size: 1.35em; }
+    body.paper-thermal_58mm .barcode { max-width: 42mm; }
+    body.paper-thermal_58mm .qr { width: 44px; height: 44px; }
+    body.paper-thermal_58mm .codes { gap: 8px; flex-wrap: wrap; }
+    body.paper-label_3x5 .barcode { max-width: 50mm; }
+    body.paper-a5 .addresses { flex-direction: row; }
+  `;
+}
+
+export function printCss(
+  paperSize: PaperSize,
+  accentColour: string,
+  themeId: DesignThemeId = "classic",
+): string {
+  const paper = PAPER_CSS[paperSize] ?? PAPER_CSS.a4;
   const accent = /^#[0-9a-fA-F]{3,8}$/.test(accentColour) ? accentColour : "#111827";
   return `
     @page { size: ${paper.page}; margin: ${paper.margin}; }
@@ -808,26 +860,8 @@ export function printCss(paperSize: PaperSize, accentColour: string): string {
     .no-print { margin: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .no-print button { font-size: 15px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 8px; background: ${accent}; color: #fff; cursor: pointer; }
     @media print { .no-print { display: none; } }
-    /* 4x6 thermal + 80mm receipt: compact, stacked, big COD amount survives. */
-    body.paper-thermal_4x6 .doc , body.paper-receipt_80mm .doc { padding: 0; }
-    body.paper-thermal_4x6 .doc-header , body.paper-receipt_80mm .doc-header { gap: 10px; padding-bottom: 7px; margin-bottom: 8px; border-bottom-width: 2px; }
-    body.paper-thermal_4x6 .logo , body.paper-receipt_80mm .logo { max-height: 30px; max-width: 110px; margin-bottom: 3px; }
-    body.paper-thermal_4x6 .store , body.paper-receipt_80mm .store { font-size: 1.1em; }
-    body.paper-thermal_4x6 .doc-title h1 , body.paper-receipt_80mm .doc-title h1 { font-size: 1.15em; }
-    body.paper-thermal_4x6 .order-name , body.paper-receipt_80mm .order-name { font-size: 1.1em; }
-    body.paper-thermal_4x6 .cod , body.paper-receipt_80mm .cod { padding: 8px; gap: 8px; margin: 8px 0; border-left-width: 5px; }
-    body.paper-thermal_4x6 .cod-amount , body.paper-receipt_80mm .cod-amount { font-size: 1.6em; }
-    body.paper-thermal_4x6 .prepaid , body.paper-receipt_80mm .prepaid { padding: 5px 8px; margin: 8px 0; }
-    body.paper-thermal_4x6 .addresses , body.paper-receipt_80mm .addresses { flex-direction: column; gap: 8px; margin-bottom: 8px; }
-    body.paper-thermal_4x6 .address , body.paper-receipt_80mm .address { padding: 7px 9px; }
-    body.paper-thermal_4x6 table.items thead th , body.paper-receipt_80mm table.items thead th { padding: 5px 5px; }
-    body.paper-thermal_4x6 table.items tbody td , body.paper-receipt_80mm table.items tbody td { padding: 5px; }
-    body.paper-thermal_4x6 .sku , body.paper-receipt_80mm .sku { white-space: normal; overflow-wrap: anywhere; }
-    body.paper-thermal_4x6 table.totals , body.paper-receipt_80mm table.totals { width: 100%; }
-    body.paper-thermal_4x6 .codes , body.paper-receipt_80mm .codes { gap: 14px; }
-    body.paper-thermal_4x6 .barcode , body.paper-receipt_80mm .barcode { max-width: 58mm; height: auto; }
-    body.paper-thermal_4x6 .qr , body.paper-receipt_80mm .qr { width: 56px; height: 56px; }
-    body.paper-thermal_4x6 .doc-footer , body.paper-receipt_80mm .doc-footer { margin-top: 10px; padding-top: 8px; }
+    ${compactPaperCss()}
+    ${themeCss(themeId, accent)}
   `;
 }
 
@@ -930,12 +964,12 @@ export function renderPrintDocument(
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
-<style>${printCss(options.paperSize, settings.accentColour)}</style>
+<style>${printCss(options.paperSize, settings.accentColour, settings.designTheme ?? "classic")}</style>
 </head>
-<body class="paper-${options.paperSize}">
+<body class="paper-${options.paperSize} theme-${settings.designTheme ?? "classic"}">
 <div class="no-print">
   <button onclick="window.print()">Print ${docs.length} document${docs.length === 1 ? "" : "s"}</button>
-  <span>Paper: ${options.paperSize === "thermal_4x6" ? "4×6 thermal" : options.paperSize === "receipt_80mm" ? "80mm receipt" : options.paperSize.toUpperCase()} — check printer paper size matches.</span>
+  <span>Paper: ${paperOption(options.paperSize).label} — check printer paper size matches.</span>
 </div>
 ${docs.map((d) => d.html).join("\n")}
 <script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 350); });</script>

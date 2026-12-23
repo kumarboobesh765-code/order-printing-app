@@ -18,7 +18,7 @@ import {
 } from "../lib/autoprint.server";
 import { retryDueInvoiceEmails } from "../lib/email.server";
 import { PrintForm } from "../components/print-form";
-import { disabledProp, loadingProp } from "../components/ui";
+import { disabledProp, loadingProp, paperLabel } from "../components/ui";
 
 // Print Station (all plans, incl. Free): leave this page open in
 // the warehouse. New
@@ -199,7 +199,13 @@ export default function StationPage() {
             <s-button variant="secondary" href="/app/settings">
               Open settings
             </s-button>
-          ) : null}
+          ) : (
+            <s-text color="subdued">
+              Paper size and documents come from Settings → Auto-print.
+              Using a label or receipt printer? Pick 4×6, 80mm or 58mm
+              there and new orders will match it automatically.
+            </s-text>
+          )}
           {feedback ? <s-banner tone="success">{feedback}</s-banner> : null}
           {failed.length > 0 ? (
             <s-banner tone="critical" heading="Some jobs need attention">
@@ -223,7 +229,7 @@ export default function StationPage() {
                   justifyContent="space-between"
                 >
                   <s-text>
-                    {job.orderName} · {job.documentTypes} · {job.paperSize}
+                    {job.orderName} · {job.documentTypes.replace(/_/g, " ")} · {paperLabel(job.paperSize)}
                     {job.attempts > 1 ? ` · attempt ${job.attempts}` : ""}
                   </s-text>
                   <s-badge

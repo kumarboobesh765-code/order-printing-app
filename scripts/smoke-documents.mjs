@@ -233,8 +233,8 @@ assert.ok(!noPrices.includes('class="barcode"'));
 assert.ok(noPrices.includes("COD — COLLECT"), "COD amount still shown without prices");
 
 // Thermal compact variant is keyed off the body paper class.
-assert.ok(thermal.includes('class="paper-thermal_4x6"'));
-assert.ok(html.includes('class="paper-a4"'));
+assert.ok(thermal.includes('class="paper-thermal_4x6 theme-classic"'));
+assert.ok(html.includes('class="paper-a4 theme-classic"'));
 assert.ok(printCss("thermal_4x6", "#111827").includes("body.paper-thermal_4x6 .addresses"));
 console.log("design/banner/totals/thermal assertions passed");
 
@@ -365,7 +365,7 @@ console.log("invoice totals reconciliation passed");
 // 80mm receipt paper.
 const receipt = renderPrintDocument(docs, { ...options, paperSize: "receipt_80mm" }, settings, "Receipt");
 assert.ok(receipt.includes("size: 80mm auto"), "80mm page size");
-assert.ok(receipt.includes('class="paper-receipt_80mm"'));
+assert.ok(receipt.includes('class="paper-receipt_80mm theme-classic"'));
 assert.ok(receipt.includes("80mm receipt"), "receipt paper label");
 assert.ok(printCss("receipt_80mm", "#111827").includes("body.paper-receipt_80mm .addresses"));
 console.log("80mm receipt paper passed");
@@ -699,3 +699,123 @@ assert.equal(zipView.getUint16(zip.length - 22 + 10, true), 2, "zip entry count"
 const zipText = new TextDecoder().decode(zip);
 assert.ok(zipText.includes("index.html") && zipText.includes("1001-invoice.html"), "zip filenames present");
 console.log("competitor-gap assertions passed");
+
+// --- All paper sizes + 5 free design themes + gallery apply ---
+import {
+  PAPER_OPTIONS,
+  PAPER_SIZES,
+  isCompactPaper,
+  isPaperSize,
+  paperOption,
+} from "../app/lib/types.ts";
+import {
+  TEMPLATE_THEMES,
+  applyTemplateTheme,
+  themeById,
+  themeCss,
+} from "../app/lib/themes.ts";
+import { renderPickListConsolidated } from "../app/lib/documents.ts";
+
+assert.deepEqual(PAPER_SIZES, [
+  "a4", "a5", "letter", "legal", "thermal_4x6", "label_3x5",
+  "receipt_80mm", "receipt_roll", "thermal_58mm",
+], "all paper sizes present in select order");
+assert.equal(new Set(PAPER_SIZES).size, PAPER_SIZES.length, "paper values unique");
+for (const option of PAPER_OPTIONS) {
+  assert.ok(option.label && option.hint && option.widthMm > 0, `${option.value} has label/hint/width`);
+  assert.equal(isPaperSize(option.value), true);
+}
+assert.equal(isPaperSize("tabloid"), false);
+assert.equal(paperOption("nonsense").value, "a4", "unknown paper falls back to A4 label");
+assert.equal(isCompactPaper("thermal_58mm"), true);
+assert.equal(isCompactPaper("a5"), true);
+assert.equal(isCompactPaper("a4"), false);
+
+const EXPECTED_PAGE = {
+  a4: "A4", a5: "A5", letter: "Letter", legal: "Legal",
+  thermal_4x6: "4in 6in", label_3x5: "3in 5in",
+  receipt_80mm: "80mm auto", receipt_roll: "76mm auto",
+  thermal_58mm: "58mm auto",
+};
+for (const [paper, size] of Object.entries(EXPECTED_PAGE)) {
+  const css = printCss(paper, "#111827");
+  assert.ok(css.includes(`@page { size: ${size};`), `${paper} @page size ${size}`);
+  if (isCompactPaper(paper)) {
+    assert.ok(css.includes(`body.paper-${paper} .addresses`), `${paper} compact stacked layout`);
+    assert.ok(css.includes(`body.paper-${paper} .cod-amount`), `${paper} compact COD amount`);
+  }
+  const doc = renderPrintDocument(docs, { ...options, paperSize: paper }, settings, "Paper");
+  assert.ok(doc.includes(`class="paper-${paper} theme-classic"`), `${paper} body class`);
+  assert.ok(doc.includes(`Paper: ${paperOption(paper).label}`), `${paper} merchant label`);
+}
+assert.ok(printCss("thermal_58mm", "#111827").includes("body.paper-thermal_58mm .doc-header { flex-direction: column"),
+  "58mm stacks header");
+assert.ok(printCss("a5", "#111827").includes("body.paper-a5 .addresses { flex-direction: row"),
+  "A5 keeps side-by-side addresses");
+console.log("all paper sizes assertions passed");
+
+// Gallery: exactly 5 free themes, distinct accents/designs.
+assert.equal(TEMPLATE_THEMES.length, 5, "5 free default templates");
+assert.deepEqual(TEMPLATE_THEMES.map((t) => t.name),
+  ["Classic", "Modern Minimal", "Bold Header", "Compact Thermal", "Elegant Serif"]);
+assert.ok(TEMPLATE_THEMES.every((t) => t.free && t.tagline && t.bestFor), "themes free with guidance");
+assert.equal(new Set(TEMPLATE_THEMES.map((t) => t.accentColour)).size, 5, "distinct theme accents");
+assert.equal(themeById("nonsense").id, "classic", "unknown theme falls back to Classic");
+
+// Every theme separately designs every document type.
+for (const theme of TEMPLATE_THEMES) {
+  const themed = applyTemplateTheme(settings, theme.id);
+  assert.equal(themed.designTheme, theme.id);
+  assert.equal(themed.accentColour, theme.accentColour);
+  const rendered = {
+    invoice: renderInvoice(codOrder, themed),
+    packing_slip: renderPackingSlip(codOrder, themed),
+    pick_list: renderPickListPerOrder(codOrder, themed),
+    consolidated: renderPickListConsolidated([codOrder, prepaidOrder], themed),
+    credit_note: renderCreditNote(refundedOrder, refund, themed),
+  };
+  for (const [doc, html] of Object.entries(rendered)) {
+    assert.ok(html.includes(`theme-${theme.id}`), `${theme.id} class on ${doc}`);
+    assert.ok(html.length > 200, `${theme.id} ${doc} renders`);
+  }
+  const css = printCss(theme.recommendedPaper, themed.accentColour, theme.id);
+  assert.ok(css.includes(`.doc.theme-${theme.id}:not(.doc-custom) .doc-header`),
+    `${theme.id} header design in print CSS`);
+  assert.ok(css.includes(`.doc.theme-${theme.id}:not(.doc-custom) table.items`),
+    `${theme.id} items design in print CSS`);
+  assert.ok(themeCss(theme.id, themed.accentColour).includes(theme.accentColour),
+    `${theme.id} CSS uses its accent`);
+}
+// Themes are visually distinct, not recolours of one another.
+assert.ok(themeCss("bold", "#b91c1c").includes("background: #111827"), "bold dark header block");
+assert.ok(themeCss("elegant", "#7c5c2e").includes("Georgia"), "elegant serif");
+assert.ok(themeCss("compact_thermal", "#111111").includes("monospace"), "compact monospace");
+assert.ok(themeCss("modern", "#2563eb").includes("border-radius: 14px"), "modern rounded cards");
+
+// Gallery apply preserves merchant setup + custom Liquid, and an
+// enabled custom template still overrides the theme.
+const merchantSettings = {
+  ...settings,
+  storeName: "Merchant Store",
+  bankDetails: "Bank: Example",
+  invoiceNumberPrefix: "INV-",
+  customTemplates: {
+    ...settings.customTemplates,
+    invoice: { enabled: true, html: "<h1>CUSTOM {{ order.name }}</h1>" },
+  },
+};
+const applied = applyTemplateTheme(merchantSettings, "elegant");
+assert.equal(applied.storeName, "Merchant Store", "apply keeps store details");
+assert.equal(applied.bankDetails, "Bank: Example", "apply keeps bank details");
+assert.equal(applied.invoiceNumberPrefix, "INV-", "apply keeps numbering");
+assert.equal(applied.customTemplates.invoice.html, "<h1>CUSTOM {{ order.name }}</h1>",
+  "apply keeps custom Liquid");
+const customOverTheme = renderInvoice(codOrder, applied);
+assert.ok(customOverTheme.includes("CUSTOM #1001"), "custom Liquid overrides theme");
+assert.ok(customOverTheme.includes("doc-custom"), "custom doc marked for CSS exclusion");
+assert.ok(renderPackingSlip(codOrder, applied).includes("theme-elegant"),
+  "non-custom docs use the theme");
+// Recolouring after apply keeps the design, changes the accent.
+const recoloured = { ...applied, accentColour: "#0f766e" };
+assert.ok(printCss("a4", recoloured.accentColour, recoloured.designTheme).includes("#0f766e"));
+console.log("template gallery/theme assertions passed");

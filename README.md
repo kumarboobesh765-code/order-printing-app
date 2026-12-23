@@ -86,7 +86,10 @@ npm run typecheck
 - `app/routes/app._index.tsx` — dashboard / onboarding checklist
 - `app/routes/app.orders.tsx` — orders queue + print setup + presets
 - `app/routes/app.print.tsx` — records PrintJob, returns collated print view
-- `app/routes/app.templates.tsx` — no-code template settings + preview
+- `app/routes/app.templates.tsx` — 3-step setup: free design gallery
+  (Classic / Modern Minimal / Bold Header / Compact Thermal / Elegant
+  Serif, one-click apply, live mini previews), store details, paper +
+  live preview; custom HTML/Liquid editor below
 - `app/routes/app.history.tsx` — print jobs, single-document reprint
 - `app/routes/app.settings.tsx` — print defaults, plan/usage
 - `app/lib/documents.ts` — invoice / packing slip / pick list rendering,
@@ -160,6 +163,7 @@ npm run typecheck
 
 - Print output is browser print (HTML + print CSS), not generated PDF.
 - Orders queue cursor-paginates (250/page) up to 500 matching orders;
-  selection/print batches support up to 500 orders. Paper sizes: A4,
-  Letter, 4x6 thermal, 80mm receipt.
+  selection/print batches support up to 500 orders. Paper sizes: A4, A5, Letter, Legal, 4x6 thermal label, 3x5 label,
+  80mm receipt, 76mm receipt roll, 58mm thermal (compact stacked
+  layout on small/roll formats).
 - COD detection is heuristic (gateway names, tags, outstanding amount).

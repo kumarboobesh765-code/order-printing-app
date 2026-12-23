@@ -1,3 +1,5 @@
+import { PAPER_OPTIONS, paperOption } from "../lib/types";
+
 // Shared presentation helpers for the admin pages (Polaris web components).
 //
 // React 18 renders boolean props on custom elements as attributes with the
@@ -63,9 +65,22 @@ export function formatMoney(
 }
 
 export function paperLabel(paperSize: string): string {
-  if (paperSize === "thermal_4x6") return "4×6 thermal";
-  if (paperSize === "receipt_80mm") return "80mm receipt";
-  return paperSize.toUpperCase();
+  return paperOption(paperSize).label;
+}
+
+/** Every paper size as select options, grouped by plain-language
+ *  labels with a "use this when" hint — same list everywhere
+ *  (orders, settings, templates preview, station). */
+export function PaperOptions() {
+  return (
+    <>
+      {PAPER_OPTIONS.map((option) => (
+        <s-option key={option.value} value={option.value}>
+          {option.label} — {option.hint}
+        </s-option>
+      ))}
+    </>
+  );
 }
 
 export function documentLabel(documentType: string): string {

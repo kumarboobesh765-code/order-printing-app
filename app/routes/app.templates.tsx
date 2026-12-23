@@ -4,7 +4,7 @@ import type {
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { Form, useActionData, useLoaderData } from "react-router";
+import { Form, useActionData, useFetcher, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
@@ -28,7 +28,14 @@ import {
   parseTemplateSettings,
   templateSettingsFromForm,
   withCustomTemplate,
+  withDesignTheme,
 } from "../lib/settings.server";
+import {
+  TEMPLATE_THEMES,
+  applyTemplateTheme,
+  themeById,
+} from "../lib/themes";
+import { isCompactPaper, paperOption } from "../lib/types";
 import type {
   CustomTemplates,
   DocumentType,
@@ -37,7 +44,7 @@ import type {
   TemplateSettings,
 } from "../lib/types";
 import { eventChecked, eventValue } from "../lib/events";
-import { checkedProp } from "../components/ui";
+import { PaperOptions, checkedProp } from "../components/ui";
 
 // Sample order for the live preview. Fixed date so server and client render
 // the same preview HTML (no hydration drift).
@@ -142,6 +149,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "save");
   const existing = parseTemplateSettings(shop.templateSettingsJson);
+
+  if (intent === "apply-theme") {
+    const settings = withDesignTheme(
+      existing,
+      String(form.get("designTheme") ?? "classic"),
+    );
+    await db.shop.update({
+      where: { id: shop.id },
+      data: { templateSettingsJson: JSON.stringify(settings) },
+    });
+    return { previewHtml: null, saved: true, intent };
+  }
 
   if (intent === "save-custom" || intent === "reset-custom") {
     const doc = String(form.get("customDocumentType") ?? "invoice");
@@ -261,6 +280,8 @@ const PRESET_LABELS: Record<string, string> = {
 
 function savedMessage(intent: string | undefined): string {
   switch (intent) {
+    case "apply-theme":
+      return "Design applied — every document now uses it.";
     case "save-preset":
       return "Preset saved.";
     case "delete-preset":
@@ -292,6 +313,17 @@ export default function TemplatesPage() {
     data.settings.customTemplates,
   );
   const customIntentRef = useRef<HTMLInputElement>(null);
+  const themeFetcher = useFetcher<typeof action>();
+
+  // One-click gallery apply: preview updates instantly from local
+  // state, save happens in the background via fetcher.
+  const applyTheme = (themeId: (typeof TEMPLATE_THEMES)[number]["id"]) => {
+    setSettings((prev) => applyTemplateTheme(prev, themeId));
+    const formData = new FormData();
+    formData.set("intent", "apply-theme");
+    formData.set("designTheme", themeId);
+    themeFetcher.submit(formData, { method: "post" });
+  };
 
   // s-button has no name/value form submission, so the intent travels in a
   // hidden input whose DOM value the clicked button sets synchronously
@@ -338,12 +370,16 @@ export default function TemplatesPage() {
             financialStatus: "PAID",
             tags: [],
           };
-    const thermal = previewPaper === "thermal_4x6" || previewPaper === "receipt_80mm";
+    const compact = isCompactPaper(previewPaper);
+    const previewWidth = Math.min(
+      794,
+      Math.round(paperOption(previewPaper).widthMm * 3.78),
+    );
     return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour)}
+<head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour, settings.designTheme)}
   body { background: #e8eaee; padding: 18px 12px; }
-  .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: ${thermal ? "14px" : "30px 34px"}; max-width: ${thermal ? "384px" : "794px"}; margin: 0 auto 18px; }
+  .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: ${compact ? "14px" : "30px 34px"}; max-width: ${previewWidth}px; margin: 0 auto 18px; }
   .doc:last-child { margin-bottom: 0; }
 </style></head>
 <body class="paper-${previewPaper}">
@@ -378,24 +414,130 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
           : customDoc === "credit_note"
             ? renderCreditNote(sample, sample.refunds[0], settings, brandingOpts)
             : renderPickListPerOrder(sample, settings, brandingOpts));
-    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour)}
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour, settings.designTheme)}
   body { background: #e8eaee; padding: 18px 12px; }
   .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: 30px 34px; max-width: 794px; margin: 0 auto; }
 </style></head><body class="paper-${previewPaper}">${rendered}</body></html>`;
   }, [customDoc, customDrafts, settings, previewPayment, previewPaper, data.appBranding, data.merchantLogo]);
 
+  // Mini live previews for the gallery cards: the real invoice
+  // renderer with each theme applied to the merchant's own details.
+  const galleryPreviews = useMemo(() => {
+    const sample: PrintOrder =
+      previewPayment === "cod"
+        ? SAMPLE_ORDER
+        : { ...SAMPLE_ORDER, isCod: false, codAmount: null, financialStatus: "PAID", tags: [] };
+    return Object.fromEntries(
+      TEMPLATE_THEMES.map((theme) => {
+        const themed = {
+          ...applyTemplateTheme(settings, theme.id),
+          storeName: settings.storeName || "Your Store",
+          customTemplates: {
+            invoice: { enabled: false, html: "" },
+            packing_slip: { enabled: false, html: "" },
+            pick_list: { enabled: false, html: "" },
+            credit_note: { enabled: false, html: "" },
+          },
+        };
+        const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(theme.recommendedPaper, themed.accentColour, theme.id)}
+  body { background: #fff; padding: 10px; zoom: 0.52; }
+  .doc { margin: 0 auto; max-width: 720px; }
+</style></head><body class="paper-${theme.recommendedPaper}">${renderInvoice(sample, themed, { showAppBranding: data.appBranding, showMerchantLogo: data.merchantLogo })}</body></html>`;
+        return [theme.id, html];
+      }),
+    ) as Record<string, string>;
+  }, [settings, previewPayment, data.appBranding, data.merchantLogo]);
+
   return (
     <s-page heading="Templates" inlineSize="large">
+      <s-section heading="Make your documents yours — in 3 easy steps">
+        <s-stack direction="block" gap="small-200">
+          <s-paragraph>
+            <strong>1.</strong> Pick a free design below.{" "}
+            <strong>2.</strong> Add your store name and tax number.{" "}
+            <strong>3.</strong> Choose your paper, check the preview, and
+            save. The defaults already work — most stores finish in a
+            minute, no code needed.
+          </s-paragraph>
+          <s-text color="subdued">
+            Currently using: <strong>{themeById(settings.designTheme).name}</strong>
+            {themeFetcher.state !== "idle" ? " · saving design…" : ""}
+          </s-text>
+        </s-stack>
+      </s-section>
+
+      <s-section
+        heading="Step 1 — Choose a design (all 5 free)"
+        subheading="One click applies the design to invoices, packing slips, pick lists and credit notes. Your store details stay as they are, and you can recolour it in Step 2."
+      >
+        <s-grid
+          gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 230px), 1fr))"
+          gap="base"
+          alignItems="start"
+        >
+          {TEMPLATE_THEMES.map((theme) => {
+            const isActive = settings.designTheme === theme.id;
+            return (
+              <div
+                key={theme.id}
+                style={{
+                  border: isActive ? "2px solid #008060" : "1px solid #d4d7dd",
+                  borderRadius: 12,
+                  padding: 12,
+                  background: isActive ? "#f2f8f5" : "#fff",
+                  boxSizing: "border-box",
+                  minWidth: 0,
+                }}
+              >
+                <s-stack direction="block" gap="small-200">
+                  <iframe
+                    title={`${theme.name} design preview`}
+                    srcDoc={galleryPreviews[theme.id]}
+                    style={{
+                      width: "100%",
+                      height: 240,
+                      border: "1px solid #d4d7dd",
+                      borderRadius: 8,
+                      background: "#fff",
+                      pointerEvents: "none",
+                    }}
+                  />
+                  <s-stack
+                    direction="inline"
+                    gap="small-100"
+                    alignItems="center"
+                    justifyContent="space-between"
+                  >
+                    <s-text type="strong">{theme.name}</s-text>
+                    <s-badge tone={isActive ? "success" : "info"}>
+                      {isActive ? "In use" : "Free"}
+                    </s-badge>
+                  </s-stack>
+                  <s-text>{theme.tagline}</s-text>
+                  <s-text color="subdued">{theme.bestFor}</s-text>
+                  <s-button
+                    type="button"
+                    variant={isActive ? "secondary" : "primary"}
+                    onClick={() => applyTheme(theme.id)}
+                  >
+                    {isActive ? "Applied ✓" : `Use ${theme.name}`}
+                  </s-button>
+                </s-stack>
+              </div>
+            );
+          })}
+        </s-grid>
+      </s-section>
       <s-grid
         gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 380px), 1fr))"
         gap="base"
         alignItems="start"
       >
-        <s-section heading="No-code template settings">
+        <s-section heading="Step 2 — Your store details">
           <s-stack direction="block" gap="base">
             <s-paragraph>
-              Applies to invoices, packing slips, pick lists, and credit notes. No HTML or
-              Liquid needed — the preview updates as you type.
+              These details appear on every document. No HTML or Liquid
+              needed — the preview in Step 3 updates as you type.
             </s-paragraph>
             {data.appBranding ? (
               <s-banner tone="info" heading="Free plan branding">
@@ -409,6 +551,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
             ) : null}
             <Form method="post">
               <input ref={intentRef} type="hidden" name="intent" value="save" />
+              <input type="hidden" name="designTheme" value={settings.designTheme} />
               <s-stack direction="block" gap="base">
                 <s-text-field
                   label="Store name"
@@ -622,12 +765,12 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
           </s-stack>
         </s-section>
 
-        <s-section heading="Live preview">
+        <s-section heading="Step 3 — Paper & preview">
           <s-stack direction="block" gap="base">
             <s-paragraph>
-              Sample order {SAMPLE_ORDER.name} — invoice first, then packing
-              slip. Updates instantly, nothing is saved until you click Save
-              template.
+              Pick the paper your printer uses, then check the sample
+              invoice and packing slip. Design choices save instantly;
+              store details save with the Save button in Step 2.
             </s-paragraph>
             <s-grid
               gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 160px), 1fr))"
@@ -644,18 +787,19 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                 <s-option value="prepaid">Prepaid</s-option>
               </s-select>
               <s-select
-                label="Paper"
+                label="Paper size"
                 value={previewPaper}
                 onChange={(e) =>
                   setPreviewPaper(eventValue(e) as PaperSize)
                 }
               >
-                <s-option value="a4">A4</s-option>
-                <s-option value="letter">Letter</s-option>
-                <s-option value="thermal_4x6">4×6 thermal</s-option>
-                  <s-option value="receipt_80mm">80mm receipt</s-option>
+                <PaperOptions />
               </s-select>
             </s-grid>
+            <s-text color="subdued">
+              {paperOption(previewPaper).label}: {paperOption(previewPaper).hint}.
+              Set this as your everyday paper in Settings → Print defaults.
+            </s-text>
             <iframe
               title="Template live preview — sample invoice and packing slip"
               srcDoc={previewHtml}

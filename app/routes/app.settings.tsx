@@ -12,7 +12,9 @@ import { PLANS } from "../config/plans";
 import { effectivePlan } from "../lib/billing.server";
 import db from "../db.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
+import { isPaperSize } from "../lib/types";
 import {
+  PaperOptions,
   UsageMeter,
   checkedProp,
   eventChecked,
@@ -21,7 +23,7 @@ import {
 
 function validPaper(value: FormDataEntryValue | null): string {
   const v = String(value ?? "a4");
-  return ["a4", "letter", "thermal_4x6", "receipt_80mm"].includes(v) ? v : "a4";
+  return isPaperSize(v) ? v : "a4";
 }
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -150,15 +152,12 @@ export default function SettingsPage() {
                 gap="base"
               >
                 <s-select
-                  label="Default paper"
+                  label="Default paper size"
                   name="paperSize"
                   value={paperSize}
                   onChange={(e) => setPaperSize(eventValue(e))}
                 >
-                  <s-option value="a4">A4</s-option>
-                  <s-option value="letter">Letter</s-option>
-                  <s-option value="thermal_4x6">4×6 thermal</s-option>
-                  <s-option value="receipt_80mm">80mm receipt</s-option>
+                  <PaperOptions />
                 </s-select>
                 <s-select
                   label="Default sort"
@@ -253,15 +252,12 @@ export default function SettingsPage() {
               gap="base"
             >
               <s-select
-                label="Auto-print paper"
+                label="Auto-print paper size"
                 name="autoPrintPaperSize"
                 value={autoPrintPaperSize}
                 onChange={(e) => setAutoPrintPaperSize(eventValue(e))}
               >
-                <s-option value="a4">A4</s-option>
-                <s-option value="letter">Letter</s-option>
-                <s-option value="thermal_4x6">4×6 thermal</s-option>
-                  <s-option value="receipt_80mm">80mm receipt</s-option>
+                  <PaperOptions />
               </s-select>
               <s-select
                 label="Auto-print orders"

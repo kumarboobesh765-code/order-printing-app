@@ -99,7 +99,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8" /><title>${escapeHtml(doc.orderName)} — ${escapeHtml(doc.documentType.replaceAll("_", " "))}</title>
-<style>${printCss(options.paperSize, settings.accentColour)}</style></head>
+<style>${printCss(options.paperSize, settings.accentColour, settings.designTheme ?? "classic")}</style></head>
 <body class="paper-${options.paperSize}">${doc.html}</body>
 </html>`;
     entries.push({ name: filename, data: encoder.encode(html) });

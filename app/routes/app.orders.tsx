@@ -24,9 +24,11 @@ import {
   fulfilmentTone,
   indeterminateProp,
   loadingProp,
+  PaperOptions,
   paperLabel,
   statusLabel,
 } from "../components/ui";
+import { isPaperSize } from "../lib/types";
 import type {
   DocumentType,
   PaperSize,
@@ -99,7 +101,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     })),
     defaults: {
       documents: shop.defaultDocuments.split(",") as DocumentType[],
-      paperSize: shop.defaultPaperSize as PaperSize,
+      paperSize: (isPaperSize(shop.defaultPaperSize) ? shop.defaultPaperSize : "a4") as PaperSize,
       sortBy: shop.defaultSort as SortBy,
       pickListMode: shop.pickListMode as PickListMode,
       byFulfilment: shop.printByFulfilment,
@@ -130,7 +132,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           name,
           documentTypes:
             form.getAll("documents").join(",") || "packing_slip,invoice",
-          paperSize: String(form.get("paperSize") ?? "a4"),
+          paperSize: isPaperSize(String(form.get("paperSize") ?? "a4")) ? String(form.get("paperSize")) : "a4",
           sortBy: String(form.get("sortBy") ?? "age"),
           pickListMode: String(form.get("pickListMode") ?? "consolidated"),
           byFulfilment: form.get("byFulfilment") === "on",
@@ -215,6 +217,30 @@ export default function OrdersPage() {
     setSortBy(preset.sortBy as SortBy);
     setPickListMode(preset.pickListMode as PickListMode);
     setByFulfilment(preset.byFulfilment);
+  };
+
+  // One-click print setups for common store jobs — no need to touch
+  // every control. Merchants can still tweak anything afterwards.
+  const QUICK_SETUPS: Array<{
+    label: string;
+    hint: string;
+    documents: DocumentType[];
+    paperSize: PaperSize;
+    sortBy: SortBy;
+    pickListMode: PickListMode;
+  }> = [
+    { label: "📦 Parcel pack", hint: "Slip + invoice · A4", documents: ["packing_slip", "invoice"], paperSize: "a4", sortBy: "age", pickListMode: "consolidated" },
+    { label: "🏷️ Thermal labels", hint: "Slip + invoice · 4×6", documents: ["packing_slip", "invoice"], paperSize: "thermal_4x6", sortBy: "age", pickListMode: "consolidated" },
+    { label: "🧾 Receipt printer", hint: "Invoice · 80mm", documents: ["invoice"], paperSize: "receipt_80mm", sortBy: "age", pickListMode: "consolidated" },
+    { label: "🗂️ Pick & pack batch", hint: "Pick list + slip + invoice · A4", documents: ["pick_list", "packing_slip", "invoice"], paperSize: "a4", sortBy: "sku", pickListMode: "consolidated" },
+    { label: "💵 COD first", hint: "Slip + invoice · COD parcels first", documents: ["packing_slip", "invoice"], paperSize: "a4", sortBy: "cod", pickListMode: "consolidated" },
+  ];
+  const applyQuickSetup = (setup: (typeof QUICK_SETUPS)[number]) => {
+    setDocuments(setup.documents);
+    setPaperSize(setup.paperSize);
+    setSortBy(setup.sortBy);
+    setPickListMode(setup.pickListMode);
+    setPresetId("");
   };
 
   const selectableCount = Math.min(data.orders.length, MAX_BATCH_SIZE);
@@ -302,10 +328,30 @@ export default function OrdersPage() {
         {(printing) => (
           <>
             <s-section
-              heading="Print setup"
-              subheading="Documents print collated in parcel order, pick list first."
+              heading="Step 1 — Print setup"
+              subheading="Pick a quick setup or choose documents and paper. Everything prints collated in parcel order, pick list first."
             >
               <s-stack gap="base">
+                <s-stack gap="small-100">
+                  <s-text type="strong">Quick setup — one click</s-text>
+                  <s-stack direction="inline" gap="small-100">
+                    {QUICK_SETUPS.map((setup) => (
+                      <s-button
+                        key={setup.label}
+                        type="button"
+                        variant="secondary"
+                        onClick={() => applyQuickSetup(setup)}
+                      >
+                        {setup.label}
+                      </s-button>
+                    ))}
+                  </s-stack>
+                  <s-text color="subdued">
+                    Then just tick orders below and press Print. Change any
+                    detail afterwards if you need to.
+                  </s-text>
+                </s-stack>
+                <s-divider />
                 <s-grid
                   gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))"
                   gap="base"
@@ -332,15 +378,12 @@ export default function OrdersPage() {
                     ))}
                   </s-stack>
                   <s-select
-                    label="Paper"
+                    label="Paper size"
                     name="paperSize"
                     value={paperSize}
                     onChange={(e) => setPaperSize(eventValue(e) as PaperSize)}
                   >
-                    <s-option value="a4">A4</s-option>
-                    <s-option value="letter">Letter</s-option>
-                    <s-option value="thermal_4x6">4×6 thermal</s-option>
-                    <s-option value="receipt_80mm">80mm receipt</s-option>
+                    <PaperOptions />
                   </s-select>
                   <s-select
                     label="Sort parcels by"
@@ -450,7 +493,7 @@ export default function OrdersPage() {
             </s-section>
 
             <s-section
-              heading={`Orders (${data.orders.length})`}
+              heading={`Step 2 — Select orders (${data.orders.length})`}
               subheading={
                 data.orders.length > 0
                   ? `${selected.size} selected for this batch`
