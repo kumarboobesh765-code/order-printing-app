@@ -43,6 +43,9 @@ export interface SavedPrintPreset {
 export const PRINT_DIALOG_GROUP_ORDER: DocumentType[] = [
   "packing_slip",
   "invoice",
+  "receipt",
+  "proforma",
+  "delivery_note",
   "pick_list",
   "credit_note",
 ];
@@ -75,8 +78,10 @@ export function printButtonLabel(
  * How many documents the batch will produce, mirroring the renderer
  * (renderBatchDocumentsWithFailures):
  * - combined (consolidated) pick list: once per pick-list template;
- * - per-order pick list / invoice: once per order per template;
- * - packing slip: per order, or per fulfilment when "Only print
+ * - per-order pick list / invoice / receipt / proforma: once per
+ *   order per template;
+ * - packing slip / delivery note: per order, or per fulfilment
+ *   when "Only print
  *   shipped items" (byFulfilment) is on and the order has
  *   fulfilments;
  * - credit note: per refund per template — orders without refunds
@@ -109,7 +114,17 @@ export function countPrintDocuments(
           : orders.length;
         break;
       case "invoice":
+      case "receipt":
+      case "proforma":
         count += orders.length;
+        break;
+      case "delivery_note":
+        count += setup.byFulfilment
+          ? orders.reduce(
+              (sum, order) => sum + Math.max(1, order.fulfilmentCount || 0),
+              0,
+            )
+          : orders.length;
         break;
     }
   }

@@ -10,7 +10,8 @@ Phases 1–4 are built (see the phase notes below): embedded admin with a
 single Shopify admin menu (`s-app-nav` — Home / Orders / Templates /
 Print history / Print station / Plans / Settings, no in-app sidebar),
 Orders with COD/prepaid + fulfilment filters, collated print setup
-(documents incl. credit notes, all paper sizes, sort by courier/COD/SKU/
+(documents incl. receipts, proformas, delivery notes and credit
+notes, all paper sizes, sort by courier/COD/SKU/
 age, print by fulfilment), consolidated + per-order pick lists, template
 gallery + named custom-template library, print history with
 single-document reprint on every plan, draft-order
@@ -151,8 +152,12 @@ Render auto-deploys `main`.
 - `app/routes/cron.email-retry.tsx` — `GET /cron/email-retry` (Bearer
   `CRON_SECRET`)
 - `app/lib/documents.ts` — invoice / packing slip / pick list / credit
-  note rendering (several templates per order), print CSS (all paper
-  sizes, every design scoped per document), real Code128 barcode + QR
+  note / receipt / proforma / delivery note rendering (several
+  templates per order), print CSS (all paper sizes, every design
+  scoped per document, repeated table headers), real Code128 + QR
+- `app/lib/document-snapshot.ts` / `issued-documents.server.ts` —
+  issued invoice/credit-note snapshots (exact data, correction
+  versions, one credit note per shop+refund, redact scrubbing)
 - `app/lib/printable-templates.ts` — shared printable-template
   registry (`listPrintableTemplates`), selection validation/defaults
 - `app/lib/css-scope.ts` — scopes a custom template's `<style>` to its
@@ -166,9 +171,12 @@ Render auto-deploys `main`.
   config (support email is env, not branding)
 - `prisma/schema.prisma` — Shop (settings/plan), PrintJob +
   PrintJobItem (history; order IDs/names + staff `createdBy` email
-  only, no customer PII), TemplatePreset, SavedPreset, AutoPrintJob,
-  InvoiceEmailJob (customer email only until the invoice is sent),
-  InvoiceNumberAssignment (+ Session).
+  only), TemplatePreset, SavedPreset, AutoPrintJob, InvoiceEmailJob
+  (customer email only until the invoice is sent),
+  InvoiceNumberAssignment, Document (generated files + canonical
+  issued invoice/credit notes) and DocumentSnapshot (exact issued
+  data incl. customer details as issued; scrubbed on
+  customers/redact, cascaded on shop/redact) (+ Session).
 
 ## Phase 2 (billing, auto-print, auto-email)
 
@@ -232,10 +240,14 @@ Render auto-deploys `main`.
 - Credit notes: orders with refunds show a Refunded badge in the
   queue; tick "Credit note (refunds)" in print setup to print one
   credit note per refund (items/shipping/tax rows reconcile to
-  Shopify's total refunded). Custom Liquid template supported.
+  Shopify's total refunded, incl. partial and shipping-only refunds
+  and tax-inclusive orders). Each credit note is numbered
+  `CN-<refund id>`, linked to the original invoice number (allocated
+  if the credit note is the first issued document), and unique per
+  shop+refund in the DB. Custom Liquid template supported.
   Reprintable from Print history like any document.
 - Draft orders: `/app/drafts` lists open / invoice-sent drafts and
-  prints invoice / packing slip for them. Draft invoices are titled
+  prints proforma / invoice / packing slip for them. Draft invoices are titled
   "Draft invoice" with the draft name and never get (or consume) a
   custom invoice number. Needs the
   `read_draft_orders` scope: add it in a NEW app version in the Dev
@@ -247,16 +259,18 @@ Render auto-deploys `main`.
   Counts against plan usage like printing and is recorded in history.
 - Custom invoice numbering + bank details: Templates settings
   (prefix, sequence start, bank transfer details). Numbers allocate
-  once per issued order on first invoice print/export (drafts are
-  skipped) and stay stable on reprints
+  once per issued order on first invoice/credit-note issue (drafts
+  and proformas never get or consume a number; receipts and delivery
+  notes only reference an already-issued number) and stay stable on
+  reprints
   (`InvoiceNumberAssignment` table; migration
   `20261223190000_invoice_numbering`). Bank details print on invoices.
 
 ## Multi-template print/export (Task 1, 2026-12-23)
 
 - `listPrintableTemplates(settings)` (`app/lib/printable-templates.ts`)
-  is the shared registry: every gallery design for invoice / packing
-  slip / pick list / credit note (`builtin:invoice:classic`, …) plus
+  is the shared registry: every gallery design for every document
+  type (`builtin:invoice:classic`, `builtin:receipt:modern`, …) plus
   every custom library template (`custom:<libraryId>`), each
   `{id, name, documentType, kind, enabled}`. Enabled = shown when
   printing (Task 2, below).
@@ -271,7 +285,8 @@ Render auto-deploys `main`.
   from the browser is never accepted.
 - Collation: combined pick lists print once per selected pick-list
   template before the orders; per order the order is pick list
-  (per-order mode), packing slip, invoice, credit note. Built-in
+  (per-order mode), packing slip, delivery note, invoice, receipt,
+  proforma, credit note. Built-in
   theme CSS and custom `<style>` are scoped per document. The same
   assigned invoice number shows on every invoice template, and usage
   counts orders, not documents/templates.
@@ -402,11 +417,15 @@ Render auto-deploys `main`.
   IDs/names in print history + auto-print queue + invoice numbering,
   staff email in `PrintJob.createdBy`, customer email in
   `InvoiceEmailJob` only until the invoice is sent (cleared on send,
-  terminal failure, uninstall, customer redact), Shopify session data,
-  and Print-station localStorage. Order/customer details are fetched
-  from Shopify at print/export/email time and not persisted beyond
-  those records. Final name, support address and legal review are
-  still pending before launch.
+  terminal failure, uninstall, customer redact), issued
+  invoice/credit-note snapshots (exact issued data incl. customer
+  details; scrubbed on customers/redact, deleted on shop/redact),
+  generated PDF/ZIP files (retention-deleted; deleted for redacted
+  orders), Shopify session data, and Print-station localStorage.
+  Other order/customer details are fetched from Shopify at
+  print/export/email time and not persisted beyond those records.
+  Final name, support address and legal review are still pending
+  before launch.
 - `SUPPORT_EMAIL` env var is the only source of the support address
   (landing, privacy, Settings). Missing/invalid (including
   `example.*` placeholders): no address shown, clear setup warning in
@@ -480,11 +499,14 @@ in `app/routes/webhooks.*.tsx`, all HMAC-verified via
   emails, marks the shop uninstalled.
 - `app/scopes_update` — updates the stored session scopes.
 - `customers/data_request` — logs how many pending invoice-email jobs
-  are held for the customer (no customer names/addresses are stored).
-- `customers/redact` — deletes the customer's invoice-email jobs and
-  related auto-print/print-history entries for the listed orders.
+  are held for the customer.
+- `customers/redact` — deletes the customer's invoice-email jobs,
+  related auto-print/print-history entries and generated files for
+  the listed orders, and scrubs customer data from issued
+  invoice/credit-note snapshots (amounts/items kept).
 - `shop/redact` — deletes the shop record (cascades to settings,
-  history, queues, presets, invoice numbers) and sessions.
+  history, queues, presets, invoice numbers, documents and
+  snapshots) and sessions.
 
 Verify the compliance-topic subscriptions are present in the Dev
 Dashboard app configuration before launch; only `orders/create` is
@@ -497,3 +519,49 @@ self-registered by the app.
 - Documents page: search/status/download (1-hour signed links)/retry/resend invoice email; print history linked inside.
 - Storage interface: S3-compatible (`S3_BUCKET/S3_ENDPOINT/S3_REGION/S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY`, e.g. R2) or local `DOCUMENT_STORAGE_DIR` dev fallback (ephemeral on Render).
 - Retention: Settings days (default 30), daily cleanup in worker. Remote template images: HTTPS only, private IPs blocked, 2MB/5s limits, no network in Chromium.
+
+## Documents Phase 2: receipt/proforma/delivery, pick list, snapshots (2026-12-23)
+
+- New document types through the existing template system: receipt
+  (paid/partial/COD/due from Shopify received/outstanding amounts),
+  proforma invoice (payment request, bank details, never an invoice
+  number — drafts included) and delivery note (no prices, signature
+  lines, per-fulfilment with print-by-fulfilment). All five built-in
+  designs, Settings show/default visibility (shops configured before
+  these types see only their current design for each new type),
+  print-dialog grouping/counting, custom-template library + starters
+  and `{{ document_type }}` / `{{ order.amount_paid }}` /
+  `{{ order.original_invoice_number }}` variables. Receipts/delivery
+  notes reference an already-issued invoice number only; printing
+  one never allocates a number.
+- Pick lists (per-order + consolidated) show the product image,
+  product barcode (Code128; SKU fallback), and fulfilment location
+  when Shopify assigns one, sorted by SKU/name/location (Templates
+  setting). Same SKU at two locations stays two consolidated lines.
+  Image/barcode/location come from the full by-ID GraphQL query only
+  (`image`, `variant { barcode image }`,
+  `fulfillmentOrders { assignedLocation }`); the light queue query
+  is unchanged. Needs the already-requested `read_products` /
+  `read_fulfillments` scopes; missing image/barcode/location renders
+  a placeholder/dash, never a broken document.
+- Issued invoice/credit-note snapshots (`DocumentSnapshot`, migration
+  `20261223233000_documents_phase2_snapshots`, idempotent): printing,
+  ZIP export, PDF generation or invoice email issues the document
+  and stores its exact order/refund, template, settings and branding
+  under a canonical `Document` row (`kind=issued`). One credit note
+  per shop+refund is a DB unique constraint; invoices are canonical
+  per order+template. History reprints (and PDF retry / email resend)
+  render the linked snapshot, so later order/template edits —
+  including a now-broken custom template — never change a reprint.
+  Issuing again after an edit is a correction: a new snapshot
+  version under the same document (Documents page lists issued
+  documents + version; history shows `issued vN`). Unchanged
+  re-issues reuse the latest version. Generated-file retention never
+  deletes issued rows/snapshots.
+- Checks in the build VM: smoke/lint/build/typecheck pass.
+  `prisma generate` is still network-blocked there (ECONNRESET), so
+  the local Prisma client is stale; new delegates are accessed via
+  narrow local interfaces (same runtime client) and typecheck is
+  zero. The migration + snapshot DB paths still need a live run
+  (Render/CI generate the client and `prisma migrate deploy` runs on
+  deploy) — not yet live-verified.

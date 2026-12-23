@@ -24,7 +24,7 @@ import {
   withTemplateShowSettings,
 } from "../lib/printable-templates";
 import { renderTemplatePreviewHtml } from "../lib/documents";
-import { isPaperSize } from "../lib/types";
+import { isDocumentType, isPaperSize } from "../lib/types";
 import {
   PageIntro,
   PaperOptions,
@@ -108,7 +108,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // fields the submitted form actually carries.
   const data: Record<string, unknown> = {};
   if (form.has("paperSize")) {
-    const documents = form.getAll("documents").map(String);
+    const documents = form.getAll("documents").map(String).filter(isDocumentType);
     data.defaultDocuments = documents.length
       ? documents.join(",")
       : "packing_slip,invoice";
@@ -232,6 +232,9 @@ export default function SettingsPage() {
                     ["pick_list", "Pick list"],
                     ["packing_slip", "Packing slip"],
                     ["invoice", "Invoice"],
+                    ["receipt", "Receipt"],
+                    ["proforma", "Proforma invoice"],
+                    ["delivery_note", "Delivery note"],
                     ["credit_note", "Credit note (refunds)"],
                   ] as const
                 ).map(([doc, label]) => (
@@ -302,7 +305,6 @@ export default function SettingsPage() {
               <s-text-field
                 label="Delete generated PDF files after (days)"
                 name="documentRetentionDays"
-                type="number"
                 value={String(d.documentRetentionDays ?? 30)}
                 details="Ordinary generated files only. Default 30 days."
               />

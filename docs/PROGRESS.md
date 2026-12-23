@@ -146,3 +146,60 @@ PDFs + background jobs, with paid-service prices for approval).
 
 ## Phase 1 (2026-12-23, code only — no paid services)
 Built: pg-boss queue, worker entry, Chromium PDF renderer, Document model+migration, Documents page, signed downloads, storage interface (S3/local), retention cleanup, Orders PDF buttons, system Noto fonts via Docker, SSRF guards. NOT provisioned: paid Render worker (needs ~2GB/$25 approval), R2 bucket, live PDF test (no Chromium/DB in VM; prisma generate still network-blocked, typecheck stale-client errors). Next: approve worker cost or test locally with Chromium+Postgres, then 500-order background test.
+
+## Documents Phase 2 (2026-12-23, code only — not pushed, not live)
+
+Built in small commits on top of Documents Phase 1 (PDFs):
+1. Receipt / proforma / delivery note through the existing template
+   system: 5 built-in designs each, Settings show/default visibility
+   (shops configured before these types see only their current design
+   for each new type; applying a theme does not show all designs),
+   print-dialog grouping/counting, custom-template library + starters,
+   batch collation (packing, delivery, invoice, receipt, proforma,
+   credit), delivery note per fulfilment, proforma on Drafts.
+   Numbering: drafts/proformas never get or consume an invoice
+   number; receipt/delivery only reference an already-issued number;
+   invoice/credit note allocate (credit note links to the original
+   invoice, numbered `CN-<refund id>`).
+2. Pick list product image, product barcode (Code128, SKU fallback),
+   fulfilment location when assigned, sort by SKU/name/location
+   (Templates setting; same SKU at two locations = two consolidated
+   lines). Full by-ID GraphQL only (`image`, `variant { barcode
+   image }`, `fulfillmentOrders { assignedLocation }`); light queue
+   query unchanged. Uses already-requested read_products /
+   read_fulfillments scopes.
+3. Issued invoice/credit-note snapshots: `DocumentSnapshot` model +
+   idempotent migration `20261223233000_documents_phase2_snapshots`;
+   canonical issued `Document` rows (`kind=issued`, `issuedKey`,
+   version); one credit note per shop+refund via DB unique
+   constraint (only issued credit notes set `refundId`). Print / ZIP
+   export / PDF / invoice email issue snapshots; history reprints,
+   PDF retry and email resend render the exact snapshot (later
+   order/template edits, incl. a broken custom template, cannot
+   change a reprint; deleted orders reprint from snapshot).
+   Corrections = issuing again after an edit creates a new snapshot
+   version under the same document; unchanged re-issues reuse the
+   latest version. Documents page lists issued documents/versions;
+   history shows `issued vN`. customers/redact scrubs snapshot
+   customer data and deletes generated files for listed orders;
+   shop/redact cascades via Shop/Document. Generated-file retention
+   never deletes issued rows/snapshots. No billing/plan/claim changes.
+4. README/privacy/landing/this file updated (snapshots store customer
+   data as issued — privacy draft says so).
+
+Checks (2026-12-23, build VM): `npm run test:smoke` pass (incl.
+partial/shipping-only refund, discount, tax-inclusive, edited-order
+snapshot, scrub, override, 40-item multi-page assertions),
+`npm run lint` pass, `npm run build` pass, `npm run typecheck`
+pass (zero). `npx prisma generate` still fails in the VM
+(ECONNRESET, engine download network-blocked) and the local Prisma
+client is stale; new delegates are accessed through narrow local
+interfaces (same runtime client), which is why typecheck is zero
+despite the stale client. NOT live-verified: migration deploy,
+snapshot DB paths, pick-list image/barcode/location GraphQL fields,
+and reprint-from-snapshot on the dev store. Next: push (Ajith
+approval), confirm Render deploy + migration, then live-check
+receipt/proforma/delivery print, pick list with a real product
+image/barcode/location, credit note against an invoice, edit order
++ template then reprint from history (must be unchanged), print
+again (corrected v2), and customers/redact scrubbing.

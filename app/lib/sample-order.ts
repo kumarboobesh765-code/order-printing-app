@@ -37,6 +37,8 @@ export const SAMPLE_ORDER: PrintOrder = {
       title: "Cotton T-Shirt",
       variantTitle: "Size M / Black",
       sku: "TEE-M-BLK",
+      barcode: "8901234567890",
+      locationName: "Main warehouse",
       quantity: 2,
       unitPrice: "699.00",
       lineTotal: "1398.00",
@@ -45,6 +47,8 @@ export const SAMPLE_ORDER: PrintOrder = {
       title: "Canvas Tote",
       variantTitle: null,
       sku: "TOTE-01",
+      barcode: "8901234567891",
+      locationName: "Main warehouse",
       quantity: 1,
       unitPrice: "101.00",
       lineTotal: "101.00",
@@ -76,6 +80,8 @@ export const SAMPLE_ORDER: PrintOrder = {
   totalShipping: "49.00",
   totalDiscounts: "100.00",
   taxesIncluded: false,
+  amountPaid: "0.00",
+  amountOutstanding: "1448.00",
   total: "1448.00",
 };
 

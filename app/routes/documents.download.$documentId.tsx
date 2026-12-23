@@ -7,7 +7,17 @@ import { getStorage, verifyDownloadToken } from "../lib/storage.server";
 export const loader = async ({ params, request }: LoaderFunctionArgs) => {
   const url = new URL(request.url);
   const token = url.searchParams.get("token") ?? "";
-  const doc = await db.document.findUnique({ where: { id: params.documentId ?? "" } });
+  // Narrow interface: generated Prisma client in the build VM is
+  // stale (engine download network-blocked); Render/CI generate it.
+  const downloadDb = db as unknown as {
+    document: {
+      findUnique: (args: unknown) => Promise<{
+        id: string; shopId: string; status: string; fileKey: string | null;
+        contentType: string; fileName: string | null;
+      } | null>;
+    };
+  };
+  const doc = await downloadDb.document.findUnique({ where: { id: params.documentId ?? "" } });
   if (!doc || doc.status !== "ready" || !doc.fileKey) return new Response("Document not found or not ready.", { status: 404 });
   if (!verifyDownloadToken(doc.id, doc.shopId, token)) return new Response("This download link has expired. Open Documents in the app for a new link.", { status: 403 });
   const data = await getStorage().get(doc.fileKey);

@@ -24,6 +24,23 @@ interface AdminClient {
   ) => Promise<Response>;
 }
 
+// Full line-item fields, shared by order / fulfilment / refund lines.
+// Image + variant barcode feed the pick list; they are deliberately
+// NOT in the light queue query below (250-order pages stay lean).
+const LINE_ITEM_FIELDS = `
+  id
+  title
+  variantTitle
+  sku
+  quantity
+  image { url altText }
+  variant { barcode image { url altText } }
+  originalUnitPriceSet { shopMoney { amount } }
+  discountedUnitPriceSet { shopMoney { amount } }
+  discountedTotalSet { shopMoney { amount } }
+  originalTotalSet { shopMoney { amount } }
+`;
+
 const ORDER_FIELDS = `
   id
   name
@@ -40,21 +57,20 @@ const ORDER_FIELDS = `
   totalDiscountsSet { shopMoney { amount } }
   totalPriceSet { shopMoney { amount } }
   totalOutstandingSet { shopMoney { amount } }
+  totalReceivedSet { shopMoney { amount } }
   taxesIncluded
   email
   shippingAddress { name address1 address2 city province zip country phone }
   billingAddress { name address1 address2 city province zip country phone }
   shippingLines(first: 5) { nodes { title } }
   lineItems(first: 100) {
-    nodes {
-      title
-      variantTitle
-      sku
-      quantity
-      originalUnitPriceSet { shopMoney { amount } }
-      discountedUnitPriceSet { shopMoney { amount } }
-      discountedTotalSet { shopMoney { amount } }
-      originalTotalSet { shopMoney { amount } }
+    nodes { ${LINE_ITEM_FIELDS} }
+  }
+  fulfillmentOrders(first: 20) {
+    status
+    assignedLocation { name }
+    lineItems(first: 100) {
+      nodes { lineItem { id } }
     }
   }
   fulfillments(first: 20) {
@@ -64,16 +80,7 @@ const ORDER_FIELDS = `
     fulfillmentLineItems(first: 100) {
       nodes {
         quantity
-        lineItem {
-          title
-          variantTitle
-          sku
-          quantity
-          originalUnitPriceSet { shopMoney { amount } }
-          discountedUnitPriceSet { shopMoney { amount } }
-          discountedTotalSet { shopMoney { amount } }
-          originalTotalSet { shopMoney { amount } }
-        }
+        lineItem { ${LINE_ITEM_FIELDS} }
       }
     }
   }
@@ -87,16 +94,7 @@ const ORDER_FIELDS = `
         quantity
         subtotalSet { shopMoney { amount } }
         totalTaxSet { shopMoney { amount } }
-        lineItem {
-          title
-          variantTitle
-          sku
-          quantity
-          originalUnitPriceSet { shopMoney { amount } }
-          discountedUnitPriceSet { shopMoney { amount } }
-          discountedTotalSet { shopMoney { amount } }
-          originalTotalSet { shopMoney { amount } }
-        }
+        lineItem { ${LINE_ITEM_FIELDS} }
       }
     }
     refundShippingLines(first: 20) {
@@ -141,10 +139,16 @@ const QUEUE_ORDER_FIELDS = `
 
 type Money = { shopMoney: { amount: string } } | null;
 interface RawLineItem {
+  id?: string;
   title: string;
   variantTitle: string | null;
   sku: string | null;
   quantity: number;
+  image?: { url: string; altText: string | null } | null;
+  variant?: {
+    barcode: string | null;
+    image: { url: string; altText: string | null } | null;
+  } | null;
   originalUnitPriceSet: Money;
   discountedUnitPriceSet?: Money;
   discountedTotalSet?: Money;
@@ -193,6 +197,7 @@ interface RawOrder {
   totalDiscountsSet: Money;
   totalPriceSet: Money;
   totalOutstandingSet: Money;
+  totalReceivedSet?: Money;
   taxesIncluded?: boolean;
   email: string | null;
   shippingAddress: RawAddress | null;
@@ -200,6 +205,11 @@ interface RawOrder {
   shippingLines: { nodes: Array<{ title: string }> };
   lineItems: { nodes: RawLineItem[] };
   refunds?: RawRefund[];
+  fulfillmentOrders?: Array<{
+    status: string;
+    assignedLocation: { name: string | null } | null;
+    lineItems: { nodes: Array<{ lineItem: { id: string } }> };
+  }>;
   fulfillments: Array<{
     id: string;
     status: string;
@@ -240,6 +250,7 @@ function formatAddress(address: RawAddress | null): string[] {
 export function mapLineItem(
   item: RawLineItem,
   quantity = item.quantity,
+  locationName: string | null = null,
 ): PrintLineItem {
   const discountedTotal = item.discountedTotalSet
     ? Number(amount(item.discountedTotalSet))
@@ -256,6 +267,7 @@ export function mapLineItem(
     quantity > 0
       ? (Number(lineTotal) / quantity).toFixed(2)
       : amount(item.discountedUnitPriceSet ?? item.originalUnitPriceSet);
+  const image = item.image ?? item.variant?.image ?? null;
   return {
     title: item.title,
     variantTitle: item.variantTitle,
@@ -263,6 +275,10 @@ export function mapLineItem(
     quantity,
     unitPrice,
     lineTotal,
+    imageUrl: image?.url ?? null,
+    imageAlt: image?.altText ?? null,
+    barcode: item.variant?.barcode ?? null,
+    locationName,
   };
 }
 
@@ -293,14 +309,21 @@ export function isCodOrder(raw: {
 
 /** Refund -> credit-note data. Line totals are Shopify's refund
  *  subtotals (authoritative); tax/shipping refunded are separate rows. */
-export function mapRefund(raw: RawRefund): PrintRefund {
+export function mapRefund(
+  raw: RawRefund,
+  locationByLineItemId: Map<string, string> = new Map(),
+): PrintRefund {
   const items = raw.refundLineItems.nodes.map((node) => {
     const lineTotal = amount(node.subtotalSet);
+    const mapped = mapLineItem(
+      node.lineItem,
+      node.quantity,
+      node.lineItem.id
+        ? (locationByLineItemId.get(node.lineItem.id) ?? null)
+        : null,
+    );
     return {
-      title: node.lineItem.title,
-      variantTitle: node.lineItem.variantTitle,
-      sku: node.lineItem.sku,
-      quantity: node.quantity,
+      ...mapped,
       unitPrice:
         node.quantity > 0
           ? (Number(lineTotal) / node.quantity).toFixed(2)
@@ -332,14 +355,35 @@ export function mapRefund(raw: RawRefund): PrintRefund {
   };
 }
 
+/** Line-item id -> fulfilment location name, when Shopify assigned
+ *  one (read_fulfillments). Closed/cancelled fulfilment orders are
+ *  skipped; the first open assignment wins. */
+export function locationByLineItemId(
+  raw: Pick<RawOrder, "fulfillmentOrders">,
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const fo of raw.fulfillmentOrders ?? []) {
+    if (fo.status === "CLOSED" || fo.status === "CANCELLED") continue;
+    const name = fo.assignedLocation?.name?.trim();
+    if (!name) continue;
+    for (const node of fo.lineItems.nodes) {
+      if (!map.has(node.lineItem.id)) map.set(node.lineItem.id, name);
+    }
+  }
+  return map;
+}
+
 export function mapOrder(raw: RawOrder): PrintOrder {
+  const locations = locationByLineItemId(raw);
+  const locationFor = (item: RawLineItem) =>
+    item.id ? (locations.get(item.id) ?? null) : null;
   const fulfillments: PrintFulfilment[] = raw.fulfillments.map((f) => ({
     id: f.id,
     status: f.status,
     trackingCompany: f.trackingInfo[0]?.company ?? null,
     trackingNumber: f.trackingInfo[0]?.number ?? null,
     items: f.fulfillmentLineItems.nodes.map((node) =>
-      mapLineItem(node.lineItem, node.quantity),
+      mapLineItem(node.lineItem, node.quantity, locationFor(node.lineItem)),
     ),
   }));
   const isCod = isCodOrder(raw);
@@ -367,9 +411,13 @@ export function mapOrder(raw: RawOrder): PrintOrder {
       fulfillments.find((f) => f.trackingCompany)?.trackingCompany ??
       raw.shippingLines.nodes[0]?.title ??
       null,
-    items: raw.lineItems.nodes.map((item) => mapLineItem(item)),
+    items: raw.lineItems.nodes.map((item) =>
+      mapLineItem(item, item.quantity, locationFor(item)),
+    ),
     fulfillments,
-    refunds: (raw.refunds ?? []).map(mapRefund),
+    refunds: (raw.refunds ?? []).map((refund) => mapRefund(refund, locations)),
+    amountPaid: amount(raw.totalReceivedSet ?? null),
+    amountOutstanding: outstanding,
     subtotal: amount(raw.subtotalPriceSet),
     totalTax: amount(raw.totalTaxSet),
     taxesIncluded: Boolean(raw.taxesIncluded),
@@ -752,8 +800,8 @@ const DRAFT_FIELDS = `
       originalUnitPriceSet { shopMoney { amount } }
       discountedUnitPriceSet { shopMoney { amount } }
       discountedTotalSet { shopMoney { amount } }
-      variant { title }
-      product { title }
+      variant { title sku barcode image { url altText } }
+      product { title featuredImage { url altText } }
     }
   }
 `;
@@ -765,8 +813,16 @@ interface RawDraftLineItem {
   originalUnitPriceSet: Money;
   discountedUnitPriceSet?: Money;
   discountedTotalSet?: Money;
-  variant: { title: string } | null;
-  product: { title: string } | null;
+  variant: {
+    title: string;
+    sku?: string | null;
+    barcode?: string | null;
+    image?: { url: string; altText: string | null } | null;
+  } | null;
+  product: {
+    title: string;
+    featuredImage?: { url: string; altText: string | null } | null;
+  } | null;
 }
 interface RawDraftOrder {
   id: string;
@@ -817,8 +873,12 @@ export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
             item.variant?.title && item.variant.title !== "Default Title"
               ? item.variant.title
               : null,
-          sku: item.sku,
+          sku: item.sku ?? item.variant?.sku ?? null,
           quantity: item.quantity,
+          image: item.variant?.image ?? item.product?.featuredImage ?? null,
+          variant: item.variant
+            ? { barcode: item.variant.barcode ?? null, image: item.variant.image ?? null }
+            : null,
           originalUnitPriceSet: item.originalUnitPriceSet,
           discountedUnitPriceSet: item.discountedUnitPriceSet,
           discountedTotalSet: item.discountedTotalSet,
@@ -830,6 +890,8 @@ export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
     refunds: [],
     isDraft: true,
     draftStatus: raw.status,
+    amountPaid: "0.00",
+    amountOutstanding: amount(raw.totalPriceSet),
     subtotal: amount(raw.subtotalPriceSet),
     totalTax: amount(raw.totalTaxSet),
     taxesIncluded: Boolean(raw.taxesIncluded),

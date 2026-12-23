@@ -1,7 +1,8 @@
 // Built-in design themes — the free template gallery.
 //
 // Five ready-made designs, each styled separately for every document
-// type (invoice, packing slip, pick list, credit note) through the
+// type (invoice, packing slip, pick list, credit note, receipt,
+// proforma, delivery note) through the
 // shared document classes in documents.ts. Applying a theme only sets
 // `designTheme` + the theme's accent colour in TemplateSettings:
 // store details, toggles, numbering, bank details and custom

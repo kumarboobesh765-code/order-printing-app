@@ -71,3 +71,52 @@ export async function assignInvoiceNumbers(
     }
   }
 }
+
+/** Load already-assigned invoice numbers without allocating new ones
+ *  (receipt / delivery note reference an issued invoice only). */
+export async function loadInvoiceNumbers(
+  shopId: string,
+  orders: PrintOrder[],
+): Promise<void> {
+  const eligible = orders.filter((o) => !o.isDraft);
+  if (eligible.length === 0) return;
+  const existing = await db.invoiceNumberAssignment.findMany({
+    where: { shopId, orderId: { in: eligible.map((o) => o.id) } },
+  });
+  const byOrderId = new Map(existing.map((row) => [row.orderId, row]));
+  for (const order of eligible) {
+    const row = byOrderId.get(order.id);
+    if (row) order.invoiceNumber = formatInvoiceNumber(row.prefix, row.number);
+  }
+}
+
+/**
+ * Numbering for a document batch:
+ * - invoice / credit note allocate (a credit note links to the
+ *   original invoice number, allocating it if this is the first
+ *   issued document for the order);
+ * - receipt / delivery note only reference an already-issued number;
+ * - proforma / packing slip / pick list never touch numbering, and
+ *   draft orders never get a number.
+ */
+export async function prepareInvoiceNumbers(
+  shopId: string,
+  orders: PrintOrder[],
+  settings: TemplateSettings,
+  documentTypes: string[],
+): Promise<void> {
+  for (const order of orders) {
+    if (order.isDraft) order.invoiceNumber = undefined;
+  }
+  if (
+    documentTypes.includes("invoice") ||
+    documentTypes.includes("credit_note")
+  ) {
+    await assignInvoiceNumbers(shopId, orders, settings);
+  } else if (
+    documentTypes.includes("receipt") ||
+    documentTypes.includes("delivery_note")
+  ) {
+    await loadInvoiceNumbers(shopId, orders);
+  }
+}

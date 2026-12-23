@@ -5,13 +5,19 @@ export type DocumentType =
   | "invoice"
   | "packing_slip"
   | "pick_list"
-  | "credit_note";
+  | "credit_note"
+  | "receipt"
+  | "proforma"
+  | "delivery_note";
 
 export const DOCUMENT_TYPES: DocumentType[] = [
   "invoice",
   "packing_slip",
   "pick_list",
   "credit_note",
+  "receipt",
+  "proforma",
+  "delivery_note",
 ];
 
 export function isDocumentType(value: string): value is DocumentType {
@@ -98,6 +104,13 @@ export interface PrintLineItem {
   variantTitle: string | null;
   sku: string | null;
   quantity: number;
+  /** Product/variant image (pick list); https URL when available. */
+  imageUrl?: string | null;
+  imageAlt?: string | null;
+  /** Product barcode (variant barcode) when available. */
+  barcode?: string | null;
+  /** Fulfilment location name when Shopify assigns one. */
+  locationName?: string | null;
   unitPrice: string; // decimal string in order currency
   lineTotal: string;
 }
@@ -143,6 +156,8 @@ export interface PrintOrder {
   isDraft?: boolean; // draft order (name like #D14, no fulfilments/refunds)
   draftStatus?: string | null; // OPEN | INVOICE_SENT | COMPLETED
   invoiceNumber?: string | null; // assigned custom number, when configured
+  amountPaid?: string; // total received (receipt); decimal string
+  amountOutstanding?: string; // balance still due (receipt); decimal string
   // Shopify semantics: subtotal is AFTER line discounts (discounted line
   // totals sum to it); totalDiscounts is already reflected in subtotal.
   // total = subtotal + shipping + (taxesIncluded ? 0 : totalTax).
@@ -169,6 +184,9 @@ export const DEFAULT_CUSTOM_TEMPLATES: CustomTemplates = {
   packing_slip: { enabled: false, html: "" },
   pick_list: { enabled: false, html: "" },
   credit_note: { enabled: false, html: "" },
+  receipt: { enabled: false, html: "" },
+  proforma: { enabled: false, html: "" },
+  delivery_note: { enabled: false, html: "" },
 };
 
 /** Where a saved library template came from (shown as a small badge). */
@@ -234,6 +252,9 @@ export interface TemplateSettings {
   /** Bank transfer details shown on invoices (multiline), e.g.
    *  "Bank: …\nAccount: …\nIFSC/SWIFT: …". Empty = hidden. */
   bankDetails: string;
+  /** Pick-list line order: by SKU, by product name, or grouped by
+   *  fulfilment location then SKU. */
+  pickListSort: "sku" | "name" | "location";
 }
 
 export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
@@ -243,6 +264,9 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
     packing_slip: { enabled: false, html: "" },
     pick_list: { enabled: false, html: "" },
     credit_note: { enabled: false, html: "" },
+    receipt: { enabled: false, html: "" },
+    proforma: { enabled: false, html: "" },
+    delivery_note: { enabled: false, html: "" },
   },
   templateLibrary: [],
   activeTemplateIds: {},
@@ -260,6 +284,7 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
   invoiceNumberPrefix: "",
   invoiceNumberStart: 1,
   bankDetails: "",
+  pickListSort: "sku",
 };
 
 export interface PrintOptions {

@@ -532,14 +532,18 @@ export const CUSTOM_TEMPLATE_VARIABLES: Array<{
   { token: "{{ shipping_address_html }} / {{ billing_address_html }}", description: "Formatted addresses" },
   { token: "{% for item in order.line_items %}…{% endfor %}", description: "Line items loop" },
   { token: "{{ item.title }} / {{ item.variant_title }} / {{ item.sku }}", description: "Inside the loop: item" },
+  { token: "{{ item.image_url }} / {{ item.barcode }} / {{ item.location }}", description: "Inside the loop: product image URL, product barcode, fulfilment location (when available)" },
   { token: "{{ item.quantity }} / {{ item.price | money }} / {{ item.line_total | money }}", description: "Inside the loop: qty + prices" },
   { token: "{{ barcode }} / {{ qr_code }}", description: "Scannable order barcode / QR (SVG)" },
   { token: "{{ shop.footer_text }}", description: "Footer text from settings" },
-  { token: "{{ order.invoice_number }}", description: "Custom invoice number (Templates settings; empty for draft orders)" },
+  { token: "{{ order.invoice_number }}", description: "Custom invoice number (invoice only; empty for drafts, proformas, receipts and delivery notes)" },
+  { token: "{{ order.original_invoice_number }}", description: "Already-issued invoice number referenced by a receipt / delivery note / credit note (never allocates one)" },
+  { token: "{{ document_type }}", description: "invoice / packing_slip / pick_list / credit_note / receipt / proforma / delivery_note" },
+  { token: "{{ order.amount_paid | money }} / {{ order.amount_outstanding | money }}", description: "Receipt: amount received / balance still due" },
   { token: "{% if order.is_draft %}Draft invoice{% endif %}", description: "True for draft orders (no invoice number)" },
   { token: "{{ shop.bank_details }}", description: "Bank transfer details (Templates settings)" },
-  { token: "{{ refund.total_refunded | money }} / {{ refund.date }} / {{ refund.note }}", description: "Credit note only: refund amount, date, note" },
-  { token: "{% for line in pick_lines %}…{% endfor %}", description: "Pick list only: consolidated lines (line.sku/title/quantity/order_count)" },
+  { token: "{{ refund.total_refunded | money }} / {{ refund.date }} / {{ refund.note }} / {{ refund.number }}", description: "Credit note only: refund amount, date, note, credit-note number" },
+  { token: "{% for line in pick_lines %}…{% endfor %}", description: "Pick list only: consolidated lines (line.sku/title/quantity/order_count/image_url/barcode/location)" },
   { token: "{{ orders_count }} / {{ total_units }} / {{ cod_count }}", description: "Pick list only: batch counts" },
 ];
 
@@ -645,13 +649,15 @@ export const DEFAULT_CUSTOM_TEMPLATE_HTML: Record<DocumentType, string> = {
   </div>
   {% if order.cod %}<div class="ct-cod">COD — COLLECT {{ order.cod_amount | money }}</div>{% endif %}
   <table>
-    <thead><tr><th></th><th>SKU</th><th>Item</th><th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
+    <thead><tr><th></th><th>Image</th><th>SKU</th><th>Item</th><th>Barcode</th><th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
     <tbody>
       {% for line in pick_lines %}
       <tr>
         <td>☐</td>
+        <td>{% if line.image_url %}<img src="{{ line.image_url }}" alt="{{ line.image_alt }}" style="width:44px;height:44px;object-fit:cover" />{% endif %}</td>
         <td>{{ line.sku }}</td>
-        <td>{{ line.title }}{% if line.variant_title %}<br /><small>{{ line.variant_title }}</small>{% endif %}</td>
+        <td>{{ line.title }}{% if line.variant_title %}<br /><small>{{ line.variant_title }}</small>{% endif %}{% if line.location %}<br /><small>Location: {{ line.location }}</small>{% endif %}</td>
+        <td>{{ line.barcode }}</td>
         <td class="num">{{ line.order_count }}</td>
         <td class="num"><strong>{{ line.quantity }}</strong></td>
       </tr>
@@ -693,6 +699,115 @@ export const DEFAULT_CUSTOM_TEMPLATE_HTML: Record<DocumentType, string> = {
   </table>
   <div class="ct-total">Total refunded: −{{ refund.total_refunded | money }}</div>
   {% if refund.note %}<p><strong>Refund note:</strong> {{ refund.note }}</p>{% endif %}
+  <div class="ct-foot">{{ barcode }}<div>{{ shop.footer_text }}</div></div>
+</div>`,
+
+  receipt: `${STARTER_STYLE}
+<div class="ct">
+  <div class="ct-head">
+    <div>
+      {% if shop.logo_url %}<img src="{{ shop.logo_url }}" style="max-height:52px" />{% endif %}
+      <div class="ct-store">{{ shop.name }}</div>
+      <div>{{ shop.address }}</div>
+      {% if shop.tax_number %}<div>Tax / GST No: <strong>{{ shop.tax_number }}</strong></div>{% endif %}
+    </div>
+    <div class="ct-title">
+      <h1>Receipt</h1>
+      <div><strong>{{ order.name }}</strong></div>
+      <div>{{ order.created_at | date }}</div>
+      {% if order.original_invoice_number %}<div>Invoice ref {{ order.original_invoice_number }}</div>{% endif %}
+    </div>
+  </div>
+  {% if order.cod %}<div class="ct-cod">COD — COLLECT {{ order.cod_amount | money }}</div>{% else %}<div class="ct-cod" style="background:#eef7ee;color:#1e5c2e">PAID — thank you</div>{% endif %}
+  <p><strong>Received from</strong><br />{{ billing_address_html }}</p>
+  <table>
+    <thead><tr><th>Item</th><th>SKU</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Line total</th></tr></thead>
+    <tbody>
+      {% for item in order.line_items %}
+      <tr>
+        <td>{{ item.title }}{% if item.variant_title %}<br /><small>{{ item.variant_title }}</small>{% endif %}</td>
+        <td>{{ item.sku }}</td>
+        <td class="num">{{ item.quantity }}</td>
+        <td class="num">{{ item.price | money }}</td>
+        <td class="num">{{ item.line_total | money }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="ct-total">Grand total: {{ order.total | money }}</div>
+  <div class="ct-total">Amount paid: {{ order.amount_paid | money }}</div>
+  {% if order.amount_outstanding %}<div class="ct-total">Balance due: {{ order.amount_outstanding | money }}</div>{% endif %}
+  <div class="ct-foot">{{ barcode }}<div>{{ shop.footer_text }}</div></div>
+</div>`,
+  proforma: `${STARTER_STYLE}
+<div class="ct">
+  <div class="ct-head">
+    <div>
+      {% if shop.logo_url %}<img src="{{ shop.logo_url }}" style="max-height:52px" />{% endif %}
+      <div class="ct-store">{{ shop.name }}</div>
+      <div>{{ shop.address }}</div>
+      {% if shop.tax_number %}<div>Tax / GST No: <strong>{{ shop.tax_number }}</strong></div>{% endif %}
+    </div>
+    <div class="ct-title">
+      <h1>Proforma Invoice</h1>
+      <div><strong>{{ order.name }}</strong></div>
+      <div>{{ order.created_at | date }}</div>
+      <div>Not a tax invoice — payment requested</div>
+    </div>
+  </div>
+  <p><strong>Bill to</strong><br />{{ billing_address_html }}</p>
+  <p><strong>Ship to</strong><br />{{ shipping_address_html }}</p>
+  <table>
+    <thead><tr><th>Item</th><th>SKU</th><th class="num">Qty</th><th class="num">Unit price</th><th class="num">Line total</th></tr></thead>
+    <tbody>
+      {% for item in order.line_items %}
+      <tr>
+        <td>{{ item.title }}{% if item.variant_title %}<br /><small>{{ item.variant_title }}</small>{% endif %}</td>
+        <td>{{ item.sku }}</td>
+        <td class="num">{{ item.quantity }}</td>
+        <td class="num">{{ item.price | money }}</td>
+        <td class="num">{{ item.line_total | money }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="ct-total">Amount payable: {{ order.total | money }}</div>
+  {% if shop.bank_details %}<p><strong>Bank transfer details</strong><br />{{ shop.bank_details }}</p>{% endif %}
+  <p>Prices and availability are subject to confirmation. A tax invoice will be issued after payment.</p>
+  <div class="ct-foot">{{ barcode }}<div>{{ shop.footer_text }}</div></div>
+</div>`,
+  delivery_note: `${STARTER_STYLE}
+<div class="ct">
+  <div class="ct-head">
+    <div>
+      {% if shop.logo_url %}<img src="{{ shop.logo_url }}" style="max-height:52px" />{% endif %}
+      <div class="ct-store">{{ shop.name }}</div>
+      <div>{{ shop.address }}</div>
+    </div>
+    <div class="ct-title">
+      <h1>Delivery Note</h1>
+      <div><strong>{{ order.name }}</strong></div>
+      <div>{{ order.created_at | date }}</div>
+      {% if order.courier %}<div>Courier: {{ order.courier }}</div>{% endif %}
+      {% if order.original_invoice_number %}<div>Invoice ref {{ order.original_invoice_number }}</div>{% endif %}
+    </div>
+  </div>
+  {% if order.cod %}<div class="ct-cod">COD — COLLECT {{ order.cod_amount | money }}</div>{% endif %}
+  <p><strong>Deliver to</strong><br />{{ shipping_address_html }}</p>
+  <table>
+    <thead><tr><th></th><th>Item</th><th>SKU</th><th class="num">Qty</th></tr></thead>
+    <tbody>
+      {% for item in order.line_items %}
+      <tr>
+        <td>☐</td>
+        <td>{{ item.title }}{% if item.variant_title %}<br /><small>{{ item.variant_title }}</small>{% endif %}</td>
+        <td>{{ item.sku }}</td>
+        <td class="num"><strong>{{ item.quantity }}</strong></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p>Received by: ______________________ &nbsp; Date: ______________ &nbsp; Signature: ______________________</p>
   <div class="ct-foot">{{ barcode }}<div>{{ shop.footer_text }}</div></div>
 </div>`,
 };

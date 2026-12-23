@@ -40,12 +40,18 @@ export const DOCUMENT_LABELS: Record<DocumentType, string> = {
   packing_slip: "Packing slip",
   pick_list: "Pick list",
   credit_note: "Credit note",
+  receipt: "Receipt",
+  proforma: "Proforma invoice",
+  delivery_note: "Delivery note",
 };
 
 /** Group order in Settings and the print dialog. */
 export const TEMPLATE_GROUP_ORDER: DocumentType[] = [
   "packing_slip",
   "invoice",
+  "receipt",
+  "proforma",
+  "delivery_note",
   "pick_list",
   "credit_note",
 ];
@@ -132,12 +138,24 @@ function isEnabled(
   if (Object.prototype.hasOwnProperty.call(visibility, id)) {
     return visibility[id] === true;
   }
+  // A shop that configured visibility before a document type existed
+  // has no built-in entries for it: show only its current design (the
+  // initial shown set), not all five designs at once. Once Settings
+  // saves, every template gets an explicit entry. Custom templates
+  // created later still auto-show (missing custom entry = shown).
+  if (id.startsWith("builtin:")) {
+    const documentType = id.split(":")[1];
+    const configured = Object.keys(visibility).some((key) =>
+      key.startsWith(`builtin:${documentType}:`),
+    );
+    if (!configured) return initialShown.has(id);
+  }
   return true;
 }
 
 /**
- * Every template this shop can print with, grouped Packing slip,
- * Invoice, Pick list, Credit note: built-in designs in gallery order,
+ * Every template this shop can print with, grouped by document type
+ * (TEMPLATE_GROUP_ORDER): built-in designs in gallery order,
  * then that document's custom library templates in saved order (so a
  * rename in Templates propagates everywhere by id). Hidden templates
  * are included with enabled=false so Settings can list them;
@@ -370,7 +388,26 @@ export function ensureTemplatesShown(
 ): TemplateSettings {
   if (!settings.templateVisibility) return settings;
   const templateVisibility = { ...settings.templateVisibility };
-  for (const id of ids) templateVisibility[id] = true;
+  const initialShown = new Set(initialShownTemplateIds(settings));
+  for (const id of ids) {
+    // First built-in entry for a document type (e.g. applying a theme
+    // after new document types shipped): materialise that type's
+    // built-in visibility from the initial shown set first, so the
+    // other designs do not suddenly appear in the print dialog.
+    if (id.startsWith("builtin:")) {
+      const documentType = id.split(":")[1];
+      const configured = Object.keys(templateVisibility).some((key) =>
+        key.startsWith(`builtin:${documentType}:`),
+      );
+      if (!configured) {
+        for (const theme of TEMPLATE_THEMES) {
+          const builtinId = `builtin:${documentType}:${theme.id}`;
+          templateVisibility[builtinId] = initialShown.has(builtinId);
+        }
+      }
+    }
+    templateVisibility[id] = true;
+  }
   return { ...settings, templateVisibility };
 }
 

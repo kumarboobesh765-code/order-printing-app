@@ -17,6 +17,12 @@ import { effectivePlan } from "./billing.server";
 import { fetchOrdersByIds } from "./orders.server";
 import { parseTemplateSettings } from "./settings.server";
 import { assignInvoiceNumbers } from "./numbering.server";
+import { renderSnapshot } from "./document-snapshot";
+import {
+  issueRenderedDocuments,
+  latestIssuedSnapshot,
+} from "./issued-documents.server";
+import { defaultTemplateForDocument } from "./printable-templates";
 import {
   MAX_EMAIL_ATTEMPTS,
   STUCK_SENDING_MS,
@@ -134,10 +140,68 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
     const [order] = await fetchOrdersByIds(admin, [job.orderId]);
     if (!order) throw new Error("Order could not be loaded from Shopify");
     const settings = parseTemplateSettings(job.shop.templateSettingsJson);
-    // Stable custom invoice number (same as print/export), never the
-    // template-preview sequence start.
-    await assignInvoiceNumbers(job.shop.id, [order], settings);
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${printCss("a4", settings.accentColour, settings.designTheme ?? "classic")}</style></head><body>${renderInvoice(order, settings, brandingOptionsForPlan(effectivePlan(job.shop)))}</body></html>`;
+    const branding = brandingOptionsForPlan(effectivePlan(job.shop));
+    // A resend (sentAt set) reproduces the exact issued invoice from
+    // its snapshot; a first send renders live and issues a snapshot
+    // (a correction version if the order/template changed since).
+    const existingSnapshot = job.sentAt
+      ? await latestIssuedSnapshot(job.shop.id, {
+          documentType: "invoice",
+          orderId: order.id,
+        })
+      : null;
+    let invoiceHtml: string;
+    let emailSettings = settings;
+    if (existingSnapshot) {
+      invoiceHtml = renderSnapshot(existingSnapshot.payload);
+      emailSettings = existingSnapshot.payload.settings;
+    } else {
+      // Stable custom invoice number (same as print/export), never the
+      // template-preview sequence start.
+      await assignInvoiceNumbers(job.shop.id, [order], settings);
+      invoiceHtml = renderInvoice(order, settings, branding);
+      const activeCustom = settings.customTemplates?.invoice;
+      const template =
+        activeCustom?.enabled && activeCustom.html.trim()
+          ? {
+              id:
+                settings.activeTemplateIds?.invoice
+                  ? `custom:${settings.activeTemplateIds.invoice}`
+                  : "custom:legacy-invoice",
+              name: "Custom invoice template",
+              documentType: "invoice" as const,
+              kind: "custom" as const,
+              enabled: true,
+              customHtml: activeCustom.html,
+            }
+          : (defaultTemplateForDocument(settings, "invoice") ?? {
+              id: `builtin:invoice:${settings.designTheme}`,
+              name: "Invoice",
+              documentType: "invoice" as const,
+              kind: "builtin" as const,
+              enabled: true,
+              themeId: settings.designTheme,
+            });
+      await issueRenderedDocuments({
+        shopId: job.shop.id,
+        orders: [order],
+        documents: [{
+          orderId: order.id,
+          orderName: order.name,
+          documentType: "invoice",
+          fulfilmentId: null,
+          refundId: null,
+          templateId: template.id,
+          templateName: template.name,
+          html: invoiceHtml,
+        }],
+        templates: [template],
+        settings,
+        branding,
+        source: "email",
+      });
+    }
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${printCss("a4", emailSettings.accentColour, emailSettings.designTheme ?? "classic")}</style></head><body>${invoiceHtml}</body></html>`;
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {

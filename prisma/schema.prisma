@@ -68,6 +68,7 @@ model Shop {
   invoiceEmailJobs  InvoiceEmailJob[]
   invoiceNumbers    InvoiceNumberAssignment[]
   documents         Document[]
+  documentSnapshots DocumentSnapshot[]
   documentRetentionDays Int @default(30) // delete generated files after N days
 }
 
@@ -121,10 +122,15 @@ model PrintJobItem {
   templateName  String? // template name at print time (shown in history, incl. after deletion)
   fulfilmentId  String? // set when printed per-fulfilment (partial shipments)
   position      Int      @default(0) // position within the collated batch
+  // Issued invoice/credit-note snapshot this print used, so a reprint
+  // reproduces the exact issued data even after order/template edits.
+  snapshotId    String?
+  snapshot      DocumentSnapshot? @relation(fields: [snapshotId], references: [id], onDelete: SetNull)
   createdAt     DateTime @default(now())
 
   @@index([printJobId])
   @@index([orderId])
+  @@index([snapshotId])
 }
 
 model TemplatePreset {
@@ -205,37 +211,87 @@ model InvoiceEmailJob {
   @@index([status, nextAttemptAt])
 }
 
-// Generated PDF/ZIP document (Phase 1). One row per file; order ID/name
-// only, no customer PII. Unique idempotencyKey prevents duplicates on
-// webhook/job retries and worker restarts.
+// Generated PDF/ZIP document (Phase 1) and canonical issued document
+// (Phase 2). kind=file rows are generated files (retention-deleted);
+// kind=issued rows are the one canonical issued invoice (per order +
+// template) or credit note (per refund) whose exact data lives in
+// DocumentSnapshot versions. Only issued credit notes set refundId,
+// so @@unique([shopId, refundId]) enforces one credit note per refund
+// per shop while file rows (refundId null) stay unrestricted.
 model Document {
   id             String    @id @default(cuid())
   shopId         String
   shop           Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
   batchId        String
-  type           String    // invoice|packing_slip|pick_list|credit_note|combined|zip
-  number         String?   // invoice number when applicable
+  type           String    // invoice|packing_slip|pick_list|credit_note|receipt|proforma|delivery_note|combined|zip
+  kind           String    @default("file") // file|issued
+  issuedKey      String?   @unique // canonical issued identity (shop-scoped)
+  version        Int       @default(1) // current snapshot version (issued)
+  number         String?   // invoice number / credit-note number when applicable
   orderId        String?
   orderName      String?
-  refundId       String?
+  orderIdsJson   String?   // all order ids in a generated file (redact)
+  refundId       String?   // issued credit notes only (see above)
   templateId     String?
   templateName   String?
   templateVersion String?
-  status         String    @default("queued") // queued|rendering|ready|failed|expired
+  status         String    @default("queued") // queued|rendering|ready|failed|expired|issued
   fileKey        String?
   fileName       String?
   contentType    String    @default("application/pdf")
   fileSize       Int?
-  source         String    @default("manual") // manual|automation|email
+  source         String    @default("manual") // manual|automation|email|export|pdf
   failureReason  String?
   attempts       Int       @default(0)
   idempotencyKey String    @unique
   expiresAt      DateTime?
+  // Snapshot a generated file was rendered from (issued invoice/credit).
+  snapshotId     String?
+  snapshot       DocumentSnapshot? @relation("DocumentFileSnapshot", fields: [snapshotId], references: [id], onDelete: SetNull)
+  snapshots      DocumentSnapshot[] @relation("IssuedDocumentSnapshots")
   createdAt      DateTime  @default(now())
   updatedAt      DateTime  @updatedAt
 
+  @@unique([shopId, refundId])
   @@index([shopId, createdAt])
   @@index([shopId, status])
+  @@index([shopId, kind, type])
   @@index([batchId])
   @@index([expiresAt])
+  @@index([snapshotId])
+}
+
+// Exact issued data for an invoice / credit note (Phase 2): the order
+// (or refund), template, store settings and branding as issued, so a
+// reprint is unchanged by later order/template edits. A correction
+// (normal print after an edit) creates a new version under the same
+// canonical Document; old versions stay for old reprints. Contains
+// customer data as issued — customers/redact scrubs it, shop/redact
+// cascades via Shop/Document.
+model DocumentSnapshot {
+  id                 String    @id @default(cuid())
+  shopId             String
+  shop               Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  documentId         String
+  document           Document  @relation("IssuedDocumentSnapshots", fields: [documentId], references: [id], onDelete: Cascade)
+  type               String    // invoice|credit_note
+  orderId            String
+  orderName          String
+  refundId           String?   // credit notes: the refund this note belongs to
+  number             String?   // invoice number / credit-note number
+  templateId         String?
+  templateName       String?
+  version            Int       @default(1)
+  dataJson           String    // exact issued payload (see lib/document-snapshot.ts)
+  dataHash           String    // hash of the payload (correction detection)
+  customerRedactedAt DateTime?
+  issuedAt           DateTime  @default(now())
+  createdAt          DateTime  @default(now())
+  printJobItems      PrintJobItem[]
+  fileDocuments      Document[] @relation("DocumentFileSnapshot")
+
+  @@unique([documentId, version])
+  @@index([shopId, orderId])
+  @@index([shopId, refundId])
+  @@index([shopId, type, createdAt])
 }

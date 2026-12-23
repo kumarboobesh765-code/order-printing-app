@@ -31,11 +31,30 @@ function parseOrderIds(json: string): string[] {
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
-  const jobs = await db.printJob.findMany({
+  const historyDb = db as unknown as {
+    printJob: { findMany: (args: unknown) => Promise<Array<{
+      id: string; createdAt: Date; documentTypes: string; orderCount: number;
+      paperSize: string; sortBy: string; pickListMode: string;
+      byFulfilment: boolean; isReprint: boolean; createdBy: string | null;
+      orderIdsJson: string;
+      items: Array<{
+        id: string; orderId: string; orderName: string; documentType: string;
+        fulfilmentId: string | null; templateId: string | null;
+        templateName: string | null; snapshotId: string | null;
+        snapshot: { version: number } | null;
+      }>;
+    }>> };
+  };
+  const jobs = await historyDb.printJob.findMany({
     where: { shopId: shop.id },
     orderBy: { createdAt: "desc" },
     take: 50,
-    include: { items: { orderBy: { position: "asc" } } },
+    include: {
+      items: {
+        orderBy: { position: "asc" },
+        include: { snapshot: { select: { version: true } } },
+      },
+    },
   });
   // Reprints use the same template each document printed with. When
   // that template was deleted/disabled since, history says so and
@@ -79,6 +98,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
           fulfilmentId: item.fulfilmentId,
           templateId: item.templateId,
           templateName: item.templateName,
+          snapshotVersion: item.snapshot?.version ?? null,
           templateAvailable,
           defaultTemplateId: fallback?.id ?? null,
           defaultTemplateName: fallback?.name ?? null,
@@ -363,6 +383,9 @@ export default function HistoryPage() {
                               {documentLabel(item.documentType)}
                               {item.templateName
                                 ? ` · ${item.templateName}`
+                                : ""}
+                              {item.snapshotVersion
+                                ? ` · issued v${item.snapshotVersion}`
                                 : ""}
                               {item.fulfilmentId ? " (partial)" : ""}
                             </s-button>

@@ -51,7 +51,7 @@ const FEATURES: Array<{ title: string; text: string }> = [
   },
   {
     title: "COD and partial shipments handled",
-    text: "COD orders show the amount to collect on the queue and the documents. Print by fulfilment prints only the items in each shipment, and refunded orders can print a credit note per refund.",
+    text: "COD orders show the amount to collect on the queue and the documents. Print by fulfilment prints only the items in each shipment; receipts, proforma invoices and delivery notes are built in, and refunded orders can print a credit note per refund.",
   },
   {
     title: "Auto-print new orders",
@@ -63,7 +63,7 @@ const FEATURES: Array<{ title: string; text: string }> = [
   },
   {
     title: "Reprint any single document",
-    text: "Print history and one-click single-document reprints are included on every plan, including Free — printer jam halfway through a batch never means reprinting the whole batch. Reprints never count against your monthly usage.",
+    text: "Print history and one-click single-document reprints are included on every plan, including Free — printer jam halfway through a batch never means reprinting the whole batch. Issued invoices and credit notes reprint exactly as issued, even after the order or template changes. Reprints never count against your monthly usage.",
   },
   {
     title: "Templates without code — or with it",

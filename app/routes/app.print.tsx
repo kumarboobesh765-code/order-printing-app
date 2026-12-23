@@ -16,13 +16,24 @@ import {
   templateIdsFromForm,
 } from "../lib/printable-templates";
 import { fetchPrintableByIds } from "../lib/orders.server";
-import { assignInvoiceNumbers } from "../lib/numbering.server";
+import { prepareInvoiceNumbers } from "../lib/numbering.server";
 import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
 import { MAX_BATCH_SIZE } from "../config/plans";
 import { effectivePlan, syncPlanFromBilling } from "../lib/billing.server";
 import { isPaperSize } from "../lib/types";
 import { verifyReprintRequest } from "../lib/reprint";
-import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/types";
+import { renderSnapshot } from "../lib/document-snapshot";
+import {
+  issueRenderedDocuments,
+  loadSnapshots,
+} from "../lib/issued-documents.server";
+import type {
+  DocumentType,
+  PickListMode,
+  PrintOptions,
+  PrintOrder,
+  SortBy,
+} from "../lib/types";
 
 // Print route: receives the batch setup from the Orders (or a
 // reprint from history / the print station), records a PrintJob +
@@ -44,8 +55,37 @@ import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/ty
 // the response names it (422, code template_render_failed) and the
 // client can resubmit with continueWithoutTemplateIds to print the
 // rest. Usage counts orders, not documents/templates.
+//
+// Issued documents (Phase 2): a normal print of an invoice/credit
+// note stores an exact snapshot (corrections become a new version);
+// a verified reprint renders invoice/credit notes from the snapshot
+// linked in history, so later order/template edits never change it.
 
-const DOCUMENT_TYPES: DocumentType[] = ["invoice", "packing_slip", "pick_list", "credit_note"];
+const DOCUMENT_TYPES: DocumentType[] = [
+  "invoice",
+  "packing_slip",
+  "pick_list",
+  "credit_note",
+  "receipt",
+  "proforma",
+  "delivery_note",
+];
+
+interface HistoryItemRow {
+  orderId: string;
+  documentType: string;
+  fulfilmentId: string | null;
+  templateId: string | null;
+  snapshotId: string | null;
+}
+const printDb = db as unknown as {
+  printJob: {
+    findMany: (args: unknown) => Promise<
+      Array<{ orderIdsJson: string; items: HistoryItemRow[] }>
+    >;
+    create: (args: unknown) => Promise<{ id: string }>;
+  };
+};
 
 function parseOptions(form: FormData): PrintOptions {
   const documents = form
@@ -120,7 +160,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       .filter((t) => t.enabled)
       .map((t) => t.id),
   );
-  const templateFallbacks = [];
+  const templateFallbacks: Array<{
+    fromTemplateId: string;
+    toTemplateId: string;
+    documentType: DocumentType;
+  }> = [];
   for (const fallback of templateFallbacksFromForm(form)) {
     const replacement = templates.find((t) => t.id === fallback.toTemplateId);
     const currentDefault = replacement
@@ -149,19 +193,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     ReturnType<typeof fetchPrintableByIds>
   > | null = null;
   if (isReprint && effectiveDocuments.includes("credit_note")) {
+    // May be empty when the order was deleted after issuing; the
+    // snapshot check below then decides (404 only with no snapshot).
     prefetchedOrders = await fetchPrintableByIds(admin, orderIds);
-    if (prefetchedOrders.length === 0) {
-      return new Response("Selected orders could not be loaded from Shopify.", {
-        status: 404,
-      });
-    }
   }
+  // Snapshot overrides for a verified reprint, keyed for the renderer
+  // and for linking the reprint's history items to the same version.
+  const snapshotOverrides = new Map<string, string>();
+  const snapshotIdByKey = new Map<string, string>();
+  const snapshotOrders = new Map<string, PrintOrder>();
 
   // Verified reprint? Every requested document must match this shop's
   // print history. Scoped to the named history job when the history
   // page sent one; otherwise any of the shop's history can vouch.
   if (isReprint) {
-    const historyJobs = await db.printJob.findMany({
+    const historyJobs = await printDb.printJob.findMany({
       where: {
         shopId: shop.id,
         ...(historyJobId ? { id: historyJobId } : {}),
@@ -188,6 +234,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
             documentType: true,
             fulfilmentId: true,
             templateId: true,
+            snapshotId: true,
           },
         },
       },
@@ -221,6 +268,39 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         { status: 403 },
       );
     }
+    // Load the issued snapshots history points at (most recent job
+    // first wins per document). The requested template may be the
+    // original or its validated deleted-template fallback.
+    const historyItems = historyJobs.flatMap((job) => job.items);
+    const snapshots = await loadSnapshots(
+      shop.id,
+      historyItems.map((item) => item.snapshotId ?? ""),
+    );
+    for (const item of historyItems) {
+      if (!item.snapshotId) continue;
+      const snapshot = snapshots.get(item.snapshotId);
+      if (!snapshot) continue;
+      const requested =
+        templates.find((t) => t.id === item.templateId) ??
+        templates.find((t) =>
+          templateFallbacks.some(
+            (f) => f.fromTemplateId === item.templateId && f.toTemplateId === t.id,
+          ),
+        ) ??
+        templates.find((t) => t.documentType === item.documentType);
+      if (!requested) continue;
+      const key = `${snapshot.payload.order.id}|${snapshot.payload.documentType}|${snapshot.payload.refund?.id ?? ""}|${requested.id}`;
+      if (snapshotOverrides.has(key)) continue;
+      try {
+        snapshotOverrides.set(key, renderSnapshot(snapshot.payload));
+        snapshotIdByKey.set(key, snapshot.id);
+        if (!snapshotOrders.has(snapshot.payload.order.id)) {
+          snapshotOrders.set(snapshot.payload.order.id, snapshot.payload.order);
+        }
+      } catch {
+        // Unrenderable snapshot: fall back to live rendering below.
+      }
+    }
   }
 
   // Plan limit hard stop (verified reprints don't count against usage).
@@ -240,8 +320,27 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
   }
 
-  const orders =
+  const liveOrders =
     prefetchedOrders ?? (await fetchPrintableByIds(admin, orderIds));
+  // Orders deleted from Shopify after issuing still reprint from
+  // their snapshot.
+  const orders = [...liveOrders];
+  for (const orderId of orderIds) {
+    const snapshotOrder = snapshotOrders.get(orderId);
+    if (!snapshotOrder) continue;
+    const live = orders.find((o) => o.id === orderId);
+    if (!live) {
+      orders.push(snapshotOrder);
+    } else {
+      // A refund removed/edited after issuing must still generate
+      // its credit-note document so the snapshot override renders.
+      for (const refund of snapshotOrder.refunds ?? []) {
+        if (!live.refunds.some((r) => r.id === refund.id)) {
+          live.refunds.push(refund);
+        }
+      }
+    }
+  }
   if (orders.length === 0) {
     return new Response("Selected orders could not be loaded from Shopify.", {
       status: 404,
@@ -253,17 +352,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     isReprint && fulfilmentId
       ? { ...options, byFulfilment: true }
       : options;
-  if (effectiveDocuments.includes("invoice")) {
-    // Allocated once per order, so every invoice template in the
-    // batch shows the same invoice number.
-    await assignInvoiceNumbers(shop.id, orders, settings);
-  }
+  // Allocated once per order for invoices/credit notes, so every
+  // template in the batch shows the same invoice number; receipts and
+  // delivery notes only reference an already-issued number, and
+  // proformas/drafts never get one.
+  await prepareInvoiceNumbers(shop.id, orders, settings, effectiveDocuments);
+  const branding = brandingOptionsForPlan(plan);
   const rendered = renderBatchDocumentsWithFailures(
     orders,
     { ...effectiveOptions, documents: effectiveDocuments },
     settings,
-    brandingOptionsForPlan(plan),
+    branding,
     templates,
+    isReprint ? snapshotOverrides : undefined,
   );
   if (rendered.failures.length > 0) {
     // No silent substitute, and no PrintJob/usage recorded: name the
@@ -285,7 +386,25 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     );
   }
 
-  const job = await db.printJob.create({
+  // Issue snapshots for a normal print (a correction after an edit
+  // becomes a new version); a reprint links the original snapshot.
+  const issuedRefs = isReprint
+    ? docs.map((doc) => {
+        const key = `${doc.orderId}|${doc.documentType}|${doc.refundId ?? ""}|${doc.templateId}`;
+        const snapshotId = snapshotIdByKey.get(key);
+        return snapshotId ? { snapshotId } : null;
+      })
+    : await issueRenderedDocuments({
+        shopId: shop.id,
+        orders,
+        documents: docs,
+        templates,
+        settings,
+        branding,
+        source: embeddedPrint ? "automation" : "manual",
+      });
+
+  const job = await printDb.printJob.create({
     data: {
       shopId: shop.id,
       documentTypes: effectiveDocuments.join(","),
@@ -307,6 +426,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           templateId: doc.templateId,
           templateName: doc.templateName,
           fulfilmentId: doc.fulfilmentId,
+          snapshotId: issuedRefs[index]?.snapshotId ?? null,
           position: index,
         })),
       },

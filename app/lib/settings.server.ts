@@ -97,6 +97,10 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
         isDesignThemeId(parsed.designTheme)
           ? parsed.designTheme
           : DEFAULT_TEMPLATE_SETTINGS.designTheme,
+      pickListSort:
+        parsed.pickListSort === "name" || parsed.pickListSort === "location"
+          ? parsed.pickListSort
+          : "sku",
       invoiceNumberStart:
         Number.isFinite(Number(parsed.invoiceNumberStart)) &&
         Number(parsed.invoiceNumberStart) >= 1
@@ -169,6 +173,12 @@ export function templateSettingsFromForm(
     bankDetails: String(form.get("bankDetails") ?? "")
       .trim()
       .slice(0, 1000),
+    pickListSort:
+      str("pickListSort") === "name" || str("pickListSort") === "location"
+        ? (str("pickListSort") as "name" | "location")
+        : str("pickListSort") === "sku"
+          ? "sku"
+          : (existing?.pickListSort ?? DEFAULT_TEMPLATE_SETTINGS.pickListSort),
   };
 }
 

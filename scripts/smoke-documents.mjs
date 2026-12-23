@@ -2120,7 +2120,7 @@ console.log("phase 4 throttle/cost assertions passed");
   // stable ids. Without visibility config (existing shop) only the
   // current design per document is shown/enabled (Task 2).
   const listed = listPrintableTemplates(tplSettings);
-  assert.equal(listed.length, 4 * 5 + 3, "builtin 20 + custom 3 listed");
+  assert.equal(listed.length, 7 * 5 + 3, "builtin 35 + custom 3 listed");
   for (const id of [
     "builtin:invoice:classic",
     "builtin:packing_slip:bold",
@@ -2135,6 +2135,9 @@ console.log("phase 4 throttle/cost assertions passed");
     [
       "builtin:packing_slip:modern",
       "builtin:invoice:modern",
+      "builtin:receipt:modern",
+      "builtin:proforma:modern",
+      "builtin:delivery_note:modern",
       "builtin:pick_list:modern",
       "builtin:credit_note:modern",
     ],
@@ -2488,7 +2491,7 @@ console.log("phase 4 throttle/cost assertions passed");
 
   assert.deepEqual(
     TEMPLATE_GROUP_ORDER,
-    ["packing_slip", "invoice", "pick_list", "credit_note"],
+    ["packing_slip", "invoice", "receipt", "proforma", "delivery_note", "pick_list", "credit_note"],
     "Settings/dialog group order",
   );
 
@@ -2521,6 +2524,9 @@ console.log("phase 4 throttle/cost assertions passed");
     [
       "builtin:packing_slip:modern",
       "custom:festive",
+      "builtin:receipt:modern",
+      "builtin:proforma:modern",
+      "builtin:delivery_note:modern",
       "builtin:pick_list:modern",
       "builtin:credit_note:modern",
     ],
@@ -2830,7 +2836,7 @@ console.log("phase 4 throttle/cost assertions passed");
   );
   assert.deepEqual(
     groupPrintTemplates(createdShown).map((g) => g.documentType),
-    ["packing_slip", "invoice", "pick_list", "credit_note"],
+    ["packing_slip", "invoice", "receipt", "proforma", "delivery_note", "pick_list", "credit_note"],
     "dialog groups by document type in Settings order",
   );
   assert.ok(
@@ -3208,3 +3214,516 @@ assert.equal(shouldRunInBackground(20), false);
 assert.equal(documentFileName("#1001", "packing_slip", "Classic"), "1001-packing-slip-Classic.pdf");
 assert.ok(retentionCutoff(30, new Date("2026-12-23T00:00:00Z")) < new Date("2026-12-01T00:00:00Z"));
 console.log("phase1 pdf assertions passed");
+
+// --- Documents Phase 2 chunk 1: receipt / proforma / delivery note ---
+{
+  const {
+    renderReceipt,
+    renderProforma,
+    renderDeliveryNote,
+    receiptPayment,
+    creditNoteNumber,
+    renderBatchDocuments: renderBatch2,
+    renderTemplatePreviewHtml,
+  } = await import("../app/lib/documents.ts");
+  const { TEMPLATE_THEMES } = await import("../app/lib/themes.ts");
+  const {
+    listPrintableTemplates,
+    shownPrintableTemplates,
+    resolvePrintableTemplates,
+    withAppliedDesignTheme,
+  } = await import("../app/lib/printable-templates.ts");
+  const { addLibraryTemplate } = await import("../app/lib/template-library.ts");
+  const { countPrintDocuments, groupPrintTemplates } = await import(
+    "../app/lib/print-dialog.ts"
+  );
+
+  const numbered = {
+    ...settings,
+    invoiceNumberPrefix: "INV-",
+    invoiceNumberStart: 7,
+    bankDetails: "Bank: Example\nAccount: 123",
+  };
+  const paidOrder = order({
+    financialStatus: "PAID", isCod: false, codAmount: null,
+    amountPaid: "1499.00", amountOutstanding: "0.00",
+    invoiceNumber: "INV-0007",
+  });
+  const receipt = renderReceipt(paidOrder, numbered);
+  assert.ok(receipt.includes("<h1>Receipt</h1>"), "receipt title");
+  assert.ok(receipt.includes("PAID —"), "paid receipt banner");
+  assert.ok(receipt.includes("Amount paid") && receipt.includes("Balance due"));
+  assert.ok(receipt.includes("Invoice ref INV-0007"), "receipt references issued invoice");
+  assert.ok(!receipt.includes("Invoice INV-0007"), "receipt is not labelled an invoice");
+  // No issued number yet: receipt must not show the preview sample.
+  const unnumberedReceipt = renderReceipt(
+    order({ financialStatus: "PAID", isCod: false, amountPaid: "1499.00", amountOutstanding: "0.00" }),
+    numbered,
+  );
+  assert.ok(!unnumberedReceipt.includes("INV-0007"), "receipt never invents an invoice number");
+  // COD / partial receipts never claim paid in full.
+  assert.equal(receiptPayment(order({ amountPaid: "0.00", amountOutstanding: "1499.00" })).status, "cod");
+  const partialReceipt = renderReceipt(
+    order({ financialStatus: "PARTIALLY_PAID", amountPaid: "500.00", amountOutstanding: "999.00" }),
+    numbered,
+  );
+  assert.ok(partialReceipt.includes("PARTIALLY PAID"), "partial receipt banner");
+  assert.ok(renderReceipt(codOrder, numbered).includes("COD — COLLECT"), "COD receipt collect banner");
+
+  const draftOrder = order({ isDraft: true, name: "#D14", invoiceNumber: "INV-0007" });
+  for (const o of [paidOrder, draftOrder]) {
+    const proforma = renderProforma(o, numbered);
+    assert.ok(proforma.includes("Proforma Invoice"), "proforma title");
+    assert.ok(proforma.includes("Not a tax invoice"), "proforma disclaimer");
+    assert.ok(proforma.includes("Amount payable"));
+    assert.ok(proforma.includes("Bank transfer details"), "proforma bank details");
+    assert.ok(!proforma.includes("INV-0007"), "proforma never shows an invoice number");
+  }
+
+  const delivery = renderDeliveryNote(prepaidOrder, numbered);
+  assert.ok(delivery.includes("Delivery Note"));
+  assert.ok(delivery.includes("Deliver to"));
+  assert.ok(delivery.includes("Received by") && delivery.includes("Signature"));
+  assert.ok(!delivery.includes("Unit price"), "delivery note hides prices");
+  const partialDelivery = renderDeliveryNote(prepaidOrder, numbered, "gid://shopify/Fulfillment/9");
+  assert.ok(partialDelivery.includes("Partial shipment"), "delivery note per fulfilment");
+
+  // Every built-in design renders every new document; custom starters too.
+  for (const theme of TEMPLATE_THEMES) {
+    const themed = { ...numbered, designTheme: theme.id };
+    for (const html of [
+      renderReceipt(paidOrder, themed),
+      renderProforma(paidOrder, themed),
+      renderDeliveryNote(paidOrder, themed),
+    ]) {
+      assert.ok(html.includes(`theme-${theme.id}`), `${theme.id} new-doc theme class`);
+    }
+  }
+  for (const doc of ["receipt", "proforma", "delivery_note"]) {
+    assert.ok(DEFAULT_CUSTOM_TEMPLATE_HTML[doc].length > 100, `${doc} starter`);
+    const customSettings = {
+      ...numbered,
+      customTemplates: {
+        ...numbered.customTemplates,
+        [doc]: { enabled: true, html: DEFAULT_CUSTOM_TEMPLATE_HTML[doc] },
+      },
+    };
+    const preview = renderTemplatePreviewHtml(customSettings, `builtin:${doc}:classic`);
+    assert.equal(preview.error, null, `${doc} builtin preview`);
+    assert.ok(preview.html.includes(`doc-${doc.replaceAll("_", "-")}`));
+  }
+  // Custom context numbering: proforma blank, receipt original ref only.
+  const ctxSettings = {
+    ...numbered,
+    customTemplates: {
+      ...numbered.customTemplates,
+      proforma: { enabled: true, html: "INV=[{{ order.invoice_number }}] REF=[{{ order.original_invoice_number }}] {{ document_type }}" },
+      receipt: { enabled: true, html: "INV=[{{ order.invoice_number }}] REF=[{{ order.original_invoice_number }}] PAID={{ order.amount_paid }}" },
+    },
+  };
+  assert.ok(renderProforma(paidOrder, ctxSettings).includes("INV=[] REF=[] proforma"));
+  assert.ok(renderReceipt(paidOrder, ctxSettings).includes("INV=[] REF=[INV-0007] PAID=1499.00"));
+
+  // Batch collation + refund linkage on rendered credit notes.
+  const refunded = order({
+    refunds: [{
+      id: "gid://shopify/Refund/501", createdAt: "2026-12-24T10:00:00Z",
+      note: null, totalRefunded: "699.00",
+      items: [{ title: "T-Shirt", variantTitle: "M / Black", sku: "TEE-M", quantity: 1, unitPrice: "699.00", lineTotal: "699.00" }],
+      shippingRefunded: "0.00", taxRefunded: "0.00",
+    }],
+    invoiceNumber: "INV-0007",
+  });
+  const batch = renderBatch2(
+    [refunded],
+    { documents: ["credit_note", "proforma", "receipt", "invoice", "delivery_note", "packing_slip"], paperSize: "a4", sortBy: "age", pickListMode: "per_order", byFulfilment: false },
+    numbered,
+  );
+  assert.deepEqual(
+    batch.map((d) => d.documentType),
+    ["packing_slip", "delivery_note", "invoice", "receipt", "proforma", "credit_note"],
+    "collated order incl. new documents",
+  );
+  assert.equal(batch.at(-1).refundId, "gid://shopify/Refund/501");
+  assert.equal(creditNoteNumber(refunded.refunds[0]), "CN-501");
+  assert.ok(batch.at(-1).html.includes("Credit note CN-501 · Against invoice INV-0007"));
+
+  // Visibility migration: a shop configured before these document
+  // types existed sees only the current design for each new type,
+  // and applying a theme does not suddenly show all five designs.
+  const legacyConfigured = {
+    ...settings,
+    designTheme: "classic",
+    // Settings save writes an explicit entry for every template that
+    // existed then (the old four document types x five designs).
+    templateVisibility: Object.fromEntries(
+      ["invoice", "packing_slip", "pick_list", "credit_note"].flatMap((doc) =>
+        ["classic", "modern", "bold", "compact_thermal", "elegant"].map(
+          (theme) => [`builtin:${doc}:${theme}`, theme === "classic"],
+        ),
+      ),
+    ),
+  };
+  assert.deepEqual(
+    shownPrintableTemplates(legacyConfigured).map((t) => t.id),
+    [
+      "builtin:packing_slip:classic", "builtin:invoice:classic",
+      "builtin:receipt:classic", "builtin:proforma:classic",
+      "builtin:delivery_note:classic", "builtin:pick_list:classic",
+      "builtin:credit_note:classic",
+    ],
+    "configured legacy shop: current design only for new document types",
+  );
+  const themedLegacy = withAppliedDesignTheme(legacyConfigured, "bold");
+  const shownAfterTheme = shownPrintableTemplates(themedLegacy).map((t) => t.id);
+  assert.ok(shownAfterTheme.includes("builtin:receipt:bold"));
+  assert.ok(!shownAfterTheme.includes("builtin:receipt:modern"), "theme apply does not show every design");
+  assert.ok(!shownAfterTheme.includes("builtin:receipt:elegant"));
+
+  // Custom library template for a new type: create/apply/show/resolve.
+  const created = addLibraryTemplate(settings, {
+    id: "my-receipt", name: "My receipt", documentType: "receipt",
+    html: "<h1>RECEIPT {{ order.name }}</h1>", apply: true,
+    defaultDocuments: ["packing_slip", "invoice"],
+  }).settings;
+  assert.ok(listPrintableTemplates(created).some((t) => t.id === "custom:my-receipt"));
+  assert.equal(
+    resolvePrintableTemplates(created, ["custom:my-receipt"]).templates[0].documentType,
+    "receipt",
+  );
+  assert.ok(renderReceipt(paidOrder, created).includes("RECEIPT #1001"));
+
+  // Print dialog grouping/counting for new types.
+  const dialogTemplates = shownPrintableTemplates(settings);
+  assert.deepEqual(
+    groupPrintTemplates(dialogTemplates).map((g) => g.documentType),
+    ["packing_slip", "invoice", "receipt", "proforma", "delivery_note", "pick_list", "credit_note"],
+  );
+  const byDoc = (doc) => dialogTemplates.find((t) => t.documentType === doc);
+  assert.equal(
+    countPrintDocuments(
+      [{ refundCount: 1, fulfilmentCount: 2 }, { refundCount: 0, fulfilmentCount: 0 }],
+      [byDoc("receipt"), byDoc("proforma"), byDoc("delivery_note")],
+      { pickListMode: "consolidated", byFulfilment: true },
+    ),
+    2 + 2 + 3,
+    "receipt/proforma per order, delivery per fulfilment",
+  );
+
+  console.log("documents phase2 receipt/proforma/delivery assertions passed");
+}
+
+// --- Documents Phase 2 chunk 2: pick list image/barcode/location/sort ---
+{
+  const {
+    renderPickListPerOrder,
+    renderPickListConsolidated,
+    sortPickItems,
+    consolidatePickList: consolidate2,
+  } = await import("../app/lib/documents.ts");
+  const { mapOrder, locationByLineItemId } = await import(
+    "../app/lib/orders.server.ts"
+  );
+
+  const pickOrder = order({
+    items: [
+      { title: "Zebra Mug", variantTitle: null, sku: "AAA-1", quantity: 1, unitPrice: "10.00", lineTotal: "10.00", imageUrl: "https://cdn.shopify.com/mug.png", imageAlt: "Mug <b>", barcode: "111111111111", locationName: "Warehouse B" },
+      { title: "Apple Shirt", variantTitle: "M", sku: "ZZZ-9", quantity: 2, unitPrice: "20.00", lineTotal: "40.00", imageUrl: null, barcode: null, locationName: "Warehouse A" },
+      { title: "Apple Shirt", variantTitle: "M", sku: "ZZZ-9", quantity: 3, unitPrice: "20.00", lineTotal: "60.00", imageUrl: "https://cdn.shopify.com/shirt.png", barcode: "222222222222", locationName: "Warehouse B" },
+    ],
+  });
+  // Sort modes: SKU, name, location-then-SKU.
+  assert.deepEqual(sortPickItems(pickOrder.items, "sku").map((i) => i.sku), ["AAA-1", "ZZZ-9", "ZZZ-9"]);
+  assert.deepEqual(sortPickItems(pickOrder.items, "name").map((i) => i.title), ["Apple Shirt", "Apple Shirt", "Zebra Mug"]);
+  assert.deepEqual(
+    sortPickItems(pickOrder.items, "location").map((i) => i.locationName),
+    ["Warehouse A", "Warehouse B", "Warehouse B"],
+  );
+  const pick = renderPickListPerOrder(pickOrder, settings);
+  assert.ok(pick.includes('src="https://cdn.shopify.com/mug.png"'), "pick image");
+  assert.ok(pick.includes('alt="Mug &lt;b&gt;"'), "pick image alt escaped");
+  assert.ok(pick.includes("No image"), "missing image placeholder");
+  assert.ok(pick.includes("111111111111"), "product barcode value");
+  assert.ok(pick.includes('class="barcode"'), "product barcode svg");
+  assert.ok(pick.includes("Location: Warehouse A"), "pick location");
+  assert.ok(pick.indexOf("Zebra Mug") < pick.indexOf("Apple Shirt"), "default SKU sort");
+  const namePick = renderPickListPerOrder(pickOrder, { ...settings, pickListSort: "name" });
+  assert.ok(namePick.indexOf("Apple Shirt") < namePick.indexOf("Zebra Mug"), "name sort");
+  // Non-https images are never embedded.
+  const evilPick = renderPickListPerOrder(
+    order({ items: [{ title: "X", variantTitle: null, sku: "X1", quantity: 1, unitPrice: "1.00", lineTotal: "1.00", imageUrl: "http://169.254.169.254/x.png" }] }),
+    settings,
+  );
+  assert.ok(!evilPick.includes("169.254"), "non-https pick image omitted");
+
+  // Consolidated: same SKU at two locations stays two lines, totals add.
+  const lines2 = consolidate2([pickOrder, pickOrder], "location");
+  const shirtLines = lines2.filter((l) => l.sku === "ZZZ-9");
+  assert.equal(shirtLines.length, 2, "location-split consolidated lines");
+  assert.deepEqual(shirtLines.map((l) => l.totalQuantity), [4, 6]);
+  assert.equal(shirtLines[0].orderCount, 1);
+  const consolidated = renderPickListConsolidated([pickOrder], { ...settings, pickListSort: "location" });
+  assert.ok(consolidated.includes("Location: Warehouse A"));
+  assert.ok(consolidated.includes("222222222222"));
+  assert.ok(consolidated.indexOf("Warehouse A") < consolidated.indexOf("Warehouse B"), "location sort consolidated");
+
+  // GraphQL mapping: image/barcode/location from full order payload.
+  const rawOrder = {
+    id: "gid://shopify/Order/9", name: "#1009", createdAt: "2026-12-20T10:00:00Z",
+    displayFulfillmentStatus: "UNFULFILLED", displayFinancialStatus: "PAID",
+    tags: [], note: null, paymentGatewayNames: ["shopify_payments"], currencyCode: "INR",
+    subtotalPriceSet: { shopMoney: { amount: "100.00" } },
+    totalTaxSet: { shopMoney: { amount: "0.00" } },
+    totalShippingPriceSet: { shopMoney: { amount: "0.00" } },
+    totalDiscountsSet: { shopMoney: { amount: "0.00" } },
+    totalPriceSet: { shopMoney: { amount: "100.00" } },
+    totalOutstandingSet: { shopMoney: { amount: "0.00" } },
+    totalReceivedSet: { shopMoney: { amount: "100.00" } },
+    taxesIncluded: false, email: null, shippingAddress: null, billingAddress: null,
+    shippingLines: { nodes: [] },
+    lineItems: { nodes: [{
+      id: "gid://shopify/LineItem/1", title: "Mug", variantTitle: null, sku: "MUG-1", quantity: 1,
+      image: { url: "https://cdn.shopify.com/mug.png", altText: "Mug" },
+      variant: { barcode: "333333333333", image: null },
+      originalUnitPriceSet: { shopMoney: { amount: "100.00" } },
+      discountedUnitPriceSet: { shopMoney: { amount: "100.00" } },
+      discountedTotalSet: { shopMoney: { amount: "100.00" } },
+      originalTotalSet: { shopMoney: { amount: "100.00" } },
+    }] },
+    fulfillmentOrders: [
+      { status: "CLOSED", assignedLocation: { name: "Old" }, lineItems: { nodes: [{ lineItem: { id: "gid://shopify/LineItem/1" } }] } },
+      { status: "OPEN", assignedLocation: { name: "Main warehouse" }, lineItems: { nodes: [{ lineItem: { id: "gid://shopify/LineItem/1" } }] } },
+    ],
+    fulfillments: [], refunds: [],
+  };
+  const mapped = mapOrder(rawOrder);
+  assert.equal(mapped.items[0].imageUrl, "https://cdn.shopify.com/mug.png");
+  assert.equal(mapped.items[0].barcode, "333333333333");
+  assert.equal(mapped.items[0].locationName, "Main warehouse", "open fulfilment location wins");
+  assert.equal(mapped.amountPaid, "100.00");
+  assert.equal(locationByLineItemId(rawOrder).get("gid://shopify/LineItem/1"), "Main warehouse");
+
+  // Light queue query stays lean: no image/barcode/location fields.
+  const ordersSource = readFileSync(
+    new URL("../app/lib/orders.server.ts", import.meta.url), "utf8",
+  );
+  const queueFields = ordersSource.slice(
+    ordersSource.indexOf("const QUEUE_ORDER_FIELDS"),
+    ordersSource.indexOf("type Money"),
+  );
+  assert.ok(!/image|barcode|fulfillmentOrders|assignedLocation/.test(queueFields), "light query has no pick-list fields");
+  assert.ok(ordersSource.includes("variant { barcode image"), "full query has variant barcode/image");
+  assert.ok(ordersSource.includes("assignedLocation { name }"), "full query has location");
+
+  console.log("documents phase2 pick-list assertions passed");
+}
+
+// --- Documents Phase 2 chunk 3: credit notes + issued snapshots ---
+{
+  const {
+    buildSnapshotPayload,
+    snapshotDataHash,
+    renderSnapshot,
+    scrubSnapshotCustomerData,
+    parseSnapshotPayload,
+    issuedKeyFor,
+  } = await import("../app/lib/document-snapshot.ts");
+  const {
+    renderCreditNote: renderCredit2,
+    creditNoteTotals: creditTotals2,
+    invoiceTotals: invoiceTotals2,
+    renderInvoice: renderInvoice2,
+    renderReceipt: renderReceipt2,
+    renderBatchDocumentsWithFailures,
+    printCss: printCss2,
+  } = await import("../app/lib/documents.ts");
+
+  const sumAdditive = (rows) =>
+    rows.filter((r) => r.additive).reduce((sum, r) => sum + Number(r.amount), 0);
+
+  // Partial refund + shipping refund + tax (exclusive): rows reconcile.
+  const partialOrder = order({
+    invoiceNumber: "INV-0007",
+    subtotal: "2000.00", totalTax: "360.00", totalShipping: "100.00",
+    totalDiscounts: "0.00", taxesIncluded: false, total: "2460.00",
+  });
+  const partialRefund = {
+    id: "gid://shopify/Refund/777", createdAt: "2026-12-25T10:00:00Z",
+    note: "One returned", totalRefunded: "1230.00",
+    items: [{ title: "T-Shirt", variantTitle: "M", sku: "TEE-M", quantity: 1, unitPrice: "1000.00", lineTotal: "1000.00" }],
+    shippingRefunded: "50.00", taxRefunded: "180.00",
+  };
+  const partialRows = creditTotals2(partialOrder, partialRefund);
+  assert.equal(sumAdditive(partialRows).toFixed(2), "1230.00", "partial+shipping+tax refund reconciles");
+  const partialNote = renderCredit2(partialOrder, partialRefund, settings);
+  assert.ok(partialNote.includes("Credit note CN-777 · Against invoice INV-0007"));
+  assert.ok(partialNote.includes("Shipping refunded"));
+  assert.ok(partialNote.includes("Tax refunded"));
+
+  // Shipping-only refund (no returned items).
+  const shippingRefund = {
+    ...partialRefund, id: "gid://shopify/Refund/778",
+    totalRefunded: "100.00", items: [], shippingRefunded: "100.00", taxRefunded: "0.00",
+  };
+  assert.equal(sumAdditive(creditTotals2(partialOrder, shippingRefund)).toFixed(2), "100.00");
+  assert.ok(renderCredit2(partialOrder, shippingRefund, settings).includes("amount-only refund"));
+
+  // Tax-inclusive refund: tax is a memo row, never double-counted.
+  const inclusiveOrder = order({
+    taxesIncluded: true, subtotal: "1180.00", totalTax: "180.00",
+    totalShipping: "0.00", totalDiscounts: "0.00", total: "1180.00",
+  });
+  const inclusiveRefund = {
+    ...partialRefund, totalRefunded: "590.00",
+    items: [{ title: "T-Shirt", variantTitle: "M", sku: "TEE-M", quantity: 1, unitPrice: "590.00", lineTotal: "590.00" }],
+    shippingRefunded: "0.00", taxRefunded: "90.00",
+  };
+  const inclusiveRows = creditTotals2(inclusiveOrder, inclusiveRefund);
+  assert.equal(sumAdditive(inclusiveRows).toFixed(2), "590.00", "tax-inclusive refund reconciles");
+  assert.ok(inclusiveRows.some((r) => r.label === "Includes tax refunded" && !r.additive));
+
+  // Discount + tax-inclusive invoice/receipt totals reconcile.
+  const discountedInclusive = order({
+    financialStatus: "PAID", isCod: false, codAmount: null,
+    amountPaid: "1230.00", amountOutstanding: "0.00",
+    subtotal: "1180.00", totalTax: "180.00", totalShipping: "50.00",
+    totalDiscounts: "200.00", taxesIncluded: true, total: "1230.00",
+  });
+  assert.equal(sumAdditive(invoiceTotals2(discountedInclusive)).toFixed(2), "1230.00");
+  assert.ok(renderInvoice2(discountedInclusive, settings).includes("Includes tax"));
+  assert.ok(renderReceipt2(discountedInclusive, settings).includes("PAID —"));
+
+  // Issued snapshot: later order/template/settings edits do not
+  // change the reprint; a correction payload hashes differently.
+  const issuedOrder = order({
+    invoiceNumber: "INV-0007",
+    customerName: "Asha Rao", email: "asha@example.com",
+  });
+  const issuedSettings = { ...settings, storeName: "Original Store", footerText: "Original footer" };
+  const template = { id: "builtin:invoice:classic", name: "Invoice — Classic", kind: "builtin", themeId: "classic" };
+  const payload = buildSnapshotPayload({
+    documentType: "invoice", order: issuedOrder, settings: issuedSettings,
+    template, branding: { showAppBranding: true, showMerchantLogo: false },
+  });
+  const issuedHtml = renderSnapshot(payload);
+  assert.ok(issuedHtml.includes("Original Store"));
+  assert.ok(issuedHtml.includes("INV-0007"));
+  const editedOrder = {
+    ...issuedOrder, total: "9999.00",
+    items: [{ title: "Changed", variantTitle: null, sku: "NEW", quantity: 9, unitPrice: "1111.00", lineTotal: "9999.00" }],
+    shippingAddress: ["Someone Else", "Other Street"],
+  };
+  const editedSettings = { ...issuedSettings, storeName: "Renamed Store", footerText: "New footer" };
+  assert.equal(renderSnapshot(payload), issuedHtml, "snapshot reprint unchanged by edits");
+  const correction = buildSnapshotPayload({
+    documentType: "invoice", order: editedOrder, settings: editedSettings,
+    template, branding: { showAppBranding: true, showMerchantLogo: false },
+  });
+  assert.notEqual(snapshotDataHash(correction), snapshotDataHash(payload), "correction = new version hash");
+  assert.equal(
+    snapshotDataHash(buildSnapshotPayload({
+      documentType: "invoice", order: issuedOrder, settings: issuedSettings,
+      template: { ...template, name: "Renamed template" },
+      branding: { showAppBranding: true, showMerchantLogo: false },
+    })),
+    snapshotDataHash(payload),
+    "template rename alone is not a correction",
+  );
+  // A later refund does not make an unchanged invoice a correction.
+  assert.equal(
+    snapshotDataHash(buildSnapshotPayload({
+      documentType: "invoice",
+      order: { ...issuedOrder, refunds: [partialRefund] },
+      settings: issuedSettings, template,
+      branding: { showAppBranding: true, showMerchantLogo: false },
+    })),
+    snapshotDataHash(payload),
+  );
+  // Custom-template snapshot keeps the exact issued HTML code.
+  const customPayload = buildSnapshotPayload({
+    documentType: "credit_note", order: partialOrder, refund: partialRefund,
+    settings: issuedSettings,
+    template: { id: "custom:cn", name: "CN", kind: "custom", customHtml: "<h1>CREDIT {{ refund.number }} vs {{ order.original_invoice_number }}</h1>" },
+    branding: { showAppBranding: false, showMerchantLogo: true },
+  });
+  assert.ok(renderSnapshot(customPayload).includes("CREDIT CN-777 vs INV-0007"));
+  assert.equal(customPayload.number, "CN-777");
+  assert.equal(customPayload.originalInvoiceNumber, "INV-0007");
+  assert.equal(
+    issuedKeyFor({ shopId: "shop1", documentType: "credit_note", orderId: "o1", refundId: "gid://shopify/Refund/777", templateId: "custom:cn" }),
+    "shop1:credit_note:gid://shopify/Refund/777",
+    "one canonical credit note per shop+refund regardless of template",
+  );
+  assert.ok(parseSnapshotPayload(JSON.stringify(payload)), "snapshot payload round-trips");
+  assert.equal(parseSnapshotPayload("{nope"), null);
+
+  // customers/redact scrub: no customer data left, amounts kept.
+  const scrubbed = scrubSnapshotCustomerData(payload);
+  const scrubbedJson = JSON.stringify(scrubbed);
+  for (const secret of ["Asha Rao", "asha@example.com", "12 MG Road", "Gift wrap"]) {
+    assert.ok(!scrubbedJson.includes(secret), `scrubbed snapshot has no ${secret}`);
+  }
+  assert.ok(renderSnapshot(scrubbed).includes("INV-0007"), "scrubbed snapshot still renders");
+  assert.ok(!renderSnapshot(scrubbed).includes("Asha"), "scrubbed reprint has no customer name");
+
+  // Reprint override bypasses a now-broken edited custom template.
+  const brokenSettings = {
+    ...settings,
+    templateLibrary: [{
+      id: "broken", name: "Broken", documentType: "invoice",
+      html: "<div>{% if order.cod %}never closed</div>", source: "custom",
+      createdAt: "2026-12-23T00:00:00Z", updatedAt: "2026-12-23T00:00:00Z",
+    }],
+    templateVisibility: { "custom:broken": true },
+  };
+  const overrideKey = `${issuedOrder.id}|invoice||custom:broken`;
+  const overridden = renderBatchDocumentsWithFailures(
+    [issuedOrder],
+    { documents: [], paperSize: "a4", sortBy: "age", pickListMode: "per_order", byFulfilment: false },
+    brokenSettings, {},
+    [{ id: "custom:broken", name: "Broken", documentType: "invoice", kind: "custom", enabled: true, customHtml: "<div>{% if order.cod %}never closed</div>" }],
+    new Map([[overrideKey, issuedHtml]]),
+  );
+  assert.equal(overridden.failures.length, 0, "snapshot override ignores broken live template");
+  assert.equal(overridden.documents[0].html, issuedHtml);
+
+  // Multi-page / 40 items: every row renders, headers repeat, rows
+  // do not split across pages.
+  const bigOrder = order({
+    items: Array.from({ length: 40 }, (_, i) => ({
+      title: `Item ${i + 1}`, variantTitle: null,
+      sku: `SKU-${String(i + 1).padStart(2, "0")}`,
+      quantity: 1, unitPrice: "10.00", lineTotal: "10.00",
+      barcode: `9000000000${String(i).padStart(2, "0")}`,
+      locationName: "Main warehouse",
+    })),
+    subtotal: "400.00", total: "400.00",
+  });
+  const bigInvoice = renderInvoice2(bigOrder, settings);
+  assert.equal((bigInvoice.match(/Item \d+/g) ?? []).length, 40, "40 invoice items");
+  const bigPick = renderPickListPerOrder(bigOrder, settings);
+  assert.equal((bigPick.match(/Item \d+/g) ?? []).length, 40, "40 pick items");
+  const css = printCss2("a4", "#111827");
+  assert.ok(css.includes("table.items thead { display: table-header-group; }"), "header repeats per page");
+  assert.ok(css.includes("table.items tr { break-inside: avoid;"), "rows do not split");
+  assert.ok(css.includes(".doc { page-break-after: always;"), "documents page-break");
+
+  // Schema/migration: unique shop+refund, snapshot model, cascades,
+  // idempotent SQL.
+  const schema = readFileSync(new URL("../prisma/schema.prisma", import.meta.url), "utf8");
+  assert.ok(schema.includes("model DocumentSnapshot"), "DocumentSnapshot model");
+  assert.ok(schema.includes("@@unique([shopId, refundId])"), "unique shop+refund credit note");
+  assert.ok(schema.includes("@@unique([documentId, version])"), "snapshot versions unique");
+  assert.ok(/document\s+Document\s+@relation\("IssuedDocumentSnapshots"[^)]*onDelete: Cascade\)/.test(schema), "snapshot cascades with document");
+  assert.ok(/shop\s+Shop\s+@relation\(fields: \[shopId\], references: \[id\], onDelete: Cascade\)/.test(schema), "shop/redact cascade");
+  const migration = readFileSync(
+    new URL("../prisma/migrations/20261223233000_documents_phase2_snapshots/migration.sql", import.meta.url),
+    "utf8",
+  );
+  assert.ok(migration.includes('CREATE TABLE IF NOT EXISTS "DocumentSnapshot"'), "idempotent snapshot table");
+  assert.ok(migration.includes('CREATE UNIQUE INDEX IF NOT EXISTS "Document_shopId_refundId_key"'), "idempotent unique index");
+  assert.ok(migration.includes("ADD COLUMN IF NOT EXISTS"), "idempotent columns");
+  assert.ok(migration.includes("EXCEPTION WHEN duplicate_object"), "idempotent FKs");
+
+  console.log("documents phase2 credit/snapshot assertions passed");
+}

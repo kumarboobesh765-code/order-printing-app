@@ -160,29 +160,87 @@ export interface ConsolidatedPickLine {
   variantTitle: string | null;
   totalQuantity: number;
   orderCount: number;
+  imageUrl: string | null;
+  imageAlt: string | null;
+  barcode: string | null;
+  locationName: string | null;
 }
 
-export function consolidatePickList(orders: PrintOrder[]): ConsolidatedPickLine[] {
+export type PickListSort = "sku" | "name" | "location";
+
+const pickCompare = {
+  sku: (a: { sku: string | null; title: string }, b: { sku: string | null; title: string }) =>
+    (a.sku ?? "￿").localeCompare(b.sku ?? "￿") || a.title.localeCompare(b.title),
+  name: (a: { sku: string | null; title: string }, b: { sku: string | null; title: string }) =>
+    a.title.localeCompare(b.title) || (a.sku ?? "￿").localeCompare(b.sku ?? "￿"),
+};
+
+/** Pick-list line order (per-order and consolidated): SKU then name
+ *  (default), name then SKU, or location then SKU then name so staff
+ *  walk one location at a time. Stable for equal keys. */
+export function sortPickItems<T extends {
+  sku: string | null;
+  title: string;
+  variantTitle?: string | null;
+  locationName?: string | null;
+}>(items: T[], sort: PickListSort = "sku"): T[] {
+  return [...items].sort((a, b) => {
+    if (sort === "location") {
+      const byLocation = (a.locationName ?? "￿").localeCompare(
+        b.locationName ?? "￿",
+      );
+      if (byLocation) return byLocation;
+    }
+    const primary = pickCompare[sort === "name" ? "name" : "sku"](a, b);
+    return (
+      primary ||
+      (a.variantTitle ?? "").localeCompare(b.variantTitle ?? "") ||
+      (a.locationName ?? "").localeCompare(b.locationName ?? "")
+    );
+  });
+}
+
+export function consolidatePickList(
+  orders: PrintOrder[],
+  sort: PickListSort = "sku",
+): ConsolidatedPickLine[] {
   const map = new Map<string, ConsolidatedPickLine & { orders: Set<string> }>();
   for (const order of orders) {
     for (const item of order.items) {
-      const key = `${item.sku ?? ""}|${item.title}|${item.variantTitle ?? ""}`;
+      // Same product at two locations (or with two barcodes) stays
+      // two pick lines — staff pick each from its own shelf.
+      const key = [
+        item.sku ?? "", item.title, item.variantTitle ?? "",
+        item.barcode ?? "", item.locationName ?? "",
+      ].join("|");
       const line = map.get(key) ?? {
         sku: item.sku ?? "—",
         title: item.title,
         variantTitle: item.variantTitle,
         totalQuantity: 0,
         orderCount: 0,
+        imageUrl: item.imageUrl ?? null,
+        imageAlt: item.imageAlt ?? null,
+        barcode: item.barcode ?? null,
+        locationName: item.locationName ?? null,
         orders: new Set<string>(),
       };
+      if (!line.imageUrl && item.imageUrl) {
+        line.imageUrl = item.imageUrl;
+        line.imageAlt = item.imageAlt ?? null;
+      }
       line.totalQuantity += item.quantity;
       line.orders.add(order.id);
       map.set(key, line);
     }
   }
-  return [...map.values()]
-    .map(({ orders: orderSet, ...line }) => ({ ...line, orderCount: orderSet.size }))
-    .sort((a, b) => a.sku.localeCompare(b.sku) || a.title.localeCompare(b.title));
+  return sortPickItems(
+    [...map.values()].map(({ orders: orderSet, ...line }) => ({
+      ...line,
+      orderCount: orderSet.size,
+    })),
+    sort,
+  );
 }
 
 /** Estimated page count for the print-setup preview. With resolved
@@ -403,6 +461,7 @@ export function customTemplateContext(
   brandingOpts: DocumentBrandingOptions = {},
   extra: TemplateContext = {},
   items: PrintLineItem[] = order.items,
+  documentType: DocumentType = "invoice",
 ): TemplateContext {
   const addressHtml = (lines: string[]) =>
     lines.map((l) => escapeHtml(l)).join("<br />");
@@ -434,7 +493,20 @@ export function customTemplateContext(
       financial_status: order.financialStatus,
       fulfilment_status: order.fulfilmentStatus,
       note: order.note ?? "",
-      invoice_number: invoiceNumberFor(order, settings),
+      // Only an invoice carries an invoice number. Drafts and
+      // proformas never do; a receipt / delivery note / credit note
+      // may reference an already-issued invoice number, but printing
+      // one never allocates a number or shows the preview sample.
+      invoice_number:
+        documentType === "invoice" ? invoiceNumberFor(order, settings) : "",
+      original_invoice_number:
+        documentType === "receipt" ||
+        documentType === "delivery_note" ||
+        documentType === "credit_note"
+          ? (order.invoiceNumber ?? "")
+          : "",
+      amount_paid: order.amountPaid ?? "",
+      amount_outstanding: order.amountOutstanding ?? "",
       is_draft: Boolean(order.isDraft),
       courier: order.courier ?? "",
       tags: order.tags.join(", "),
@@ -447,6 +519,10 @@ export function customTemplateContext(
         unit_price: item.unitPrice,
         line_total: item.lineTotal,
         total: item.lineTotal,
+        image_url: item.imageUrl ?? "",
+        image_alt: item.imageAlt ?? "",
+        barcode: item.barcode ?? "",
+        location: item.locationName ?? "",
       })),
     },
     customer: {
@@ -461,15 +537,20 @@ export function customTemplateContext(
     ),
     barcode: settings.showBarcode ? barcodeSvg(order.name) : "",
     qr_code: settings.showBarcode ? qrSvg(order.id) : "",
+    document_type: documentType,
     orders_count: 1,
     total_units: items.reduce((sum, i) => sum + i.quantity, 0),
     cod_count: order.isCod ? 1 : 0,
-    pick_lines: items.map((item) => ({
+    pick_lines: sortPickItems(items, settings.pickListSort ?? "sku").map((item) => ({
       sku: item.sku ?? "—",
       title: item.title,
       variant_title: item.variantTitle ?? "",
       quantity: item.quantity,
       order_count: 1,
+      image_url: item.imageUrl ?? "",
+      image_alt: item.imageAlt ?? "",
+      barcode: item.barcode ?? "",
+      location: item.locationName ?? "",
     })),
     ...extra,
   };
@@ -598,7 +679,7 @@ export function renderCustomDocument(
   try {
     const rendered = renderCustomTemplate(
       customHtml,
-      customTemplateContext(order, settings, brandingOpts, extra, items),
+      customTemplateContext(order, settings, brandingOpts, extra, items, documentType),
     ).trim();
     if (!rendered) {
       if (explicit) {
@@ -704,6 +785,15 @@ export function creditNoteTotals(
   return rows;
 }
 
+/** Stable credit-note number derived from the Shopify refund id
+ *  (one credit note per refund — enforced in the DB for issued
+ *  credit notes). Never consumes an invoice sequence number. */
+export function creditNoteNumber(refund: PrintRefund): string {
+  const tail = refund.id.split("/").filter(Boolean).pop() ?? "";
+  const clean = tail.replace(/[^A-Za-z0-9-]/g, "").toUpperCase();
+  return `CN-${clean || "REFUND"}`;
+}
+
 export function renderCreditNote(
   order: PrintOrder,
   refund: PrintRefund,
@@ -723,6 +813,8 @@ export function renderCreditNote(
         total_refunded: refund.totalRefunded,
         shipping_refunded: refund.shippingRefunded,
         tax_refunded: refund.taxRefunded,
+        number: creditNoteNumber(refund),
+        original_invoice_number: order.invoiceNumber ?? "",
       },
     },
     refund.items,
@@ -732,7 +824,7 @@ export function renderCreditNote(
   const totals = creditNoteTotals(order, refund);
   const refundSettings = { ...eff, showPrices: true };
   return `<section ${docSectionAttrs("credit_note", eff, template, false)}>
-    ${docHeader("Credit Note", order, eff, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, order.invoiceNumber ? `Against invoice ${order.invoiceNumber}` : "")}
+    ${docHeader("Credit Note", order, eff, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, `Credit note ${creditNoteNumber(refund)}${order.invoiceNumber ? ` · Against invoice ${order.invoiceNumber}` : ` · Against order ${order.name}`}`)}
     <div class="refund-banner">REFUND — ${formatMoney(refund.totalRefunded, order.currency)} returned to customer</div>
     <div class="addresses">
       ${addressBlock("Credit to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
@@ -746,6 +838,163 @@ export function renderCreditNote(
       )
       .join("")}<tr class="grand"><td>Total refunded</td><td class="num">−${formatMoney(refund.totalRefunded, order.currency)}</td></tr></table></div>
     ${refund.note ? `<div class="note"><div class="note-label">Refund note</div><div>${escapeHtml(refund.note)}</div></div>` : ""}
+    ${docFooter(order, eff, brandingOpts)}
+  </section>`;
+}
+
+function totalsTable(
+  rows: InvoiceTotalRow[],
+  grandLabel: string,
+  grandAmount: string,
+  currency: string,
+): string {
+  return `<div class="totals-wrap"><table class="totals">${rows
+    .map(
+      (row) =>
+        `<tr${row.kind ? ` class="${row.kind}"` : ""}><td>${row.label}</td><td class="num">${row.kind === "free" ? "Free" : formatMoney(row.amount, currency)}</td></tr>`,
+    )
+    .join("")}<tr class="grand"><td>${grandLabel}</td><td class="num">${formatMoney(grandAmount, currency)}</td></tr></table></div>`;
+}
+
+/** Amount received / still due for a receipt. Shopify totals are
+ *  truth when mapped; older callers without them fall back to the
+ *  financial status (PAID = received in full, COD = nothing yet). */
+export function receiptPayment(order: PrintOrder): {
+  paid: string;
+  outstanding: string;
+  status: "paid" | "partial" | "cod" | "due";
+} {
+  const total = Number(order.total) || 0;
+  const paid =
+    order.amountPaid !== undefined
+      ? Number(order.amountPaid) || 0
+      : order.financialStatus === "PAID"
+        ? total
+        : 0;
+  const outstanding =
+    order.amountOutstanding !== undefined
+      ? Number(order.amountOutstanding) || 0
+      : Math.max(0, total - paid);
+  const status =
+    outstanding <= 0.005 && paid > 0
+      ? "paid"
+      : paid > 0 && outstanding > 0.005
+        ? "partial"
+        : order.isCod
+          ? "cod"
+          : "due";
+  return {
+    paid: paid.toFixed(2),
+    outstanding: outstanding.toFixed(2),
+    status,
+  };
+}
+
+export function renderReceipt(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
+): string {
+  const eff = settingsForTemplate(settings, template);
+  const custom = renderCustomDocument(
+    "receipt", order, eff, brandingOpts, {}, undefined, template,
+  );
+  if (custom) return custom;
+  const payment = receiptPayment(order);
+  const banner =
+    payment.status === "paid"
+      ? `<div class="prepaid">PAID — ${formatMoney(payment.paid, order.currency)} received. Thank you.</div>`
+      : payment.status === "partial"
+        ? `<div class="refund-banner">PARTIALLY PAID — ${formatMoney(payment.paid, order.currency)} received, ${formatMoney(payment.outstanding, order.currency)} still due</div>`
+        : paymentBanner(order, eff, { prepaid: true }) ||
+          `<div class="refund-banner">PAYMENT DUE — ${formatMoney(payment.outstanding, order.currency)}</div>`;
+  const receiptSettings = { ...eff, showPrices: true };
+  return `<section ${docSectionAttrs("receipt", eff, template, false)}>
+    ${docHeader("Receipt", order, eff, payment.status === "paid" ? "Payment received" : "Payment receipt", brandingOpts, order.invoiceNumber ? `Invoice ref ${order.invoiceNumber}` : "")}
+    ${banner}
+    <div class="addresses">
+      ${addressBlock("Received from", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
+      ${addressBlock("Ship to", order.shippingAddress)}
+    </div>
+    ${itemsTable(order.items, order, receiptSettings)}
+    ${totalsTable(invoiceTotals(order), "Grand total", order.total, order.currency)}
+    <div class="totals-wrap"><table class="totals">
+      <tr><td>Amount paid</td><td class="num">${formatMoney(payment.paid, order.currency)}</td></tr>
+      <tr class="grand"><td>Balance due</td><td class="num">${formatMoney(payment.outstanding, order.currency)}</td></tr>
+    </table></div>
+    ${noteBox(order, eff)}
+    ${docFooter(order, eff, brandingOpts)}
+  </section>`;
+}
+
+export function renderProforma(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
+): string {
+  const eff = settingsForTemplate(settings, template);
+  const custom = renderCustomDocument(
+    "proforma", order, eff, brandingOpts, {}, undefined, template,
+  );
+  if (custom) return custom;
+  const proformaSettings = { ...eff, showPrices: true };
+  // A proforma is a payment request, never an issued invoice: no
+  // invoice number (draft or regular order), bank details shown.
+  return `<section ${docSectionAttrs("proforma", eff, template, false)}>
+    ${docHeader("Proforma Invoice", order, eff, "Not a tax invoice — payment requested", brandingOpts)}
+    <div class="addresses">
+      ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
+      ${addressBlock("Ship to", order.shippingAddress)}
+    </div>
+    ${itemsTable(order.items, order, proformaSettings)}
+    ${totalsTable(invoiceTotals(order), "Amount payable", order.total, order.currency)}
+    ${bankDetailsBlock(eff)}
+    <div class="note"><div class="note-label">Please note</div><div>Prices and availability are subject to confirmation. A tax invoice will be issued after payment.</div></div>
+    ${noteBox(order, eff)}
+    ${docFooter(order, eff, brandingOpts)}
+  </section>`;
+}
+
+export function renderDeliveryNote(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  fulfilmentId?: string,
+  brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
+): string {
+  const eff = settingsForTemplate(settings, template);
+  const fulfilment = fulfilmentId
+    ? order.fulfillments.find((f) => f.id === fulfilmentId)
+    : undefined;
+  const items = fulfilment ? fulfilment.items : order.items;
+  const totalUnits = items.reduce((sum, i) => sum + i.quantity, 0);
+  const custom = renderCustomDocument(
+    "delivery_note", order, eff, brandingOpts,
+    { fulfilment: fulfilment ? { tracking_company: fulfilment.trackingCompany ?? "", tracking_number: fulfilment.trackingNumber ?? "", status: fulfilment.status } : null },
+    items,
+    template,
+  );
+  if (custom) return custom;
+  const subtitle = fulfilment
+    ? `Partial shipment${fulfilment.trackingCompany ? ` · ${fulfilment.trackingCompany}` : ""}${fulfilment.trackingNumber ? ` · ${fulfilment.trackingNumber}` : ""}`
+    : order.courier
+      ? `Courier: ${order.courier}`
+      : "";
+  const noteSettings = { ...eff, showPrices: false };
+  return `<section ${docSectionAttrs("delivery_note", eff, template, false)}>
+    ${docHeader("Delivery Note", order, eff, subtitle, brandingOpts, order.invoiceNumber ? `Invoice ref ${order.invoiceNumber}` : "")}
+    ${paymentBanner(order, eff, { prepaid: true })}
+    <div class="addresses">${addressBlock("Deliver to", order.shippingAddress)}</div>
+    ${itemsTable(items, order, noteSettings, { checkbox: true })}
+    <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} in this delivery — please check each line on receipt.</div>
+    <div class="signature-row">
+      <div>Received by<span class="signature-line"></span></div>
+      <div>Date<span class="signature-line"></span></div>
+      <div>Signature<span class="signature-line"></span></div>
+    </div>
+    ${noteBox(order, eff)}
     ${docFooter(order, eff, brandingOpts)}
   </section>`;
 }
@@ -823,6 +1072,28 @@ export function renderPackingSlip(
   </section>`;
 }
 
+function pickImageCell(imageUrl: string | null | undefined, alt: string): string {
+  // Shopify CDN images are https; anything else is not embedded.
+  if (!imageUrl || !/^https:\/\//i.test(imageUrl)) {
+    return `<td class="pick-image"><span class="pick-image-empty">No image</span></td>`;
+  }
+  return `<td class="pick-image"><img class="item-image" src="${escapeHtml(imageUrl)}" alt="${escapeHtml(alt)}" /></td>`;
+}
+
+function pickBarcodeCell(barcode: string | null | undefined, sku: string | null): string {
+  const value = barcode?.trim() || sku?.trim() || "";
+  if (!value) return `<td class="pick-barcode">—</td>`;
+  return `<td class="pick-barcode"><div class="item-barcode">${barcodeSvg(value, 32)}</div></td>`;
+}
+
+function pickItemCell(
+  title: string,
+  variantTitle: string | null,
+  locationName: string | null | undefined,
+): string {
+  return `<td class="item-cell"><span class="item-title">${escapeHtml(title)}</span>${variantTitle ? `<div class="muted">${escapeHtml(variantTitle)}</div>` : ""}${locationName ? `<div class="pick-location">Location: ${escapeHtml(locationName)}</div>` : ""}</td>`;
+}
+
 export function renderPickListPerOrder(
   order: PrintOrder,
   settings: TemplateSettings,
@@ -830,17 +1101,32 @@ export function renderPickListPerOrder(
   template?: ResolvedPrintableTemplate,
 ): string {
   const eff = settingsForTemplate(settings, template);
-  const slipSettings = { ...eff, showPrices: false };
   const totalUnits = order.items.reduce((sum, i) => sum + i.quantity, 0);
+  const sortedItems = sortPickItems(order.items, eff.pickListSort ?? "sku");
   const custom = renderCustomDocument(
-    "pick_list", order, eff, brandingOpts, {}, undefined, template,
+    "pick_list", order, eff, brandingOpts, {}, sortedItems, template,
   );
   if (custom) return custom;
+  const rows = sortedItems
+    .map(
+      (item) => `<tr>
+        <td class="check">☐</td>
+        ${pickImageCell(item.imageUrl, item.imageAlt ?? item.title)}
+        ${pickItemCell(item.title, item.variantTitle, item.locationName)}
+        ${eff.showSku ? `<td class="sku">${escapeHtml(item.sku ?? "—")}</td>` : ""}
+        ${eff.showBarcode ? pickBarcodeCell(item.barcode, item.sku) : ""}
+        <td class="num qty">${item.quantity}</td>
+      </tr>`,
+    )
+    .join("");
   return `<section ${docSectionAttrs("pick_list", eff, template, false)}>
     ${docHeader("Pick List", order, eff, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
     ${paymentBanner(order, eff)}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
-    ${itemsTable(order.items, order, slipSettings, { checkbox: true })}
+    <table class="items">
+      <thead><tr><th class="check" aria-label="Picked"></th><th>Image</th><th>Item</th>${eff.showSku ? "<th>SKU</th>" : ""}${eff.showBarcode ? "<th>Barcode</th>" : ""}<th class="num">Qty</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} to pick for this order.</div>
     ${noteBox(order, eff)}
     ${docFooter(order, eff, brandingOpts)}
@@ -854,7 +1140,7 @@ export function renderPickListConsolidated(
   template?: ResolvedPrintableTemplate,
 ): string {
   const eff = settingsForTemplate(settings, template);
-  const lines = consolidatePickList(orders);
+  const lines = consolidatePickList(orders, eff.pickListSort ?? "sku");
   const totalUnits = lines.reduce((sum, l) => sum + l.totalQuantity, 0);
   const codCount = orders.filter((o) => o.isCod).length;
   if (orders.length > 0) {
@@ -864,8 +1150,8 @@ export function renderPickListConsolidated(
         orders_count: orders.length,
         total_units: totalUnits,
         cod_count: codCount,
-        pick_lines: lines.map((l) => ({ sku: l.sku, title: l.title, variant_title: l.variantTitle ?? "", quantity: l.totalQuantity, order_count: l.orderCount })),
-        order: { ...(customTemplateContext(orders[0], eff, brandingOpts).order as object), name: `${orders.length} orders`, cod: codCount > 0, cod_amount: orders.filter(o=>o.isCod).reduce((sum,o)=>sum+Number(o.codAmount ?? o.total),0).toFixed(2), line_items: lines.map((l) => ({ title: l.title, variant_title: l.variantTitle ?? "", sku: l.sku, quantity: l.totalQuantity, price: "", unit_price: "", line_total: "", total: "" })) },
+        pick_lines: lines.map((l) => ({ sku: l.sku, title: l.title, variant_title: l.variantTitle ?? "", quantity: l.totalQuantity, order_count: l.orderCount, image_url: l.imageUrl ?? "", image_alt: l.imageAlt ?? "", barcode: l.barcode ?? "", location: l.locationName ?? "" })),
+        order: { ...(customTemplateContext(orders[0], eff, brandingOpts, {}, undefined, "pick_list").order as object), name: `${orders.length} orders`, cod: codCount > 0, cod_amount: orders.filter(o=>o.isCod).reduce((sum,o)=>sum+Number(o.codAmount ?? o.total),0).toFixed(2), line_items: lines.map((l) => ({ title: l.title, variant_title: l.variantTitle ?? "", sku: l.sku, quantity: l.totalQuantity, price: "", unit_price: "", line_total: "", total: "" })) },
       },
       undefined,
       template,
@@ -876,8 +1162,10 @@ export function renderPickListConsolidated(
     .map(
       (line) => `<tr>
         <td class="check">☐</td>
+        ${pickImageCell(line.imageUrl, line.imageAlt ?? line.title)}
         ${eff.showSku ? `<td class="sku">${escapeHtml(line.sku)}</td>` : ""}
-        <td class="item-cell"><span class="item-title">${escapeHtml(line.title)}</span>${line.variantTitle ? `<div class="muted">${escapeHtml(line.variantTitle)}</div>` : ""}</td>
+        ${pickItemCell(line.title, line.variantTitle, line.locationName)}
+        ${eff.showBarcode ? pickBarcodeCell(line.barcode, line.sku === "—" ? null : line.sku) : ""}
         <td class="num">${line.orderCount}</td>
         <td class="num qty"><strong>${line.totalQuantity}</strong></td>
       </tr>`,
@@ -897,7 +1185,7 @@ export function renderPickListConsolidated(
       </div>
     </header>
     <table class="items">
-      <thead><tr><th class="check" aria-label="Picked"></th>${eff.showSku ? "<th>SKU</th>" : ""}<th>Item</th><th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
+      <thead><tr><th class="check" aria-label="Picked"></th><th>Image</th>${eff.showSku ? "<th>SKU</th>" : ""}<th>Item</th>${eff.showBarcode ? "<th>Barcode</th>" : ""}<th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div class="units-line">Pick ${totalUnits} units across ${lines.length} line${lines.length === 1 ? "" : "s"}, then pack per order.</div>
@@ -1019,6 +1307,18 @@ export function printCss(
     .printed-with { color: #8a909c; font-size: 0.8em; }
     .doc-number { font-weight: 700; font-variant-numeric: tabular-nums; color: #3f444d; }
     .refund-banner { background: #fdf3e7; color: #8a4b08; border: 1px solid #f0d3ae; border-radius: 6px; font-weight: 800; font-size: 1.05em; text-align: center; padding: 9px 12px; margin: 12px 0 14px; letter-spacing: 0.03em; }
+    .pick-image { width: 52px; }
+    .item-image { width: 44px; height: 44px; object-fit: cover; border: 1px solid #e1e4ea; border-radius: 6px; display: block; }
+    .pick-image-empty { color: #8a909c; font-size: 0.78em; }
+    .pick-barcode { width: 132px; }
+    .item-barcode .barcode { max-width: 124px; height: auto; }
+    .item-barcode .barcode-value { letter-spacing: 1px; font-size: 0.78em; }
+    .pick-location { color: #3f444d; font-weight: 650; font-size: 0.9em; }
+    .signature-row { display: flex; gap: 24px; flex-wrap: wrap; margin: 26px 0 8px; color: #3f444d; font-size: 0.92em; }
+    .signature-row > div { flex: 1 1 150px; }
+    .signature-line { display: block; border-bottom: 1px solid #8a909c; height: 30px; }
+    table.items thead { display: table-header-group; }
+    table.items tr { break-inside: avoid; page-break-inside: avoid; }
     .bank-details { border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; margin: 12px 0; background: #fbfcfd; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
     .bank-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: ${accent}; margin-bottom: 4px; }
     .no-print { margin: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
@@ -1061,6 +1361,8 @@ export interface RenderedDocument {
   orderName: string;
   documentType: DocumentType;
   fulfilmentId: string | null;
+  /** Refund a credit note belongs to; null for other documents. */
+  refundId: string | null;
   /** Printable-template id this document rendered with (history/reprint). */
   templateId: string;
   templateName: string;
@@ -1080,8 +1382,9 @@ export interface BatchRenderResult {
  * selected template renders per order. Combined (consolidated) pick
  * lists print once per selected pick-list template, before the orders;
  * then per order in sorted order: pick list (per-order mode), packing
- * slip, invoice, credit note — templates of one type in selection
- * order. With byFulfilment, packing slips are per fulfilment (parcel
+ * slip, delivery note, invoice, receipt, proforma, credit note —
+ * templates of one type in selection order. With byFulfilment,
+ * packing slips and delivery notes are per fulfilment (parcel
  * documents stay together: every packing template for one fulfilment,
  * then the next fulfilment). Credit notes are per refund, every
  * credit template per refund. The same assigned invoice number shows
@@ -1099,6 +1402,11 @@ export function renderBatchDocumentsWithFailures(
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
   templates?: ResolvedPrintableTemplate[],
+  // Issued-snapshot HTML for reprints, keyed
+  // `${orderId}|${documentType}|${refundId ?? ""}|${templateId}`.
+  // An override renders exactly as issued — live order/template
+  // edits (including a now-broken custom template) cannot change it.
+  overrides?: Map<string, string>,
 ): BatchRenderResult {
   let selected = templates;
   if (!selected) {
@@ -1130,12 +1438,28 @@ export function renderBatchDocumentsWithFailures(
 
   const push = (
     template: ResolvedPrintableTemplate,
-    doc: Omit<RenderedDocument, "templateId" | "templateName" | "html">,
+    doc: Omit<RenderedDocument, "templateId" | "templateName" | "html" | "refundId"> & {
+      refundId?: string | null;
+    },
     render: () => string,
   ) => {
+    const override = overrides?.get(
+      `${doc.orderId}|${doc.documentType}|${doc.refundId ?? ""}|${template.id}`,
+    );
+    if (override !== undefined) {
+      docs.push({
+        refundId: null,
+        ...doc,
+        templateId: template.id,
+        templateName: template.name,
+        html: override,
+      });
+      return;
+    }
     if (failedIds.has(template.id)) return;
     try {
       docs.push({
+        refundId: null,
         ...doc,
         templateId: template.id,
         templateName: template.name,
@@ -1192,6 +1516,26 @@ export function renderBatchDocumentsWithFailures(
         );
       }
     }
+    const deliveryTemplates = byType("delivery_note");
+    if (options.byFulfilment && order.fulfillments.length > 0) {
+      for (const fulfilment of order.fulfillments) {
+        for (const template of deliveryTemplates) {
+          push(
+            template,
+            { orderId: order.id, orderName: order.name, documentType: "delivery_note", fulfilmentId: fulfilment.id },
+            () => renderDeliveryNote(order, settings, fulfilment.id, brandingOpts, template),
+          );
+        }
+      }
+    } else {
+      for (const template of deliveryTemplates) {
+        push(
+          template,
+          { orderId: order.id, orderName: order.name, documentType: "delivery_note", fulfilmentId: null },
+          () => renderDeliveryNote(order, settings, undefined, brandingOpts, template),
+        );
+      }
+    }
     for (const template of byType("invoice")) {
       push(
         template,
@@ -1199,11 +1543,25 @@ export function renderBatchDocumentsWithFailures(
         () => renderInvoice(order, settings, brandingOpts, template),
       );
     }
+    for (const template of byType("receipt")) {
+      push(
+        template,
+        { orderId: order.id, orderName: order.name, documentType: "receipt", fulfilmentId: null },
+        () => renderReceipt(order, settings, brandingOpts, template),
+      );
+    }
+    for (const template of byType("proforma")) {
+      push(
+        template,
+        { orderId: order.id, orderName: order.name, documentType: "proforma", fulfilmentId: null },
+        () => renderProforma(order, settings, brandingOpts, template),
+      );
+    }
     for (const refund of order.refunds ?? []) {
       for (const template of byType("credit_note")) {
         push(
           template,
-          { orderId: order.id, orderName: order.name, documentType: "credit_note", fulfilmentId: null },
+          { orderId: order.id, orderName: order.name, documentType: "credit_note", fulfilmentId: null, refundId: refund.id },
           () => renderCreditNote(order, refund, settings, brandingOpts, template),
         );
       }

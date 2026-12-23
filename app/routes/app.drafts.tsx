@@ -52,8 +52,9 @@ export default function DraftsPage() {
         <s-stack gap="base">
           <Link to={`/app/orders?${searchParams.toString()}`}>Back to Orders</Link>
           <s-text color="subdued">
-            Print an invoice or packing slip for a draft order before it is
-            completed.
+            Print a proforma invoice, invoice or packing slip for a draft
+            order before it is completed. Drafts and proformas never get
+            an invoice number.
           </s-text>
           {data.draftError ? (
             <s-banner tone="warning" heading="Draft orders unavailable">
@@ -70,6 +71,7 @@ export default function DraftsPage() {
                   <s-stack direction="inline" gap="base" alignItems="center">
                     {(
                       [
+                        ["proforma", "Proforma invoice"],
                         ["invoice", "Invoice"],
                         ["packing_slip", "Packing slip"],
                       ] as Array<[DocumentType, string]>

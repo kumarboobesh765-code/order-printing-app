@@ -54,7 +54,8 @@ export default function PrivacyPage() {
       </p>
       <p>
         {branding.appName} is a Shopify app that prints order documents
-        (pick lists, packing slips, invoices, credit notes) for a
+        (pick lists, packing slips, invoices, receipts, proformas,
+        delivery notes, credit notes) for a
         merchant&apos;s store. This page describes what the app stores,
         what it only processes to print, and how data is deleted.
       </p>
@@ -90,6 +91,17 @@ export default function PrivacyPage() {
           same number.
         </li>
         <li>
+          <strong>Issued invoices and credit notes.</strong> When an
+          invoice or credit note is printed, exported, generated as a
+          PDF or emailed, we store an exact snapshot of the issued
+          document — items, amounts, the customer name, addresses and
+          email shown on it, the template and store settings used — so
+          a reprint is identical even if the order or template changes
+          later. Issuing a corrected document stores a new version.
+          Generated PDF/ZIP files are stored privately and deleted
+          after the retention period in Settings (30 days by default).
+        </li>
+        <li>
           <strong>Customer email for invoice delivery — only until
           sent.</strong> If you turn on auto-email invoices, the
           customer&apos;s email address for a new order is stored in a
@@ -111,12 +123,13 @@ export default function PrivacyPage() {
       <p>
         To render a document, the app fetches order details from Shopify
         at print, export or email time — items, prices, taxes, refunds,
-        fulfilments, and the customer name, addresses, phone and email
-        shown on the document. That data is used to produce the
-        document you asked for and is not saved to our database, apart
-        from the records listed above. Printed and emailed documents
-        contain whatever your template shows; handling those copies is
-        up to you.
+        fulfilments, product images/barcodes, fulfilment locations, and
+        the customer name, addresses, phone and email shown on the
+        document. Apart from the issued-document snapshots and
+        generated files listed above, that data is used to produce the
+        document you asked for and is not saved to our database.
+        Printed and emailed documents contain whatever your template
+        shows; handling those copies is up to you.
       </p>
       <p>
         The Print station page also keeps small settings in that
@@ -151,13 +164,17 @@ export default function PrivacyPage() {
         <li>
           When Shopify sends its shop-redaction request after uninstall,
           the shop record and its settings, print history, queues,
-          presets and invoice numbers are deleted.
+          presets, invoice numbers, issued documents and snapshots are
+          deleted.
         </li>
         <li>
           When Shopify sends a customer-redaction request, that
-          customer&apos;s queued invoice emails and the related
-          auto-print and print-history entries for the listed orders
-          are deleted. Customer data-request webhooks are logged so the
+          customer&apos;s queued invoice emails, the related
+          auto-print and print-history entries, and generated files for
+          the listed orders are deleted, and customer names, addresses,
+          email and notes are removed from issued invoice/credit-note
+          snapshots (amounts and items are kept as an accounting
+          record). Customer data-request webhooks are logged so the
           request can be answered from our records.
         </li>
       </ul>

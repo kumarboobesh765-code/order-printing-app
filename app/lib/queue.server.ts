@@ -10,6 +10,9 @@ export interface PdfJobPayload {
   paperSize: string; sortBy: string; pickListMode: string; byFulfilment: boolean;
   mode: "combined" | "separate" | "single"; documentIds: string[];
   idempotencyKey: string;
+  /** Exact issued snapshots to re-render (Documents retry of an
+   *  invoice/credit-note file); absent = render live + issue. */
+  snapshotIds?: string[];
 }
 let bossPromise: Promise<PgBoss> | null = null;
 export function getBoss(): Promise<PgBoss> {

@@ -16,7 +16,8 @@ import {
 } from "../lib/printable-templates";
 import { fetchPrintableByIds } from "../lib/orders.server";
 import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
-import { assignInvoiceNumbers } from "../lib/numbering.server";
+import { prepareInvoiceNumbers } from "../lib/numbering.server";
+import { issueRenderedDocuments } from "../lib/issued-documents.server";
 import { buildZip, zipSafeName, type ZipEntry } from "../lib/zip";
 import { MAX_BATCH_SIZE } from "../config/plans";
 import { syncPlanFromBilling } from "../lib/billing.server";
@@ -99,10 +100,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       status: 404,
     });
   }
-  if (effectiveDocuments.includes("invoice")) {
-    // Allocated once per order: same number on every invoice template.
-    await assignInvoiceNumbers(shop.id, orders, settings);
-  }
+  await prepareInvoiceNumbers(shop.id, orders, settings, effectiveDocuments);
   const rendered = renderBatchDocumentsWithFailures(
     orders,
     { ...options, documents: effectiveDocuments },
@@ -152,7 +150,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   const zip = buildZip(entries, (data) => deflateRawSync(data));
 
-  await db.printJob.create({
+  const issuedRefs = await issueRenderedDocuments({
+    shopId: shop.id,
+    orders,
+    documents: docs,
+    templates,
+    settings,
+    branding: brandingOptionsForPlan(plan),
+    source: "export",
+  });
+  const exportDb = db as unknown as {
+    printJob: { create: (args: unknown) => Promise<unknown> };
+  };
+  await exportDb.printJob.create({
     data: {
       shopId: shop.id,
       documentTypes: effectiveDocuments.join(","),
@@ -174,6 +184,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           templateId: doc.templateId,
           templateName: doc.templateName,
           fulfilmentId: doc.fulfilmentId,
+          snapshotId: issuedRefs[index]?.snapshotId ?? null,
           position: index,
         })),
       },

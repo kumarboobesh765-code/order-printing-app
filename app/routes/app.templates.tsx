@@ -13,9 +13,12 @@ import {
   printCss,
   renderCustomDocument,
   renderCreditNote,
+  renderDeliveryNote,
   renderInvoice,
   renderPackingSlip,
   renderPickListPerOrder,
+  renderProforma,
+  renderReceipt,
   renderPrintDocument,
 } from "../lib/documents";
 import {
@@ -52,7 +55,13 @@ import {
   applyTemplateTheme,
   themeById,
 } from "../lib/themes";
-import { isCompactPaper, paperOption } from "../lib/types";
+import {
+  DEFAULT_CUSTOM_TEMPLATES,
+  DOCUMENT_TYPES,
+  isCompactPaper,
+  isDocumentType,
+  paperOption,
+} from "../lib/types";
 import type {
   CustomTemplates,
   DocumentType,
@@ -109,7 +118,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (intent === "save-custom" || intent === "reset-custom") {
     const doc = String(form.get("customDocumentType") ?? "invoice");
     const documentType: DocumentType = (
-      ["invoice", "packing_slip", "pick_list", "credit_note"].includes(doc)
+      isDocumentType(doc)
         ? doc
         : "invoice"
     ) as DocumentType;
@@ -151,7 +160,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (intent.startsWith("library-")) {
     const doc = String(form.get("customDocumentType") ?? "invoice");
     const documentType: DocumentType = (
-      ["invoice", "packing_slip", "pick_list", "credit_note"].includes(doc)
+      isDocumentType(doc)
         ? doc
         : "invoice"
     ) as DocumentType;
@@ -260,6 +269,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           orderName: SAMPLE_ORDER.name,
           documentType: "invoice",
           fulfilmentId: null,
+          refundId: null,
           templateId: previewTemplate?.id ?? `builtin:invoice:${settings.designTheme}`,
           templateName: previewTemplate?.name ?? "Invoice preview",
           html: renderInvoice(
@@ -338,12 +348,7 @@ const TOGGLES: Array<{
   { key: "showNotes", label: "Show order notes", details: "Customer order note box." },
 ];
 
-const PRESET_LABELS: Record<string, string> = {
-  invoice: "Invoice",
-  packing_slip: "Packing slip",
-  pick_list: "Pick list",
-  credit_note: "Credit note",
-};
+const PRESET_LABELS: Record<string, string> = { ...DOCUMENT_LABELS };
 
 function savedMessage(intent: string | undefined): string {
   switch (intent) {
@@ -844,7 +849,13 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
           ? renderPackingSlip(sample, settings, undefined, brandingOpts)
           : customDoc === "credit_note"
             ? renderCreditNote(sample, sample.refunds[0], settings, brandingOpts)
-            : renderPickListPerOrder(sample, settings, brandingOpts));
+            : customDoc === "receipt"
+              ? renderReceipt(sample, settings, brandingOpts)
+              : customDoc === "proforma"
+                ? renderProforma(sample, settings, brandingOpts)
+                : customDoc === "delivery_note"
+                  ? renderDeliveryNote(sample, settings, undefined, brandingOpts)
+                  : renderPickListPerOrder(sample, settings, brandingOpts));
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour, settings.designTheme)}
   body { background: #e8eaee; padding: 18px 12px; }
   .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: 30px 34px; max-width: 794px; margin: 0 auto; }
@@ -863,12 +874,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
         const themed = {
           ...applyTemplateTheme(settings, theme.id),
           storeName: settings.storeName || "Your Store",
-          customTemplates: {
-            invoice: { enabled: false, html: "" },
-            packing_slip: { enabled: false, html: "" },
-            pick_list: { enabled: false, html: "" },
-            credit_note: { enabled: false, html: "" },
-          },
+          customTemplates: { ...DEFAULT_CUSTOM_TEMPLATES },
         };
         const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(theme.recommendedPaper, themed.accentColour, theme.id)}
   body { background: #fff; padding: 10px; zoom: 0.52; }
@@ -963,10 +969,11 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                     setChooserDoc(eventValue(e) as DocumentType)
                   }
                 >
-                  <s-option value="invoice">Invoice</s-option>
-                  <s-option value="packing_slip">Packing slip</s-option>
-                  <s-option value="pick_list">Pick list</s-option>
-                  <s-option value="credit_note">Credit note</s-option>
+                  {DOCUMENT_TYPES.map((doc) => (
+                    <s-option key={doc} value={doc}>
+                      {DOCUMENT_LABELS[doc]}
+                    </s-option>
+                  ))}
                 </s-select>
                 <s-text-field
                   label="Template name"
@@ -1277,6 +1284,22 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                 />
 
                 <s-divider />
+                <s-select
+                  label="Pick list sort"
+                  name="pickListSort"
+                  value={settings.pickListSort ?? "sku"}
+                  details="Order pick-list lines by SKU, product name, or fulfilment location."
+                  onChange={(e) =>
+                    setSettings((prev) => ({
+                      ...prev,
+                      pickListSort: eventValue(e) as TemplateSettings["pickListSort"],
+                    }))
+                  }
+                >
+                  <s-option value="sku">SKU, then name</s-option>
+                  <s-option value="name">Name, then SKU</s-option>
+                  <s-option value="location">Location, then SKU</s-option>
+                </s-select>
                 {TOGGLES.map(({ key, label, details }) => (
                   <s-switch
                     key={key}
@@ -1319,10 +1342,11 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                   value={documentType}
                   onChange={(e) => setDocumentType(eventValue(e))}
                 >
-                  <s-option value="invoice">Invoice</s-option>
-                  <s-option value="packing_slip">Packing slip</s-option>
-                  <s-option value="pick_list">Pick list</s-option>
-                  <s-option value="credit_note">Credit note</s-option>
+                  {DOCUMENT_TYPES.map((doc) => (
+                    <s-option key={doc} value={doc}>
+                      {DOCUMENT_LABELS[doc]}
+                    </s-option>
+                  ))}
                 </s-select>
                 <s-stack direction="inline" gap="small-200">
                   <s-button type="submit" onClick={() => { if (intentRef.current) intentRef.current.value = "save-preset"; }}>
@@ -1623,10 +1647,11 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                   switchCustomDoc(eventValue(e) as DocumentType)
                 }
               >
-                <s-option value="invoice">Invoice</s-option>
-                <s-option value="packing_slip">Packing slip</s-option>
-                <s-option value="pick_list">Pick list</s-option>
-                <s-option value="credit_note">Credit note</s-option>
+                {DOCUMENT_TYPES.map((doc) => (
+                  <s-option key={doc} value={doc}>
+                    {DOCUMENT_LABELS[doc]}
+                  </s-option>
+                ))}
               </s-select>
               <s-switch
                 label="Use for printing"
