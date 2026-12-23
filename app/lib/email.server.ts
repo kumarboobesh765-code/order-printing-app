@@ -14,6 +14,7 @@ import { brandingOptionsForPlan, renderInvoice, printCss } from "./documents";
 import { effectivePlan } from "./billing.server";
 import { fetchOrdersByIds } from "./orders.server";
 import { parseTemplateSettings } from "./settings.server";
+import { assignInvoiceNumbers } from "./numbering.server";
 
 export const MAX_EMAIL_ATTEMPTS = 5;
 // Delay before retry N (minutes): 1m, 5m, 15m, 1h, 4h.
@@ -66,6 +67,9 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
     const [order] = await fetchOrdersByIds(admin, [job.orderId]);
     if (!order) throw new Error("Order could not be loaded from Shopify");
     const settings = parseTemplateSettings(job.shop.templateSettingsJson);
+    // Stable custom invoice number (same as print/export), never the
+    // template-preview sequence start.
+    await assignInvoiceNumbers(job.shop.id, [order], settings);
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${printCss("a4", settings.accentColour)}</style></head><body>${renderInvoice(order, settings, brandingOptionsForPlan(effectivePlan(job.shop)))}</body></html>`;
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",

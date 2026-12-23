@@ -1,7 +1,22 @@
 // Shared types for the print station. Pure data — no server imports, so the
 // document renderer can be smoke-tested outside Shopify.
 
-export type DocumentType = "invoice" | "packing_slip" | "pick_list";
+export type DocumentType =
+  | "invoice"
+  | "packing_slip"
+  | "pick_list"
+  | "credit_note";
+
+export const DOCUMENT_TYPES: DocumentType[] = [
+  "invoice",
+  "packing_slip",
+  "pick_list",
+  "credit_note",
+];
+
+export function isDocumentType(value: string): value is DocumentType {
+  return (DOCUMENT_TYPES as string[]).includes(value);
+}
 export type PaperSize = "a4" | "letter" | "thermal_4x6" | "receipt_80mm";
 
 export const PAPER_SIZES: PaperSize[] = [
@@ -34,6 +49,17 @@ export interface PrintFulfilment {
   items: PrintLineItem[]; // only items in this fulfilment (partial shipments)
 }
 
+/** One Shopify refund, rendered as a credit note document. */
+export interface PrintRefund {
+  id: string; // gid://shopify/Refund/...
+  createdAt: string; // ISO
+  note: string | null;
+  totalRefunded: string; // decimal string, authoritative grand total
+  items: PrintLineItem[]; // refunded lines (lineTotal = refund subtotal)
+  shippingRefunded: string;
+  taxRefunded: string;
+}
+
 export interface PrintOrder {
   id: string; // gid://shopify/Order/...
   name: string; // #1001
@@ -52,6 +78,10 @@ export interface PrintOrder {
   courier: string | null; // tracking company or shipping method
   items: PrintLineItem[];
   fulfillments: PrintFulfilment[];
+  refunds: PrintRefund[];
+  isDraft?: boolean; // draft order (name like #D14, no fulfilments/refunds)
+  draftStatus?: string | null; // OPEN | INVOICE_SENT | COMPLETED
+  invoiceNumber?: string | null; // assigned custom number, when configured
   // Shopify semantics: subtotal is AFTER line discounts (discounted line
   // totals sum to it); totalDiscounts is already reflected in subtotal.
   // total = subtotal + shipping + (taxesIncluded ? 0 : totalTax).
@@ -77,6 +107,7 @@ export const DEFAULT_CUSTOM_TEMPLATES: CustomTemplates = {
   invoice: { enabled: false, html: "" },
   packing_slip: { enabled: false, html: "" },
   pick_list: { enabled: false, html: "" },
+  credit_note: { enabled: false, html: "" },
 };
 
 export interface TemplateSettings {
@@ -92,6 +123,15 @@ export interface TemplateSettings {
   showCodAmount: boolean;
   showNotes: boolean;
   footerText: string;
+  /** Custom invoice numbering: prefix + sequence from invoiceNumberStart.
+   *  Empty prefix = invoices show the Shopify order number only.
+   *  Numbers are allocated once per order (InvoiceNumberAssignment) so
+   *  reprints/exports keep the same number. */
+  invoiceNumberPrefix: string;
+  invoiceNumberStart: number;
+  /** Bank transfer details shown on invoices (multiline), e.g.
+   *  "Bank: …\nAccount: …\nIFSC/SWIFT: …". Empty = hidden. */
+  bankDetails: string;
 }
 
 export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
@@ -99,6 +139,7 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
     invoice: { enabled: false, html: "" },
     packing_slip: { enabled: false, html: "" },
     pick_list: { enabled: false, html: "" },
+    credit_note: { enabled: false, html: "" },
   },
   logoUrl: "",
   storeName: "",
@@ -111,6 +152,9 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
   showCodAmount: true,
   showNotes: true,
   footerText: "Thank you for your order.",
+  invoiceNumberPrefix: "",
+  invoiceNumberStart: 1,
+  bankDetails: "",
 };
 
 export interface PrintOptions {

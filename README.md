@@ -134,6 +134,28 @@ npm run typecheck
   and customers/redact.
 - Barcode (Code128, order name) + QR are real/scannable.
 
+## Competitor-gap features (2026-12-23)
+
+- Credit notes: orders with refunds show a Refunded badge in the
+  queue; tick "Credit note (refunds)" in print setup to print one
+  credit note per refund (items/shipping/tax rows reconcile to
+  Shopify's total refunded). Custom Liquid template supported.
+  Reprintable from Print history like any document.
+- Draft orders: queue section lists open / invoice-sent drafts and
+  prints invoice / packing slip for them. Needs the
+  `read_draft_orders` scope: add it in a NEW app version in the Dev
+  Dashboard, update the Render `SCOPES` env to match, and re-approve
+  on the store. Until then the section shows a scope banner and
+  everything else keeps working (graceful degradation).
+- Bulk ZIP export: "Export ZIP" in print setup downloads the selected
+  documents as one HTML file per order/document + `index.html`.
+  Counts against plan usage like printing and is recorded in history.
+- Custom invoice numbering + bank details: Templates settings
+  (prefix, sequence start, bank transfer details). Numbers allocate
+  once per order on first invoice print/export and stay stable on
+  reprints (`InvoiceNumberAssignment` table; migration
+  `20261223190000_invoice_numbering`). Bank details print on invoices.
+
 ## Known limits
 
 - Print output is browser print (HTML + print CSS), not generated PDF.

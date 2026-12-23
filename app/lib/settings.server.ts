@@ -31,7 +31,16 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
         };
       }
     }
-    return { ...DEFAULT_TEMPLATE_SETTINGS, ...parsed, customTemplates };
+    return {
+      ...DEFAULT_TEMPLATE_SETTINGS,
+      ...parsed,
+      invoiceNumberStart:
+        Number.isFinite(Number(parsed.invoiceNumberStart)) &&
+        Number(parsed.invoiceNumberStart) >= 1
+          ? Math.floor(Number(parsed.invoiceNumberStart))
+          : DEFAULT_TEMPLATE_SETTINGS.invoiceNumberStart,
+      customTemplates,
+    };
   } catch {
     return { ...DEFAULT_TEMPLATE_SETTINGS };
   }
@@ -62,6 +71,14 @@ export function templateSettingsFromForm(
     showCodAmount: bool("showCodAmount"),
     showNotes: bool("showNotes"),
     footerText: str("footerText"),
+    invoiceNumberPrefix: str("invoiceNumberPrefix").slice(0, 20),
+    invoiceNumberStart: Math.min(
+      999999999,
+      Math.max(1, Number.parseInt(str("invoiceNumberStart"), 10) || 1),
+    ),
+    bankDetails: String(form.get("bankDetails") ?? "")
+      .trim()
+      .slice(0, 1000),
   };
 }
 

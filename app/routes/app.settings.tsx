@@ -131,6 +131,7 @@ export default function SettingsPage() {
                     ["pick_list", "Pick list"],
                     ["packing_slip", "Packing slip"],
                     ["invoice", "Invoice"],
+                    ["credit_note", "Credit note (refunds)"],
                   ] as const
                 ).map(([doc, label]) => (
                   <s-checkbox

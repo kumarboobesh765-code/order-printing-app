@@ -17,6 +17,7 @@ import type {
   PrintLineItem,
   PrintOptions,
   PrintOrder,
+  PrintRefund,
   SortBy,
   TemplateSettings,
 } from "./types.ts";
@@ -174,6 +175,8 @@ export function estimatePages(orderCount: number, options: PrintOptions): number
     pages += options.pickListMode === "consolidated" ? 1 : orderCount;
   }
   for (const doc of options.documents) {
+    // Credit notes print one page per refund; count is unknown before
+    // fetching, so estimate one per order.
     if (doc !== "pick_list") pages += orderCount;
   }
   return pages;
@@ -225,6 +228,7 @@ function docHeader(
   settings: TemplateSettings,
   subtitle = "",
   brandingOpts: DocumentBrandingOptions = {},
+  docNumber = "",
 ): string {
   const addressLines = settings.storeAddress
     .split("\n")
@@ -240,6 +244,7 @@ function docHeader(
     <div class="doc-title">
       <h1>${escapeHtml(title)}</h1>
       <div class="order-name">${escapeHtml(order.name)}</div>
+      ${docNumber ? `<div class="doc-number">${escapeHtml(docNumber)}</div>` : ""}
       <div class="muted">${escapeHtml(formatDocDate(order.createdAt))}</div>
       ${subtitle ? `<div class="doc-subtitle">${escapeHtml(subtitle)}</div>` : ""}
     </div>
@@ -377,6 +382,7 @@ export function customTemplateContext(
         brandingOpts.showMerchantLogo === false ? "" : settings.logoUrl,
       footer_text: settings.footerText,
       accent_colour: settings.accentColour,
+      bank_details: settings.bankDetails,
     },
     order: {
       id: order.id,
@@ -395,6 +401,8 @@ export function customTemplateContext(
       financial_status: order.financialStatus,
       fulfilment_status: order.fulfilmentStatus,
       note: order.note ?? "",
+      invoice_number: invoiceNumberFor(order, settings),
+      is_draft: Boolean(order.isDraft),
       courier: order.courier ?? "",
       tags: order.tags.join(", "),
       line_items: items.map((item) => ({
@@ -470,6 +478,126 @@ export function renderCustomDocument(
   }
 }
 
+/** "INV-" + 7 -> "INV-0007" (pad to at least 4, wider starts unpadded). */
+export function formatInvoiceNumber(prefix: string, sequence: number): string {
+  const digits = String(Math.max(1, Math.floor(sequence) || 1));
+  return `${prefix}${digits.padStart(Math.max(4, digits.length), "0")}`;
+}
+
+/** Number shown on an invoice: assigned number wins; with a prefix
+ *  configured but nothing assigned yet (template preview) show the
+ *  sequence start as the sample. Empty = order number only. */
+export function invoiceNumberFor(
+  order: PrintOrder,
+  settings: TemplateSettings,
+): string {
+  if (order.invoiceNumber) return order.invoiceNumber;
+  if (settings.invoiceNumberPrefix.trim()) {
+    return formatInvoiceNumber(
+      settings.invoiceNumberPrefix.trim(),
+      settings.invoiceNumberStart,
+    );
+  }
+  return "";
+}
+
+function bankDetailsBlock(settings: TemplateSettings): string {
+  const lines = settings.bankDetails
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  return `<div class="bank-details"><div class="bank-label">Bank transfer details</div>${lines
+    .map((l) => `<div>${escapeHtml(l)}</div>`)
+    .join("")}</div>`;
+}
+
+/**
+ * Reconciling credit-note totals: additive rows always sum to Shopify's
+ * totalRefunded. Refund line subtotals exclude refunded tax; shipping and
+ * tax are separate rows; any residual (adjustments, duties, rounding,
+ * tax-inclusive quirks) becomes an explicit Adjustment row.
+ */
+export function creditNoteTotals(
+  order: PrintOrder,
+  refund: PrintRefund,
+): InvoiceTotalRow[] {
+  const items = refund.items.reduce((sum, i) => sum + (Number(i.lineTotal) || 0), 0);
+  const shipping = Number(refund.shippingRefunded) || 0;
+  const tax = Number(refund.taxRefunded) || 0;
+  const total = Number(refund.totalRefunded) || 0;
+  const rows: InvoiceTotalRow[] = [];
+  if (refund.items.length > 0) {
+    rows.push({ label: "Items refunded", amount: items.toFixed(2), additive: true });
+  }
+  if (shipping > 0) {
+    rows.push({ label: "Shipping refunded", amount: shipping.toFixed(2), additive: true });
+  }
+  if (tax > 0) {
+    rows.push({
+      label: order.taxesIncluded ? "Includes tax refunded" : "Tax refunded",
+      amount: tax.toFixed(2),
+      kind: order.taxesIncluded ? "memo" : undefined,
+      additive: !order.taxesIncluded,
+    });
+  }
+  const additiveSum = rows
+    .filter((r) => r.additive)
+    .reduce((sum, r) => sum + Number(r.amount), 0);
+  const residual = Math.round((total - additiveSum) * 100) / 100;
+  if (Math.abs(residual) >= 0.01 || rows.length === 0) {
+    rows.push({
+      label: rows.length === 0 ? "Amount refunded" : "Adjustment",
+      amount: (rows.length === 0 ? total : residual).toFixed(2),
+      additive: true,
+    });
+  }
+  return rows;
+}
+
+export function renderCreditNote(
+  order: PrintOrder,
+  refund: PrintRefund,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+): string {
+  const custom = renderCustomDocument(
+    "credit_note", order, settings, brandingOpts,
+    {
+      refund: {
+        id: refund.id,
+        created_at: refund.createdAt,
+        date: formatDocDate(refund.createdAt),
+        note: refund.note ?? "",
+        total_refunded: refund.totalRefunded,
+        shipping_refunded: refund.shippingRefunded,
+        tax_refunded: refund.taxRefunded,
+      },
+    },
+    refund.items,
+  );
+  if (custom) return custom;
+  const totals = creditNoteTotals(order, refund);
+  const refundSettings = { ...settings, showPrices: true };
+  return `<section class="doc doc-credit-note">
+    ${docHeader("Credit Note", order, settings, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, order.invoiceNumber ? `Against invoice ${order.invoiceNumber}` : "")}
+    <div class="refund-banner">REFUND — ${formatMoney(refund.totalRefunded, order.currency)} returned to customer</div>
+    <div class="addresses">
+      ${addressBlock("Credit to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
+      ${addressBlock("Original order", [order.name, formatDocDate(order.createdAt)])}
+    </div>
+    ${refund.items.length > 0 ? itemsTable(refund.items, order, refundSettings) : `<div class="units-line">Refund without returned items (amount-only refund).</div>`}
+    <div class="totals-wrap"><table class="totals">${totals
+      .map(
+        (row) =>
+          `<tr${row.kind ? ` class="${row.kind}"` : ""}><td>${row.label}</td><td class="num">${formatMoney(row.amount, order.currency)}</td></tr>`,
+      )
+      .join("")}<tr class="grand"><td>Total refunded</td><td class="num">−${formatMoney(refund.totalRefunded, order.currency)}</td></tr></table></div>
+    ${refund.note ? `<div class="note"><div class="note-label">Refund note</div><div>${escapeHtml(refund.note)}</div></div>` : ""}
+    ${docFooter(order, settings, brandingOpts)}
+  </section>`;
+}
+
 export function renderInvoice(
   order: PrintOrder,
   settings: TemplateSettings,
@@ -479,7 +607,7 @@ export function renderInvoice(
   if (custom) return custom;
   const totals = invoiceTotals(order);
   return `<section class="doc doc-invoice">
-    ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, "", brandingOpts)}
+    ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, settings) ? `Invoice ${invoiceNumberFor(order, settings)}` : "")}
     ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">
       ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
@@ -496,6 +624,7 @@ export function renderInvoice(
             .join("")}<tr class="grand"><td>Grand total</td><td class="num">${formatMoney(order.total, order.currency)}</td></tr></table></div>`
         : ""
     }
+    ${bankDetailsBlock(settings)}
     ${noteBox(order, settings)}
     ${docFooter(order, settings, brandingOpts)}
   </section>`;
@@ -672,6 +801,10 @@ export function printCss(paperSize: PaperSize, accentColour: string): string {
     .barcode-value { font-size: 0.85em; letter-spacing: 2px; font-variant-numeric: tabular-nums; margin-top: 2px; }
     .footer-text { font-weight: 600; margin-bottom: 2px; overflow-wrap: break-word; }
     .printed-with { color: #8a909c; font-size: 0.8em; }
+    .doc-number { font-weight: 700; font-variant-numeric: tabular-nums; color: #3f444d; }
+    .refund-banner { background: #fdf3e7; color: #8a4b08; border: 1px solid #f0d3ae; border-radius: 6px; font-weight: 800; font-size: 1.05em; text-align: center; padding: 9px 12px; margin: 12px 0 14px; letter-spacing: 0.03em; }
+    .bank-details { border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; margin: 12px 0; background: #fbfcfd; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+    .bank-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: ${accent}; margin-bottom: 4px; }
     .no-print { margin: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .no-print button { font-size: 15px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 8px; background: ${accent}; color: #fff; cursor: pointer; }
     @media print { .no-print { display: none; } }
@@ -770,6 +903,17 @@ export function renderBatchDocuments(
         fulfilmentId: null,
         html: renderInvoice(order, settings, brandingOpts),
       });
+    }
+    if (options.documents.includes("credit_note")) {
+      for (const refund of order.refunds ?? []) {
+        docs.push({
+          orderId: order.id,
+          orderName: order.name,
+          documentType: "credit_note",
+          fulfilmentId: null,
+          html: renderCreditNote(order, refund, settings, brandingOpts),
+        });
+      }
     }
   }
   return docs;

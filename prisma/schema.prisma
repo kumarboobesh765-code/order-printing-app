@@ -66,13 +66,31 @@ model Shop {
   savedPresets      SavedPreset[]
   autoPrintJobs     AutoPrintJob[]
   invoiceEmailJobs  InvoiceEmailJob[]
+  invoiceNumbers    InvoiceNumberAssignment[]
+}
+
+// Custom invoice numbering: one stable number per order, allocated on
+// first invoice print/export when a prefix is configured. Reprints and
+// ZIP exports reuse it. Order ID only — no PII.
+model InvoiceNumberAssignment {
+  id        String   @id @default(cuid())
+  shopId    String
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderId   String // gid://shopify/Order/... or DraftOrder/...
+  number    Int
+  prefix    String
+  createdAt DateTime @default(now())
+
+  @@unique([shopId, orderId])
+  @@unique([shopId, number])
+  @@index([shopId])
 }
 
 model PrintJob {
   id             String         @id @default(cuid())
   shopId         String
   shop           Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
-  documentTypes  String // csv: invoice,packing_slip,pick_list
+  documentTypes  String // csv: invoice,packing_slip,pick_list,credit_note
   orderIdsJson   String // JSON array of order GIDs in printed order
   orderCount     Int
   paperSize      String         @default("a4") // a4|letter|thermal_4x6
@@ -110,7 +128,7 @@ model TemplatePreset {
   shopId       String
   shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
   name         String
-  documentType String // invoice|packing_slip|pick_list
+  documentType String // invoice|packing_slip|pick_list|credit_note
   settingsJson String // same shape as Shop.templateSettingsJson
   isDefault    Boolean  @default(false)
   createdAt    DateTime @default(now())

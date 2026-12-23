@@ -8,7 +8,11 @@ application_url = "https://example.com" # replaced by Shopify CLI on link/dev
 embedded = true
 
 [access_scopes]
-scopes = "read_orders,read_products,read_locations,read_fulfillments"
+# read_draft_orders enables draft-order printing. Adding it requires a
+# new app version in the Dev Dashboard + merchant re-approval; until
+# then the Draft orders section shows a scope banner and the rest of
+# the app keeps working. Keep Render SCOPES env in sync when released.
+scopes = "read_orders,read_products,read_locations,read_fulfillments,read_draft_orders"
 
 [auth]
 redirect_urls = [ "https://example.com/auth/callback" ] # CLI-managed

@@ -12,6 +12,7 @@ import {
   brandingOptionsForPlan,
   printCss,
   renderCustomDocument,
+  renderCreditNote,
   renderInvoice,
   renderPackingSlip,
   renderPickListPerOrder,
@@ -86,6 +87,26 @@ const SAMPLE_ORDER: PrintOrder = {
     },
   ],
   fulfillments: [],
+  refunds: [
+    {
+      id: "gid://shopify/Refund/501",
+      createdAt: "2026-12-24T10:00:00Z",
+      note: "Customer returned one t-shirt.",
+      totalRefunded: "699.00",
+      items: [
+        {
+          title: "Cotton T-Shirt",
+          variantTitle: "Size M / Black",
+          sku: "TEE-M-BLK",
+          quantity: 1,
+          unitPrice: "699.00",
+          lineTotal: "699.00",
+        },
+      ],
+      shippingRefunded: "0.00",
+      taxRefunded: "0.00",
+    },
+  ],
   subtotal: "1399.00",
   totalTax: "0.00",
   totalShipping: "49.00",
@@ -125,7 +146,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (intent === "save-custom" || intent === "reset-custom") {
     const doc = String(form.get("customDocumentType") ?? "invoice");
     const documentType: DocumentType = (
-      ["invoice", "packing_slip", "pick_list"].includes(doc) ? doc : "invoice"
+      ["invoice", "packing_slip", "pick_list", "credit_note"].includes(doc)
+        ? doc
+        : "invoice"
     ) as DocumentType;
     const settings =
       intent === "reset-custom"
@@ -233,6 +256,7 @@ const PRESET_LABELS: Record<string, string> = {
   invoice: "Invoice",
   packing_slip: "Packing slip",
   pick_list: "Pick list",
+  credit_note: "Credit note",
 };
 
 function savedMessage(intent: string | undefined): string {
@@ -351,7 +375,9 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
         ? renderInvoice(sample, settings, brandingOpts)
         : customDoc === "packing_slip"
           ? renderPackingSlip(sample, settings, undefined, brandingOpts)
-          : renderPickListPerOrder(sample, settings, brandingOpts));
+          : customDoc === "credit_note"
+            ? renderCreditNote(sample, sample.refunds[0], settings, brandingOpts)
+            : renderPickListPerOrder(sample, settings, brandingOpts));
     return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour)}
   body { background: #e8eaee; padding: 18px 12px; }
   .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: 30px 34px; max-width: 794px; margin: 0 auto; }
@@ -368,7 +394,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
         <s-section heading="No-code template settings">
           <s-stack direction="block" gap="base">
             <s-paragraph>
-              Applies to invoices, packing slips, and pick lists. No HTML or
+              Applies to invoices, packing slips, pick lists, and credit notes. No HTML or
               Liquid needed — the preview updates as you type.
             </s-paragraph>
             {data.appBranding ? (
@@ -418,6 +444,73 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                   onInput={setText("taxNumber")}
                   onChange={setText("taxNumber")}
                 />
+                <s-grid
+                  gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 160px), 1fr))"
+                  gap="small-200"
+                >
+                  <s-text-field
+                    label="Invoice number prefix"
+                    name="invoiceNumberPrefix"
+                    value={settings.invoiceNumberPrefix}
+                    placeholder="e.g. INV-"
+                    details="Custom numbering: prefix + sequence, allocated once per order. Leave empty to show only the Shopify order number."
+                    onInput={setText("invoiceNumberPrefix")}
+                    onChange={setText("invoiceNumberPrefix")}
+                  />
+                  <s-text-field
+                    label="Invoice sequence starts at"
+                    name="invoiceNumberStart"
+                    value={String(settings.invoiceNumberStart)}
+                    placeholder="1"
+                    details="First number issued, e.g. 1001. Numbers only move forward."
+                    onInput={(e) => {
+                      const value = eventValue(e);
+                      setSettings((prev) => ({
+                        ...prev,
+                        invoiceNumberStart:
+                          Number.parseInt(value, 10) || 1,
+                      }));
+                    }}
+                    onChange={(e) => {
+                      const value = eventValue(e);
+                      setSettings((prev) => ({
+                        ...prev,
+                        invoiceNumberStart:
+                          Number.parseInt(value, 10) || 1,
+                      }));
+                    }}
+                  />
+                </s-grid>
+                <div>
+                  <s-text>
+                    <strong>Bank transfer details</strong>
+                  </s-text>
+                  <textarea
+                    aria-label="Bank transfer details"
+                    name="bankDetails"
+                    value={settings.bankDetails}
+                    placeholder={"Bank: Example Bank\nAccount name: Acme Store\nAccount no: 1234567890\nIFSC / SWIFT: EXMP0123456"}
+                    rows={4}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setSettings((prev) => ({ ...prev, bankDetails: value }));
+                    }}
+                    style={{
+                      width: "100%",
+                      marginTop: 6,
+                      padding: 10,
+                      border: "1px solid #b9bec9",
+                      borderRadius: 8,
+                      fontSize: 14,
+                      lineHeight: 1.5,
+                      boxSizing: "border-box",
+                    }}
+                  />
+                  <s-text color="subdued">
+                    Shown on invoices for bank-transfer payments. Leave
+                    empty to hide.
+                  </s-text>
+                </div>
                 <s-color-field
                   label="Accent colour"
                   name="accentColour"
@@ -481,6 +574,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                   <s-option value="invoice">Invoice</s-option>
                   <s-option value="packing_slip">Packing slip</s-option>
                   <s-option value="pick_list">Pick list</s-option>
+                  <s-option value="credit_note">Credit note</s-option>
                 </s-select>
                 <s-stack direction="inline" gap="small-200">
                   <s-button type="submit" onClick={() => { if (intentRef.current) intentRef.current.value = "save-preset"; }}>
@@ -598,6 +692,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
               <s-option value="invoice">Invoice</s-option>
               <s-option value="packing_slip">Packing slip</s-option>
               <s-option value="pick_list">Pick list</s-option>
+              <s-option value="credit_note">Credit note</s-option>
             </s-select>
             <s-switch
               label="Use custom template for this document"

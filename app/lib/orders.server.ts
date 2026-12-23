@@ -2,7 +2,7 @@
 // NOTE: live GraphQL could not be verified in the build VM (no dev store);
 // field names follow the 2026-10 Admin API. Verify on first dev run.
 
-import type { PrintFulfilment, PrintLineItem, PrintOrder } from "./types";
+import type { PrintFulfilment, PrintLineItem, PrintOrder, PrintRefund } from "./types";
 
 interface AdminClient {
   graphql: (
@@ -64,6 +64,35 @@ const ORDER_FIELDS = `
       }
     }
   }
+  refunds(first: 20) {
+    id
+    createdAt
+    note
+    totalRefundedSet { shopMoney { amount } }
+    refundLineItems(first: 100) {
+      nodes {
+        quantity
+        subtotalSet { shopMoney { amount } }
+        totalTaxSet { shopMoney { amount } }
+        lineItem {
+          title
+          variantTitle
+          sku
+          quantity
+          originalUnitPriceSet { shopMoney { amount } }
+          discountedUnitPriceSet { shopMoney { amount } }
+          discountedTotalSet { shopMoney { amount } }
+          originalTotalSet { shopMoney { amount } }
+        }
+      }
+    }
+    refundShippingLines(first: 20) {
+      nodes {
+        subtotalAmountSet { shopMoney { amount } }
+        taxAmountSet { shopMoney { amount } }
+      }
+    }
+  }
 `;
 
 type Money = { shopMoney: { amount: string } } | null;
@@ -87,6 +116,23 @@ interface RawAddress {
   country: string | null;
   phone: string | null;
 }
+interface RawRefund {
+  id: string;
+  createdAt: string;
+  note: string | null;
+  totalRefundedSet: Money;
+  refundLineItems: {
+    nodes: Array<{
+      quantity: number;
+      subtotalSet: Money;
+      totalTaxSet: Money;
+      lineItem: RawLineItem;
+    }>;
+  };
+  refundShippingLines: {
+    nodes: Array<{ subtotalAmountSet: Money; taxAmountSet: Money }>;
+  };
+}
 interface RawOrder {
   id: string;
   name: string;
@@ -109,6 +155,7 @@ interface RawOrder {
   billingAddress: RawAddress | null;
   shippingLines: { nodes: Array<{ title: string }> };
   lineItems: { nodes: RawLineItem[] };
+  refunds?: RawRefund[];
   fulfillments: Array<{
     id: string;
     status: string;
@@ -200,6 +247,47 @@ export function isCodOrder(raw: {
   );
 }
 
+/** Refund -> credit-note data. Line totals are Shopify's refund
+ *  subtotals (authoritative); tax/shipping refunded are separate rows. */
+export function mapRefund(raw: RawRefund): PrintRefund {
+  const items = raw.refundLineItems.nodes.map((node) => {
+    const lineTotal = amount(node.subtotalSet);
+    return {
+      title: node.lineItem.title,
+      variantTitle: node.lineItem.variantTitle,
+      sku: node.lineItem.sku,
+      quantity: node.quantity,
+      unitPrice:
+        node.quantity > 0
+          ? (Number(lineTotal) / node.quantity).toFixed(2)
+          : lineTotal,
+      lineTotal,
+    };
+  });
+  const shippingRefunded = raw.refundShippingLines.nodes
+    .reduce((sum, n) => sum + Number(amount(n.subtotalAmountSet)), 0)
+    .toFixed(2);
+  const taxRefunded = (
+    raw.refundLineItems.nodes.reduce(
+      (sum, n) => sum + Number(amount(n.totalTaxSet)),
+      0,
+    ) +
+    raw.refundShippingLines.nodes.reduce(
+      (sum, n) => sum + Number(amount(n.taxAmountSet)),
+      0,
+    )
+  ).toFixed(2);
+  return {
+    id: raw.id,
+    createdAt: raw.createdAt,
+    note: raw.note,
+    totalRefunded: amount(raw.totalRefundedSet),
+    items,
+    shippingRefunded,
+    taxRefunded,
+  };
+}
+
 export function mapOrder(raw: RawOrder): PrintOrder {
   const fulfillments: PrintFulfilment[] = raw.fulfillments.map((f) => ({
     id: f.id,
@@ -237,6 +325,7 @@ export function mapOrder(raw: RawOrder): PrintOrder {
       null,
     items: raw.lineItems.nodes.map((item) => mapLineItem(item)),
     fulfillments,
+    refunds: (raw.refunds ?? []).map(mapRefund),
     subtotal: amount(raw.subtotalPriceSet),
     totalTax: amount(raw.totalTaxSet),
     taxesIncluded: Boolean(raw.taxesIncluded),
@@ -353,5 +442,204 @@ export async function fetchOrdersByIds(
   }
   // Preserve the caller's selection order; sorting happens in the renderer.
   const byId = new Map(orders.map((o) => [o.id, o]));
+  return ids.map((id) => byId.get(id)).filter((o): o is PrintOrder => Boolean(o));
+}
+
+// ---- Draft orders (needs read_draft_orders scope) ----
+// Drafts print as invoice / packing slip like orders (competitor parity:
+// EZ/EA print draft-order invoices). Missing scope must degrade
+// gracefully: fetchDraftOrders throws a clear message the queue page
+// shows as a banner; the rest of the app keeps working.
+
+const DRAFT_FIELDS = `
+  id
+  name
+  createdAt
+  status
+  email
+  tags
+  note2
+  currencyCode
+  taxesIncluded
+  subtotalPriceSet { shopMoney { amount } }
+  totalTaxSet { shopMoney { amount } }
+  totalShippingPriceSet { shopMoney { amount } }
+  totalDiscountsSet { shopMoney { amount } }
+  totalPriceSet { shopMoney { amount } }
+  shippingAddress { name address1 address2 city province zip country phone }
+  billingAddress { name address1 address2 city province zip country phone }
+  shippingLine { title }
+  lineItems(first: 100) {
+    nodes {
+      name
+      sku
+      quantity
+      originalUnitPriceSet { shopMoney { amount } }
+      discountedUnitPriceSet { shopMoney { amount } }
+      discountedTotalSet { shopMoney { amount } }
+      variant { title }
+      product { title }
+    }
+  }
+`;
+
+interface RawDraftLineItem {
+  name: string;
+  sku: string | null;
+  quantity: number;
+  originalUnitPriceSet: Money;
+  discountedUnitPriceSet?: Money;
+  discountedTotalSet?: Money;
+  variant: { title: string } | null;
+  product: { title: string } | null;
+}
+interface RawDraftOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  status: string;
+  email: string | null;
+  tags: string[] | string;
+  note2: string | null;
+  currencyCode: string;
+  taxesIncluded?: boolean;
+  subtotalPriceSet: Money;
+  totalTaxSet: Money;
+  totalShippingPriceSet: Money;
+  totalDiscountsSet: Money;
+  totalPriceSet: Money;
+  shippingAddress: RawAddress | null;
+  billingAddress: RawAddress | null;
+  shippingLine: { title: string } | null;
+  lineItems: { nodes: RawDraftLineItem[] };
+}
+
+export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
+  const tags = Array.isArray(raw.tags)
+    ? raw.tags
+    : String(raw.tags ?? "").split(",").map((t) => t.trim()).filter(Boolean);
+  return {
+    id: raw.id,
+    name: raw.name,
+    createdAt: raw.createdAt,
+    fulfilmentStatus: "DRAFT",
+    financialStatus: raw.status,
+    isCod: false,
+    codAmount: null,
+    currency: raw.currencyCode,
+    tags,
+    note: raw.note2,
+    customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
+    email: raw.email ?? null,
+    shippingAddress: formatAddress(raw.shippingAddress),
+    billingAddress: formatAddress(raw.billingAddress),
+    courier: raw.shippingLine?.title ?? null,
+    items: raw.lineItems.nodes.map((item) =>
+      mapLineItem(
+        {
+          title: item.product?.title ?? item.name,
+          variantTitle:
+            item.variant?.title && item.variant.title !== "Default Title"
+              ? item.variant.title
+              : null,
+          sku: item.sku,
+          quantity: item.quantity,
+          originalUnitPriceSet: item.originalUnitPriceSet,
+          discountedUnitPriceSet: item.discountedUnitPriceSet,
+          discountedTotalSet: item.discountedTotalSet,
+        },
+        item.quantity,
+      ),
+    ),
+    fulfillments: [],
+    refunds: [],
+    isDraft: true,
+    draftStatus: raw.status,
+    subtotal: amount(raw.subtotalPriceSet),
+    totalTax: amount(raw.totalTaxSet),
+    taxesIncluded: Boolean(raw.taxesIncluded),
+    totalShipping: amount(raw.totalShippingPriceSet),
+    totalDiscounts: amount(raw.totalDiscountsSet),
+    total: amount(raw.totalPriceSet),
+  };
+}
+
+function draftScopeError(error: unknown): Error {
+  const message = error instanceof Error ? error.message : String(error);
+  if (/access|scope|permission|draft/i.test(message)) {
+    return new Error(
+      "Draft orders need the read_draft_orders scope. Add it in a new app version in the Dev Dashboard (and SCOPES env), reinstall/approve, then reload. Orders, auto-print and printing keep working without it.",
+    );
+  }
+  return error instanceof Error ? error : new Error(message);
+}
+
+/** Open + invoice-sent draft orders, newest first. Throws a clear
+ *  scope message when read_draft_orders is not granted yet. */
+export async function fetchDraftOrders(
+  admin: AdminClient,
+  limit = 100,
+): Promise<PrintOrder[]> {
+  try {
+    const data = await graphqlJson<{
+      draftOrders: { nodes: RawDraftOrder[] };
+    }>(
+      admin,
+      `#graphql
+        query PrintDraftOrders($first: Int!) {
+          draftOrders(first: $first, query: "status:open OR status:invoice_sent", sortKey: CREATED_AT, reverse: true) {
+            nodes { ${DRAFT_FIELDS} }
+          }
+        }`,
+      { first: Math.min(limit, 250) },
+    );
+    return data.draftOrders.nodes.map(mapDraftOrder);
+  } catch (error) {
+    throw draftScopeError(error);
+  }
+}
+
+export async function fetchDraftOrdersByIds(
+  admin: AdminClient,
+  ids: string[],
+): Promise<PrintOrder[]> {
+  try {
+    const drafts: PrintOrder[] = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const chunk = ids.slice(i, i + 100);
+      const data = await graphqlJson<{ nodes: Array<RawDraftOrder | null> }>(
+        admin,
+        `#graphql
+          query PrintDraftOrdersByIds($ids: [ID!]!) {
+            nodes(ids: $ids) {
+              ... on DraftOrder { ${DRAFT_FIELDS} }
+            }
+          }`,
+        { ids: chunk },
+      );
+      for (const node of data.nodes) {
+        if (node && node.id) drafts.push(mapDraftOrder(node));
+      }
+    }
+    const byId = new Map(drafts.map((o) => [o.id, o]));
+    return ids.map((id) => byId.get(id)).filter((o): o is PrintOrder => Boolean(o));
+  } catch (error) {
+    throw draftScopeError(error);
+  }
+}
+
+/** Orders + draft orders by GID (print/export/history reprint all use
+ *  this, so a mixed selection or a draft reprint just works). */
+export async function fetchPrintableByIds(
+  admin: AdminClient,
+  ids: string[],
+): Promise<PrintOrder[]> {
+  const draftIds = ids.filter((id) => id.includes("/DraftOrder/"));
+  const orderIds = ids.filter((id) => !id.includes("/DraftOrder/"));
+  const [orders, drafts] = await Promise.all([
+    orderIds.length ? fetchOrdersByIds(admin, orderIds) : Promise.resolve([]),
+    draftIds.length ? fetchDraftOrdersByIds(admin, draftIds) : Promise.resolve([]),
+  ]);
+  const byId = new Map([...orders, ...drafts].map((o) => [o.id, o]));
   return ids.map((id) => byId.get(id)).filter((o): o is PrintOrder => Boolean(o));
 }

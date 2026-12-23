@@ -286,6 +286,9 @@ export const CUSTOM_TEMPLATE_VARIABLES: Array<{
   { token: "{{ item.quantity }} / {{ item.price | money }} / {{ item.line_total | money }}", description: "Inside the loop: qty + prices" },
   { token: "{{ barcode }} / {{ qr_code }}", description: "Scannable order barcode / QR (SVG)" },
   { token: "{{ shop.footer_text }}", description: "Footer text from settings" },
+  { token: "{{ order.invoice_number }}", description: "Custom invoice number (Templates settings)" },
+  { token: "{{ shop.bank_details }}", description: "Bank transfer details (Templates settings)" },
+  { token: "{{ refund.total_refunded | money }} / {{ refund.date }} / {{ refund.note }}", description: "Credit note only: refund amount, date, note" },
   { token: "{% for line in pick_lines %}…{% endfor %}", description: "Pick list only: consolidated lines (line.sku/title/quantity/order_count)" },
   { token: "{{ orders_count }} / {{ total_units }} / {{ cod_count }}", description: "Pick list only: batch counts" },
 ];
@@ -406,5 +409,40 @@ export const DEFAULT_CUSTOM_TEMPLATE_HTML: Record<DocumentType, string> = {
     </tbody>
   </table>
   <div class="ct-foot"><div>{{ shop.footer_text }}</div></div>
+</div>`,
+  credit_note: `${STARTER_STYLE}
+<div class="ct">
+  <div class="ct-head">
+    <div>
+      {% if shop.logo_url %}<img src="{{ shop.logo_url }}" style="max-height:52px" />{% endif %}
+      <div class="ct-store">{{ shop.name }}</div>
+      <div>{{ shop.address }}</div>
+      {% if shop.tax_number %}<div>Tax / GST No: <strong>{{ shop.tax_number }}</strong></div>{% endif %}
+    </div>
+    <div class="ct-title">
+      <h1>Credit Note</h1>
+      <div><strong>{{ order.name }}</strong></div>
+      <div>{{ refund.date }}</div>
+      {% if order.invoice_number %}<div>Against invoice {{ order.invoice_number }}</div>{% endif %}
+    </div>
+  </div>
+  <div class="ct-cod" style="background:#fdf3e7;color:#8a4b08">REFUND — {{ refund.total_refunded | money }} returned to customer</div>
+  <p><strong>Credit to</strong><br />{{ billing_address_html }}</p>
+  <table>
+    <thead><tr><th>Item</th><th>SKU</th><th class="num">Qty</th><th class="num">Line total</th></tr></thead>
+    <tbody>
+      {% for item in order.line_items %}
+      <tr>
+        <td>{{ item.title }}{% if item.variant_title %}<br /><small>{{ item.variant_title }}</small>{% endif %}</td>
+        <td>{{ item.sku }}</td>
+        <td class="num">{{ item.quantity }}</td>
+        <td class="num">{{ item.line_total | money }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <div class="ct-total">Total refunded: −{{ refund.total_refunded | money }}</div>
+  {% if refund.note %}<p><strong>Refund note:</strong> {{ refund.note }}</p>{% endif %}
+  <div class="ct-foot">{{ barcode }}<div>{{ shop.footer_text }}</div></div>
 </div>`,
 };

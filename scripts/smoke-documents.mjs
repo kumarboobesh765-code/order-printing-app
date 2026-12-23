@@ -6,7 +6,11 @@ import {
   estimatePages,
   printCss,
   renderBatchDocuments,
+  creditNoteTotals,
+  formatInvoiceNumber,
+  invoiceNumberFor,
   invoiceTotals,
+  renderCreditNote,
   renderInvoice,
   renderPackingSlip,
   renderPickListPerOrder,
@@ -19,7 +23,13 @@ import {
   renderCustomTemplate,
   sanitizeCustomHtml,
 } from "../app/lib/custom-template.ts";
-import { isCodOrder, mapLineItem } from "../app/lib/orders.server.ts";
+import {
+  isCodOrder,
+  mapDraftOrder,
+  mapLineItem,
+  mapRefund,
+} from "../app/lib/orders.server.ts";
+import { buildZip, crc32, zipSafeName } from "../app/lib/zip.ts";
 
 const settings = {
   ...DEFAULT_TEMPLATE_SETTINGS,
@@ -49,6 +59,7 @@ function order(overrides) {
       { title: "Tote", variantTitle: null, sku: "TOTE-1", quantity: 1, unitPrice: "101.00", lineTotal: "101.00" },
     ],
     fulfillments: [],
+    refunds: [],
     subtotal: "1499.00",
     totalTax: "0.00",
     totalShipping: "0.00",
@@ -514,3 +525,177 @@ const noteRendered = renderCustomTemplate("<p>{{ order.note }}</p>", {
 assert.ok(!noteRendered.includes("<script>"), "variable values escaped");
 assert.ok(noteRendered.includes("&lt;script&gt;"), "escaped note shown as text");
 console.log("custom template assertions passed");
+
+// ---- Competitor-gap features: credit notes, drafts, ZIP, numbering ----
+// Credit note totals reconcile: items 699 + shipping 49 + tax 60 = 808
+const refund = {
+  id: "gid://shopify/Refund/501",
+  createdAt: "2026-12-24T10:00:00Z",
+  note: "Returned one tee <b>damaged</b>",
+  totalRefunded: "808.00",
+  items: [
+    { title: "T-Shirt", variantTitle: "M / Black", sku: "TEE-M", quantity: 1, unitPrice: "699.00", lineTotal: "699.00" },
+  ],
+  shippingRefunded: "49.00",
+  taxRefunded: "60.00",
+};
+const cnRows = creditNoteTotals(codOrder, refund);
+assert.equal(
+  cnRows.filter((r) => r.additive).reduce((sum, r) => sum + Number(r.amount), 0).toFixed(2),
+  "808.00",
+  "credit note rows sum to total refunded",
+);
+// Amount-only refund (no items/shipping/tax) still reconciles
+const amountOnly = { ...refund, items: [], shippingRefunded: "0.00", taxRefunded: "0.00", totalRefunded: "250.00" };
+assert.equal(
+  creditNoteTotals(codOrder, amountOnly).reduce((sum, r) => sum + Number(r.amount), 0).toFixed(2),
+  "250.00",
+  "amount-only credit note reconciles",
+);
+// Tax-inclusive: tax row is a memo, residual adjustment reconciles
+const inclusiveOrder = order({ taxesIncluded: true });
+const inclusiveRows = creditNoteTotals(inclusiveOrder, { ...refund, totalRefunded: "748.00" });
+assert.equal(
+  inclusiveRows.filter((r) => r.additive).reduce((sum, r) => sum + Number(r.amount), 0).toFixed(2),
+  "748.00",
+  "tax-inclusive credit note reconciles",
+);
+assert.ok(inclusiveRows.some((r) => r.kind === "memo"), "inclusive tax is memo row");
+const refundedOrder = order({ refunds: [refund] });
+const creditHtml = renderCreditNote(refundedOrder, refund, settings);
+assert.ok(creditHtml.includes("Credit Note"), "credit note title");
+assert.ok(creditHtml.includes("Total refunded"), "credit note grand total");
+assert.ok(!creditHtml.includes("<b>damaged</b>"), "refund note escaped");
+// Batch includes one credit note per refund, none without refunds
+const batchWithCredit = renderBatchDocuments(
+  [refundedOrder, prepaidOrder],
+  { documents: ["invoice", "credit_note"], paperSize: "a4", sortBy: "age", pickListMode: "consolidated", byFulfilment: false },
+  settings,
+);
+assert.equal(
+  batchWithCredit.filter((d) => d.documentType === "credit_note").length,
+  1,
+  "one credit note for the refunded order only",
+);
+// mapRefund from raw GraphQL shape
+const mappedRefund = mapRefund({
+  id: "gid://shopify/Refund/9",
+  createdAt: "2026-12-24T00:00:00Z",
+  note: null,
+  totalRefundedSet: { shopMoney: { amount: "808.00" } },
+  refundLineItems: {
+    nodes: [
+      {
+        quantity: 1,
+        subtotalSet: { shopMoney: { amount: "699.00" } },
+        totalTaxSet: { shopMoney: { amount: "60.00" } },
+        lineItem: {
+          title: "T-Shirt", variantTitle: "M", sku: "TEE-M", quantity: 2,
+          originalUnitPriceSet: { shopMoney: { amount: "699.00" } },
+        },
+      },
+    ],
+  },
+  refundShippingLines: {
+    nodes: [
+      {
+        subtotalAmountSet: { shopMoney: { amount: "49.00" } },
+        taxAmountSet: { shopMoney: { amount: "0.00" } },
+      },
+    ],
+  },
+});
+assert.equal(mappedRefund.totalRefunded, "808.00");
+assert.equal(mappedRefund.items[0].lineTotal, "699.00");
+assert.equal(mappedRefund.shippingRefunded, "49.00");
+assert.equal(mappedRefund.taxRefunded, "60.00");
+// Draft order mapping + invoice render with draft subtitle
+const draft = mapDraftOrder({
+  id: "gid://shopify/DraftOrder/14",
+  name: "#D14",
+  createdAt: "2026-12-23T09:00:00Z",
+  status: "OPEN",
+  email: null,
+  tags: "wholesale, cod",
+  note2: "Quote for office",
+  currencyCode: "INR",
+  taxesIncluded: false,
+  subtotalPriceSet: { shopMoney: { amount: "1398.00" } },
+  totalTaxSet: { shopMoney: { amount: "0.00" } },
+  totalShippingPriceSet: { shopMoney: { amount: "49.00" } },
+  totalDiscountsSet: { shopMoney: { amount: "100.00" } },
+  totalPriceSet: { shopMoney: { amount: "1447.00" } },
+  shippingAddress: { name: "Asha", address1: "12 MG Road", address2: null, city: "Bengaluru", province: "KA", zip: "560001", country: "India", phone: null },
+  billingAddress: null,
+  shippingLine: { title: "Standard" },
+  lineItems: {
+    nodes: [
+      {
+        name: "T-Shirt - M / Black", sku: "TEE-M", quantity: 2,
+        originalUnitPriceSet: { shopMoney: { amount: "749.00" } },
+        discountedTotalSet: { shopMoney: { amount: "1398.00" } },
+        variant: { title: "M / Black" },
+        product: { title: "T-Shirt" },
+      },
+    ],
+  },
+});
+assert.equal(draft.isDraft, true);
+assert.equal(draft.items[0].title, "T-Shirt");
+assert.equal(draft.items[0].lineTotal, "1398.00");
+assert.deepEqual(draft.tags, ["wholesale", "cod"]);
+const draftInvoice = renderInvoice(draft, settings);
+assert.ok(draftInvoice.includes("Draft order"), "draft invoice subtitle");
+assert.ok(draftInvoice.includes("#D14"), "draft name on invoice");
+// Custom numbering + bank details on invoice
+assert.equal(formatInvoiceNumber("INV-", 7), "INV-0007");
+assert.equal(formatInvoiceNumber("INV-2026-", 1001), "INV-2026-1001");
+const numberedSettings = {
+  ...settings,
+  invoiceNumberPrefix: "INV-",
+  invoiceNumberStart: 1001,
+  bankDetails: "Bank: Example Bank\nAccount no: 1234567890\nIFSC: EXMP0123456",
+};
+assert.equal(invoiceNumberFor(codOrder, numberedSettings), "INV-1001", "preview uses sequence start");
+assert.equal(
+  invoiceNumberFor({ ...codOrder, invoiceNumber: "INV-1042" }, numberedSettings),
+  "INV-1042",
+  "assigned number wins",
+);
+assert.equal(invoiceNumberFor(codOrder, settings), "", "no prefix = no custom number");
+const numberedInvoice = renderInvoice(codOrder, numberedSettings);
+assert.ok(numberedInvoice.includes("Invoice INV-1001"), "invoice number shown");
+assert.ok(numberedInvoice.includes("Bank transfer details"), "bank block shown");
+assert.ok(numberedInvoice.includes("EXMP0123456"), "bank IFSC shown");
+assert.ok(!renderInvoice(codOrder, settings).includes("Bank transfer"), "no bank block when empty");
+// Credit note custom starter renders clean
+const creditStarter = renderCreditNote(refundedOrder, refund, {
+  ...settings,
+  customTemplates: {
+    ...settings.customTemplates,
+    credit_note: { enabled: true, html: DEFAULT_CUSTOM_TEMPLATE_HTML.credit_note },
+  },
+});
+assert.ok(creditStarter.includes("Credit Note") && !creditStarter.includes("{{"), "credit note starter renders");
+// ZIP writer: structure, CRC, safe names
+assert.equal(zipSafeName("#1001"), "1001");
+assert.equal(crc32(new TextEncoder().encode("123456789")), 0xcbf43926, "crc32 check value");
+const zip = buildZip(
+  [
+    { name: "index.html", data: new TextEncoder().encode("<h1>hi</h1>") },
+    { name: "1001-invoice.html", data: new TextEncoder().encode("<p>invoice</p>") },
+  ],
+  undefined,
+  new Date("2026-12-23T10:00:00"),
+);
+const zipView = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+assert.equal(zipView.getUint32(0, true), 0x04034b50, "zip local header signature");
+assert.equal(
+  zipView.getUint32(zip.length - 22, true),
+  0x06054b50,
+  "zip end-of-central-directory signature",
+);
+assert.equal(zipView.getUint16(zip.length - 22 + 10, true), 2, "zip entry count");
+const zipText = new TextDecoder().decode(zip);
+assert.ok(zipText.includes("index.html") && zipText.includes("1001-invoice.html"), "zip filenames present");
+console.log("competitor-gap assertions passed");

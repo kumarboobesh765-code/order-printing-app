@@ -6,7 +6,8 @@ import {
   renderBatchDocuments,
   renderPrintDocument,
 } from "../lib/documents";
-import { fetchOrdersByIds } from "../lib/orders.server";
+import { fetchPrintableByIds } from "../lib/orders.server";
+import { assignInvoiceNumbers } from "../lib/numbering.server";
 import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
 import { MAX_BATCH_SIZE } from "../config/plans";
 import { effectivePlan, syncPlanFromBilling } from "../lib/billing.server";
@@ -17,7 +18,7 @@ import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/ty
 // document reprint from history), records a PrintJob + PrintJobItems, and
 // returns a collated HTML print view that triggers window.print().
 
-const DOCUMENT_TYPES: DocumentType[] = ["invoice", "packing_slip", "pick_list"];
+const DOCUMENT_TYPES: DocumentType[] = ["invoice", "packing_slip", "pick_list", "credit_note"];
 
 function parseOptions(form: FormData): PrintOptions {
   const documents = form
@@ -79,7 +80,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
   }
 
-  const orders = await fetchOrdersByIds(admin, orderIds);
+  const orders = await fetchPrintableByIds(admin, orderIds);
   if (orders.length === 0) {
     return new Response("Selected orders could not be loaded from Shopify.", {
       status: 404,
@@ -91,17 +92,26 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     isReprint && fulfilmentId
       ? { ...options, byFulfilment: true }
       : options;
+  const settings = parseTemplateSettings(shop.templateSettingsJson);
+  if (options.documents.includes("invoice")) {
+    await assignInvoiceNumbers(shop.id, orders, settings);
+  }
   let docs = renderBatchDocuments(
     orders,
     effectiveOptions,
-    parseTemplateSettings(shop.templateSettingsJson),
+    settings,
     brandingOptionsForPlan(plan),
   );
   if (isReprint && fulfilmentId) {
     docs = docs.filter((d) => d.fulfilmentId === fulfilmentId);
   }
   if (docs.length === 0) {
-    return new Response("Nothing to print for this selection.", { status: 400 });
+    return new Response(
+      options.documents.includes("credit_note")
+        ? "Nothing to print for this selection — credit notes need orders with refunds."
+        : "Nothing to print for this selection.",
+      { status: 400 },
+    );
   }
 
   const job = await db.printJob.create({
@@ -132,7 +142,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const html = renderPrintDocument(
     docs,
     options,
-    parseTemplateSettings(shop.templateSettingsJson),
+    settings,
     `Print job ${job.id.slice(-6)} — ${orders.length} orders`,
   );
   return new Response(html, {

@@ -10,9 +10,10 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { MAX_BATCH_SIZE } from "../config/plans";
 import db from "../db.server";
 import { estimatePages } from "../lib/documents";
-import { fetchOrders } from "../lib/orders.server";
+import { fetchDraftOrders, fetchOrders } from "../lib/orders.server";
 import { ensureShop } from "../lib/settings.server";
 import { PrintForm } from "../components/print-form";
+import { ExportButton } from "../components/export-button";
 import {
   checkedProp,
   disabledProp,
@@ -50,6 +51,15 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   } catch (e) {
     error = e instanceof Error ? e.message : "Could not load orders";
   }
+  // Draft orders need read_draft_orders; missing scope degrades to a
+  // banner in the draft section, never blocks the orders queue.
+  let drafts: Awaited<ReturnType<typeof fetchDraftOrders>> = [];
+  let draftError: string | null = null;
+  try {
+    drafts = await fetchDraftOrders(admin, 100);
+  } catch (e) {
+    draftError = e instanceof Error ? e.message : "Could not load draft orders";
+  }
   const presets = await db.savedPreset.findMany({
     where: { shopId: shop.id },
     orderBy: { createdAt: "desc" },
@@ -71,6 +81,21 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       itemCount: o.items.reduce((sum, i) => sum + i.quantity, 0),
       total: o.total,
       fulfilmentCount: o.fulfillments.length,
+      refundCount: o.refunds.length,
+      refundedTotal: o.refunds
+        .reduce((sum, r) => sum + Number(r.totalRefunded), 0)
+        .toFixed(2),
+    })),
+    draftError,
+    drafts: drafts.map((o) => ({
+      id: o.id,
+      name: o.name,
+      createdAt: o.createdAt,
+      draftStatus: o.draftStatus,
+      currency: o.currency,
+      customerName: o.customerName,
+      itemCount: o.items.reduce((sum, i) => sum + i.quantity, 0),
+      total: o.total,
     })),
     defaults: {
       documents: shop.defaultDocuments.split(",") as DocumentType[],
@@ -139,6 +164,11 @@ export default function OrdersPage() {
   );
   const [byFulfilment, setByFulfilment] = useState(data.defaults.byFulfilment);
   const [presetId, setPresetId] = useState("");
+  const [selectedDrafts, setSelectedDrafts] = useState<Set<string>>(new Set());
+  const [draftDocuments, setDraftDocuments] = useState<DocumentType[]>([
+    "invoice",
+    "packing_slip",
+  ]);
   const [presetName, setPresetName] = useState("");
   // Filter controls are controlled so the Polaris value attributes always
   // match what the GET form submits.
@@ -288,6 +318,7 @@ export default function OrdersPage() {
                         ["pick_list", "Pick list"],
                         ["packing_slip", "Packing slip"],
                         ["invoice", "Invoice"],
+                        ["credit_note", "Credit note (refunds)"],
                       ] as Array<[DocumentType, string]>
                     ).map(([doc, label]) => (
                       <s-checkbox
@@ -396,6 +427,15 @@ export default function OrdersPage() {
                       ? "Preparing print…"
                       : `Print ${selected.size > 0 ? `${selected.size} orders` : "selected orders"}`}
                   </s-button>
+                  <ExportButton
+                    orderIds={[...selected]}
+                    documents={documents}
+                    paperSize={paperSize}
+                    sortBy={sortBy}
+                    pickListMode={pickListMode}
+                    byFulfilment={byFulfilment}
+                    disabled={selected.size === 0 || documents.length === 0}
+                  />
                 </s-stack>
                 {selected.size === 0 ? (
                   <s-text color="subdued">
@@ -492,6 +532,21 @@ export default function OrdersPage() {
                             {formatMoney(order.total, order.currency)}
                           </s-table-cell>
                           <s-table-cell>
+                            {order.refundCount > 0 ? (
+                              <s-stack
+                                direction="inline"
+                                gap="small-100"
+                                alignItems="center"
+                              >
+                                <s-badge tone="warning">
+                                  Refunded{" "}
+                                  {formatMoney(
+                                    order.refundedTotal,
+                                    order.currency,
+                                  )}
+                                </s-badge>
+                              </s-stack>
+                            ) : null}
                             {order.isCod ? (
                               <s-stack
                                 direction="inline"
@@ -536,6 +591,119 @@ export default function OrdersPage() {
           </>
         )}
       </PrintForm>
+
+      <s-section
+        heading={`Draft orders (${data.drafts.length})`}
+        subheading="Print an invoice or packing slip for a draft order before it is completed."
+      >
+        {data.draftError ? (
+          <s-banner tone="warning" heading="Draft orders unavailable">
+            {data.draftError}
+          </s-banner>
+        ) : data.drafts.length === 0 ? (
+          <s-text color="subdued">
+            No open or invoice-sent draft orders right now.
+          </s-text>
+        ) : (
+          <PrintForm>
+            {(printing) => (
+              <s-stack gap="base">
+                <s-stack direction="inline" gap="base" alignItems="center">
+                  {(
+                    [
+                      ["invoice", "Invoice"],
+                      ["packing_slip", "Packing slip"],
+                    ] as Array<[DocumentType, string]>
+                  ).map(([doc, label]) => (
+                    <s-checkbox
+                      key={doc}
+                      label={label}
+                      name="documents"
+                      value={doc}
+                      {...checkedProp(draftDocuments.includes(doc))}
+                      onChange={(e) =>
+                        setDraftDocuments((prev) =>
+                          eventChecked(e)
+                            ? [...prev.filter((d) => d !== doc), doc]
+                            : prev.filter((d) => d !== doc),
+                        )
+                      }
+                    />
+                  ))}
+                  <input type="hidden" name="paperSize" value={paperSize} />
+                  <input type="hidden" name="sortBy" value="age" />
+                  <input type="hidden" name="pickListMode" value="per_order" />
+                  <s-button
+                    type="submit"
+                    variant="primary"
+                    icon="print"
+                    {...loadingProp(printing)}
+                    {...disabledProp(
+                      printing ||
+                        selectedDrafts.size === 0 ||
+                        draftDocuments.length === 0,
+                    )}
+                  >
+                    {printing
+                      ? "Preparing print…"
+                      : `Print ${selectedDrafts.size} draft${selectedDrafts.size === 1 ? "" : "s"}`}
+                  </s-button>
+                </s-stack>
+                <s-table>
+                  <s-table-header-row>
+                    <s-table-header listSlot="inline">
+                      <s-text color="subdued">Select</s-text>
+                    </s-table-header>
+                    <s-table-header listSlot="primary">Draft</s-table-header>
+                    <s-table-header>Date</s-table-header>
+                    <s-table-header>Customer</s-table-header>
+                    <s-table-header format="numeric">Items</s-table-header>
+                    <s-table-header format="currency">Total</s-table-header>
+                    <s-table-header>Status</s-table-header>
+                  </s-table-header-row>
+                  <s-table-body>
+                    {data.drafts.map((draft) => (
+                      <s-table-row key={draft.id}>
+                        <s-table-cell>
+                          <s-checkbox
+                            label={`Select draft order ${draft.name}`}
+                            labelAccessibilityVisibility="exclusive"
+                            name="orderIds"
+                            value={draft.id}
+                            {...checkedProp(selectedDrafts.has(draft.id))}
+                            onChange={(e) =>
+                              setSelectedDrafts((prev) => {
+                                const next = new Set(prev);
+                                if (eventChecked(e)) next.add(draft.id);
+                                else next.delete(draft.id);
+                                return next;
+                              })
+                            }
+                          />
+                        </s-table-cell>
+                        <s-table-cell>
+                          <s-text type="strong">{draft.name}</s-text>
+                        </s-table-cell>
+                        <s-table-cell>{formatDate(draft.createdAt)}</s-table-cell>
+                        <s-table-cell>{draft.customerName ?? "—"}</s-table-cell>
+                        <s-table-cell>{draft.itemCount}</s-table-cell>
+                        <s-table-cell>
+                          {formatMoney(draft.total, draft.currency)}
+                        </s-table-cell>
+                        <s-table-cell>
+                          <s-badge tone="info">
+                            {statusLabel(draft.draftStatus ?? "OPEN")}
+                          </s-badge>
+                        </s-table-cell>
+                      </s-table-row>
+                    ))}
+                  </s-table-body>
+                </s-table>
+              </s-stack>
+            )}
+          </PrintForm>
+        )}
+      </s-section>
 
       <s-section
         heading="Save this setup as a preset"
