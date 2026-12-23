@@ -35,20 +35,37 @@ declare global {
   }
 }
 
+export interface PrintPreparedInfo {
+  /** Templates the merchant continued without after a render
+   *  failure, so callers can drop them from the remembered setup. */
+  continueWithoutTemplateIds: string[];
+}
+
 interface PrintFormProps {
-  children: ReactNode | ((printing: boolean) => ReactNode);
+  children:
+    | ReactNode
+    | ((printing: boolean, errorBanner: ReactNode) => ReactNode);
   style?: CSSProperties;
   mode?: "tab" | "iframe";
+  // Where the error banner renders: "form" (default, above the
+  // children) or "children" (handed to the render prop so a modal
+  // can place it inside the dialog instead of behind it).
+  errorPlacement?: "form" | "children";
   // Tab mode: print tab opened. Iframe mode: print handed to browser.
   onSuccess?: () => void;
   // The print HTML was fetched and recorded server-side (a PrintJob
   // exists), even if the dialog is then cancelled or blocked.
-  onPrepared?: () => void;
+  onPrepared?: (info: PrintPreparedInfo) => void;
   // Iframe mode: the print dialog closed (afterprint). Not proof the
   // documents printed — callers confirm with the merchant unless
   // silent/kiosk printing is on.
   onAfterPrint?: () => void;
   onError?: (message: string) => void;
+  // A custom template failed to render; nothing was printed or
+  // recorded and the banner offers to continue without it. Separate
+  // from onError so the station does not fail its claimed batch.
+  onTemplateFailure?: (message: string) => void;
+  onPrintingChange?: (printing: boolean) => void;
 }
 
 const IFRAME_LOAD_TIMEOUT_MS = 15_000;
@@ -61,13 +78,23 @@ export function PrintForm({
   children,
   style,
   mode = "tab",
+  errorPlacement = "form",
   onSuccess,
   onPrepared,
   onAfterPrint,
   onError,
+  onTemplateFailure,
+  onPrintingChange,
 }: PrintFormProps) {
   const [printing, setPrinting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A custom template failed to render server-side: keep the exact
+  // submission so the merchant can continue without that template
+  // (nothing was printed or recorded yet).
+  const [continueWithout, setContinueWithout] = useState<{
+    formData: FormData;
+    templateIds: string[];
+  } | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
   const busyRef = useRef(false);
@@ -78,6 +105,10 @@ export function PrintForm({
     },
     [],
   );
+
+  useEffect(() => {
+    onPrintingChange?.(printing);
+  }, [printing, onPrintingChange]);
 
   const fail = (message: string) => {
     setError(message);
@@ -187,26 +218,10 @@ export function PrintForm({
       iframe.src = url;
     });
 
-  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (busyRef.current) return;
-    busyRef.current = true;
-    const formData = new FormData(event.currentTarget);
-    // Open the tab now, while we still have the click gesture (tab mode).
-    let printWindow: Window | null = null;
-    if (mode === "tab") {
-      printWindow = window.open("", "_blank");
-      if (printWindow) {
-        printWindow.document.write(
-          "<!doctype html><title>Preparing print…</title><p style=\"font-family:sans-serif;padding:24px\">Preparing your print documents…</p>",
-        );
-        printWindow.document.close();
-      }
-    } else {
-      // Iframe mode drives window.print() itself; ask the server for
-      // HTML without the auto-print script so it cannot double-print.
-      formData.set("embeddedPrint", "true");
-    }
+  const execute = async (
+    formData: FormData,
+    printWindow: Window | null,
+  ): Promise<void> => {
     setPrinting(true);
     setError(null);
     try {
@@ -223,9 +238,42 @@ export function PrintForm({
       });
       const html = await response.text();
       if (!response.ok) {
+        // Custom-template failure: name it and offer to continue
+        // without it instead of failing the batch (the station must
+        // not mark claimed orders failed for a fixable template).
+        try {
+          const payload = JSON.parse(html) as {
+            code?: string;
+            error?: string;
+            continueWithoutTemplateIds?: string[];
+          };
+          if (
+            payload.code === "template_render_failed" &&
+            payload.continueWithoutTemplateIds?.length
+          ) {
+            printWindow?.close();
+            const message =
+              payload.error ??
+              "A custom template could not be rendered. Nothing was printed.";
+            setError(message);
+            onTemplateFailure?.(message);
+            setContinueWithout({
+              formData,
+              templateIds: payload.continueWithoutTemplateIds,
+            });
+            return;
+          }
+        } catch {
+          // Plain-text error below.
+        }
         throw new Error(html || `Print failed (HTTP ${response.status}).`);
       }
-      onPrepared?.();
+      setContinueWithout(null);
+      onPrepared?.({
+        continueWithoutTemplateIds: formData
+          .getAll("continueWithoutTemplateIds")
+          .map(String),
+      });
       const url = URL.createObjectURL(
         new Blob([html], { type: "text/html; charset=utf-8" }),
       );
@@ -262,9 +310,69 @@ export function PrintForm({
     }
   };
 
+  const openPrintTab = (): Window | null => {
+    if (mode !== "tab") return null;
+    const printWindow = window.open("", "_blank");
+    if (printWindow) {
+      printWindow.document.write(
+        "<!doctype html><title>Preparing print…</title><p style=\"font-family:sans-serif;padding:24px\">Preparing your print documents…</p>",
+      );
+      printWindow.document.close();
+    }
+    return printWindow;
+  };
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busyRef.current) return;
+    busyRef.current = true;
+    const formData = new FormData(event.currentTarget);
+    // Open the tab now, while we still have the click gesture (tab mode).
+    const printWindow = openPrintTab();
+    if (mode === "iframe") {
+      // Iframe mode drives window.print() itself; ask the server for
+      // HTML without the auto-print script so it cannot double-print.
+      formData.set("embeddedPrint", "true");
+    }
+    await execute(formData, printWindow);
+  };
+
+  const handleContinueWithout = async () => {
+    if (!continueWithout || busyRef.current) return;
+    busyRef.current = true;
+    const formData = new FormData();
+    for (const [key, value] of continueWithout.formData.entries()) {
+      formData.append(key, value);
+    }
+    for (const id of continueWithout.templateIds) {
+      formData.append("continueWithoutTemplateIds", id);
+    }
+    const printWindow = openPrintTab();
+    setContinueWithout(null);
+    await execute(formData, printWindow);
+  };
+
+  const errorBanner = error ? (
+    <s-banner tone="critical" heading="Printing did not start">
+      <s-stack gap="small-100">
+        <s-text>{error}</s-text>
+        {continueWithout ? (
+          <s-button
+            type="button"
+            variant="secondary"
+            onClick={handleContinueWithout}
+          >
+            Continue without the failed template
+            {continueWithout.templateIds.length === 1 ? "" : "s"}
+          </s-button>
+        ) : null}
+      </s-stack>
+    </s-banner>
+  ) : null;
+
   return (
     <form method="post" action="/app/print" onSubmit={handleSubmit} style={style}>
-      {error ? <s-banner tone="critical">{error}</s-banner> : null}
+      {errorPlacement === "form" ? errorBanner : null}
       {mode === "iframe" ? (
         <iframe
           ref={iframeRef}
@@ -283,7 +391,9 @@ export function PrintForm({
           }}
         />
       ) : null}
-      {typeof children === "function" ? children(printing) : children}
+      {typeof children === "function"
+        ? children(printing, errorBanner)
+        : children}
     </form>
   );
 }

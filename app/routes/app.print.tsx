@@ -3,9 +3,18 @@ import { authenticate } from "../shopify.server";
 import db from "../db.server";
 import {
   brandingOptionsForPlan,
-  renderBatchDocuments,
+  renderBatchDocumentsWithFailures,
   renderPrintDocument,
 } from "../lib/documents";
+import {
+  continueWithoutTemplateIdsFromForm,
+  defaultTemplateForDocument,
+  listPrintableTemplates,
+  resolveTemplateSelection,
+  templateFailurePayload,
+  templateFallbacksFromForm,
+  templateIdsFromForm,
+} from "../lib/printable-templates";
 import { fetchPrintableByIds } from "../lib/orders.server";
 import { assignInvoiceNumbers } from "../lib/numbering.server";
 import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
@@ -24,6 +33,17 @@ import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/ty
 // but isReprint is never trusted on its own: the requested documents
 // must match this shop's print history (lib/reprint.ts), otherwise the
 // request is refused instead of bypassing the Free limit.
+//
+// Templates (Task 1): `templateIds` selects several templates (each
+// renders per order); the old `documents` input prints each type's
+// current default template, so auto-print, drafts, presets and
+// history keep working. Ids are validated against this shop's enabled
+// templates — unknown/deleted/disabled/other-shop ids are rejected
+// with a clear message, and HTML from the browser is never accepted.
+// A custom template that fails to render is never silently replaced:
+// the response names it (422, code template_render_failed) and the
+// client can resubmit with continueWithoutTemplateIds to print the
+// rest. Usage counts orders, not documents/templates.
 
 const DOCUMENT_TYPES: DocumentType[] = ["invoice", "packing_slip", "pick_list", "credit_note"];
 
@@ -36,7 +56,10 @@ function parseOptions(form: FormData): PrintOptions {
   const sortBy = String(form.get("sortBy") ?? "age");
   const pickListMode = String(form.get("pickListMode") ?? "consolidated");
   return {
-    documents: documents.length ? documents : ["packing_slip"],
+    // Empty when only templateIds were sent; the selection resolver
+    // derives document types from the templates. The packing-slip
+    // default for a bare request is applied after resolution.
+    documents,
     paperSize: isPaperSize(paperSize) ? paperSize : "a4",
     sortBy: (["courier", "cod", "sku", "age"].includes(sortBy)
       ? sortBy
@@ -66,6 +89,74 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return new Response("No orders selected.", { status: 400 });
   }
 
+  // Resolve + validate the template selection against this shop
+  // before anything counts against usage or reaches Shopify.
+  const settings = parseTemplateSettings(shop.templateSettingsJson);
+  const templateIds = templateIdsFromForm(form);
+  const selection = resolveTemplateSelection(settings, {
+    documents:
+      options.documents.length || templateIds.length
+        ? options.documents
+        : ["packing_slip"],
+    templateIds,
+    continueWithoutTemplateIds: continueWithoutTemplateIdsFromForm(form),
+  });
+  if (selection.error) {
+    return new Response(
+      isReprint
+        ? `${selection.error} If the template was deleted, reprint from Print history to use the current default instead.`
+        : selection.error,
+      { status: 400 },
+    );
+  }
+  const templates = selection.templates;
+  const effectiveDocuments = selection.documents;
+
+  // Deleted-template reprint fallbacks: only honoured when the
+  // original template is no longer enabled for this shop and the
+  // replacement is the current default for that document type.
+  const enabledIds = new Set(
+    listPrintableTemplates(settings)
+      .filter((t) => t.enabled)
+      .map((t) => t.id),
+  );
+  const templateFallbacks = [];
+  for (const fallback of templateFallbacksFromForm(form)) {
+    const replacement = templates.find((t) => t.id === fallback.toTemplateId);
+    const currentDefault = replacement
+      ? defaultTemplateForDocument(settings, replacement.documentType)
+      : null;
+    if (
+      !replacement ||
+      enabledIds.has(fallback.fromTemplateId) ||
+      currentDefault?.id !== fallback.toTemplateId
+    ) {
+      return new Response(
+        "This reprint's template replacement does not match the current default, so it was not printed. Reprint from Print history.",
+        { status: 403 },
+      );
+    }
+    templateFallbacks.push({
+      ...fallback,
+      documentType: replacement.documentType,
+    });
+  }
+
+  // Credit-note reprints need to know which orders have refunds
+  // (credit notes only render for those), so fetch the orders first
+  // in that case and reuse them below.
+  let prefetchedOrders: Awaited<
+    ReturnType<typeof fetchPrintableByIds>
+  > | null = null;
+  if (isReprint && effectiveDocuments.includes("credit_note")) {
+    prefetchedOrders = await fetchPrintableByIds(admin, orderIds);
+    if (prefetchedOrders.length === 0) {
+      return new Response("Selected orders could not be loaded from Shopify.", {
+        status: 404,
+      });
+    }
+  }
+
   // Verified reprint? Every requested document must match this shop's
   // print history. Scoped to the named history job when the history
   // page sent one; otherwise any of the shop's history can vouch.
@@ -92,7 +183,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
               { documentType: "pick_list", orderId: "" },
             ],
           },
-          select: { orderId: true, documentType: true, fulfilmentId: true },
+          select: {
+            orderId: true,
+            documentType: true,
+            fulfilmentId: true,
+            templateId: true,
+          },
         },
       },
       take: 200,
@@ -105,9 +201,18 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       })),
       {
         orderIds,
-        documents: options.documents,
+        // Document types covered by explicit templates are verified
+        // by template; the rest (legacy history) by document type.
+        documents: effectiveDocuments,
+        templates: templates
+          .filter((t) => templateIds.includes(t.id))
+          .map((t) => ({ id: t.id, documentType: t.documentType })),
+        templateFallbacks,
         pickListMode: options.pickListMode,
         fulfilmentId,
+        creditNoteOrderIds: prefetchedOrders
+          ?.filter((order) => (order.refunds?.length ?? 0) > 0)
+          .map((order) => order.id),
       },
     );
     if (!verified) {
@@ -135,7 +240,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
   }
 
-  const orders = await fetchPrintableByIds(admin, orderIds);
+  const orders =
+    prefetchedOrders ?? (await fetchPrintableByIds(admin, orderIds));
   if (orders.length === 0) {
     return new Response("Selected orders could not be loaded from Shopify.", {
       status: 404,
@@ -147,22 +253,32 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     isReprint && fulfilmentId
       ? { ...options, byFulfilment: true }
       : options;
-  const settings = parseTemplateSettings(shop.templateSettingsJson);
-  if (options.documents.includes("invoice")) {
+  if (effectiveDocuments.includes("invoice")) {
+    // Allocated once per order, so every invoice template in the
+    // batch shows the same invoice number.
     await assignInvoiceNumbers(shop.id, orders, settings);
   }
-  let docs = renderBatchDocuments(
+  const rendered = renderBatchDocumentsWithFailures(
     orders,
-    effectiveOptions,
+    { ...effectiveOptions, documents: effectiveDocuments },
     settings,
     brandingOptionsForPlan(plan),
+    templates,
   );
+  if (rendered.failures.length > 0) {
+    // No silent substitute, and no PrintJob/usage recorded: name the
+    // failed template(s) and let the client continue without them.
+    return Response.json(templateFailurePayload(rendered.failures), {
+      status: 422,
+    });
+  }
+  let docs = rendered.documents;
   if (isReprint && fulfilmentId) {
     docs = docs.filter((d) => d.fulfilmentId === fulfilmentId);
   }
   if (docs.length === 0) {
     return new Response(
-      options.documents.includes("credit_note")
+      effectiveDocuments.includes("credit_note")
         ? "Nothing to print for this selection — credit notes need orders with refunds."
         : "Nothing to print for this selection.",
       { status: 400 },
@@ -172,8 +288,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const job = await db.printJob.create({
     data: {
       shopId: shop.id,
-      documentTypes: options.documents.join(","),
+      documentTypes: effectiveDocuments.join(","),
       orderIdsJson: JSON.stringify(orders.map((o) => o.id)),
+      // Usage counts orders, never documents/templates.
       orderCount: orders.length,
       paperSize: options.paperSize,
       sortBy: options.sortBy,
@@ -187,6 +304,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           orderId: doc.orderId,
           orderName: doc.orderName,
           documentType: doc.documentType,
+          templateId: doc.templateId,
+          templateName: doc.templateName,
           fulfilmentId: doc.fulfilmentId,
           position: index,
         })),

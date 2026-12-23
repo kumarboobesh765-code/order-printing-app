@@ -639,7 +639,9 @@ export async function fetchQueueOrdersWithMeta(
   let cursor: string | null = null;
   let fetched = 0;
   let hasMore = false;
-  const FETCH_CAP = 1500; // bound work when a filter matches rarely
+  // Bound work when a filter matches rarely; an explicit larger
+  // limit (Orders "Load more") may scan further to fill it.
+  const FETCH_CAP = Math.max(1500, limit);
   while (matched.length < limit && fetched < FETCH_CAP) {
     const pageSize = Math.min(250, FETCH_CAP - fetched);
     const data: {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
   ActionFunctionArgs,
   HeadersFunction,
@@ -11,13 +11,26 @@ import { visiblePlansFor } from "../config/plans";
 import { getSupportContact } from "../lib/support.server";
 import { effectivePlan } from "../lib/billing.server";
 import db from "../db.server";
-import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
+import {
+  ensureShop,
+  getMonthlyUsage,
+  parseTemplateSettings,
+} from "../lib/settings.server";
+import {
+  DOCUMENT_LABELS,
+  TEMPLATE_GROUP_ORDER,
+  defaultSelectedTemplateIds,
+  listPrintableTemplates,
+  withTemplateShowSettings,
+} from "../lib/printable-templates";
+import { renderTemplatePreviewHtml } from "../lib/documents";
 import { isPaperSize } from "../lib/types";
 import {
   PageIntro,
   PaperOptions,
   UsageMeter,
   checkedProp,
+  disabledProp,
   eventChecked,
   eventValue,
 } from "../components/ui";
@@ -31,10 +44,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const usage = await getMonthlyUsage(shop.id);
+  const templateSettings = parseTemplateSettings(shop.templateSettingsJson);
+  const plan = effectivePlan(shop);
   return {
     shopDomain: session.shop,
     usage,
-    plan: effectivePlan(shop),
+    plan,
     support: getSupportContact(),
     defaults: {
       documents: shop.defaultDocuments.split(","),
@@ -48,6 +63,22 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       autoPrintPaperSize: shop.autoPrintPaperSize,
       autoPrintPayment: shop.autoPrintPayment,
     },
+    // "Templates shown when printing": every template grouped by
+    // document, with effective show / selected-by-default choices.
+    // Existing shops (nothing configured) show the current design /
+    // applied custom template per document, selected by default for
+    // the shop's default documents.
+    templateSettings,
+    templates: listPrintableTemplates(templateSettings),
+    shownTemplateIds: listPrintableTemplates(templateSettings)
+      .filter((t) => t.enabled)
+      .map((t) => t.id),
+    defaultSelectedIds: defaultSelectedTemplateIds(
+      templateSettings,
+      shop.defaultDocuments.split(","),
+    ),
+    appBranding: plan.appBranding,
+    merchantLogo: plan.merchantLogo,
   };
 };
 
@@ -55,7 +86,24 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const form = await request.formData();
-  // Two forms on this page (defaults + auto-print): only update the
+  // "Templates shown when printing" form: merge show/default choices
+  // into the latest template settings, preserving everything Templates
+  // saved (store details, library, theme) — and touch nothing else,
+  // so print defaults and auto-print choices stay as they are.
+  if (form.get("intent") === "template-visibility") {
+    const existing = parseTemplateSettings(shop.templateSettingsJson);
+    const settings = withTemplateShowSettings(
+      existing,
+      form.getAll("shownTemplateIds").map(String),
+      form.getAll("defaultSelectedTemplateIds").map(String),
+    );
+    await db.shop.update({
+      where: { id: shop.id },
+      data: { templateSettingsJson: JSON.stringify(settings) },
+    });
+    return { saved: true, section: "templates" as const };
+  }
+  // Other forms on this page (defaults + auto-print): only update the
   // fields the submitted form actually carries.
   const data: Record<string, unknown> = {};
   if (form.has("paperSize")) {
@@ -79,7 +127,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data.autoPrintPayment = String(form.get("autoPrintPayment") ?? "any");
   }
   await db.shop.update({ where: { id: shop.id }, data });
-  return { saved: true };
+  return {
+    saved: true,
+    section: form.has("autoPrintPaperSize")
+      ? ("auto-print" as const)
+      : ("defaults" as const),
+  };
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
@@ -102,6 +155,44 @@ export default function SettingsPage() {
     d.autoPrintPaperSize,
   );
   const [autoPrintPayment, setAutoPrintPayment] = useState(d.autoPrintPayment);
+  const [shownIds, setShownIds] = useState<string[]>(data.shownTemplateIds);
+  const [defaultSelectedIds, setDefaultSelectedIds] = useState<string[]>(
+    data.defaultSelectedIds,
+  );
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  // Deep link from the print dialog ("No templates are turned on"):
+  // /app/settings#templates-shown-when-printing scrolls to that
+  // section (the SPA does not scroll to hashes by itself).
+  useEffect(() => {
+    if (window.location.hash === "#templates-shown-when-printing") {
+      document
+        .getElementById("templates-shown-when-printing")
+        ?.scrollIntoView({ block: "start" });
+    }
+  }, []);
+  const toggleShown = (id: string, checked: boolean) => {
+    setShownIds((prev) =>
+      checked ? [...prev.filter((x) => x !== id), id] : prev.filter((x) => x !== id),
+    );
+    // Selected by default only applies to shown templates.
+    if (!checked) {
+      setDefaultSelectedIds((prev) => prev.filter((x) => x !== id));
+    }
+  };
+  const toggleDefaultSelected = (id: string, checked: boolean) =>
+    setDefaultSelectedIds((prev) =>
+      checked ? [...prev.filter((x) => x !== id), id] : prev.filter((x) => x !== id),
+    );
+  const preview = useMemo(
+    () =>
+      previewId
+        ? renderTemplatePreviewHtml(data.templateSettings, previewId, {
+            showAppBranding: data.appBranding,
+            showMerchantLogo: data.merchantLogo,
+          })
+        : null,
+    [previewId, data.templateSettings, data.appBranding, data.merchantLogo],
+  );
   const toggleAutoPrintDocument = (doc: string, checked: boolean) =>
     setAutoPrintDocuments((prev) =>
       checked ? [...prev.filter((x) => x !== doc), doc] : prev.filter((x) => x !== doc),
@@ -124,7 +215,7 @@ export default function SettingsPage() {
         subheading="These defaults pre-fill the Orders every time you print. You can still change them per batch."
       >
         <s-stack gap="base">
-          {actionData?.saved ? (
+          {actionData?.saved && actionData.section === "defaults" ? (
             <s-banner tone="success" heading="Settings saved">
               Your print defaults are up to date.
             </s-banner>
@@ -216,6 +307,137 @@ export default function SettingsPage() {
             </s-stack>
           </Form>
         </s-stack>
+      </s-section>
+
+
+      <s-section
+        id="templates-shown-when-printing"
+        heading="Templates shown when printing"
+        subheading="Choose which templates appear in the print dialog, and which are selected by default. This only controls manual printing — auto-print documents are chosen separately below."
+      >
+        <Form method="post">
+          <input type="hidden" name="intent" value="template-visibility" />
+          <s-stack gap="base">
+            {actionData?.saved && actionData.section === "templates" ? (
+              <s-banner tone="success" heading="Templates saved">
+                Your print dialog choices are up to date.
+              </s-banner>
+            ) : null}
+            {TEMPLATE_GROUP_ORDER.map((doc) => (
+              <s-stack key={doc} gap="small-100">
+                <s-text type="strong">{DOCUMENT_LABELS[doc]}</s-text>
+                {data.templates
+                  .filter((t) => t.documentType === doc)
+                  .map((template) => {
+                    const shown = shownIds.includes(template.id);
+                    return (
+                      <div
+                        key={template.id}
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: 12,
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "6px 0",
+                          borderBottom: "1px solid #eceef1",
+                        }}
+                      >
+                        <s-stack
+                          direction="inline"
+                          gap="small-100"
+                          alignItems="center"
+                        >
+                          <s-text>{template.name}</s-text>
+                          {template.kind === "custom" ? (
+                            <s-badge tone="neutral">Custom</s-badge>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewId(
+                                previewId === template.id ? null : template.id,
+                              )
+                            }
+                            style={{
+                              background: "none",
+                              border: 0,
+                              padding: 0,
+                              color: "#005bd3",
+                              cursor: "pointer",
+                              font: "inherit",
+                              textDecoration: "underline",
+                            }}
+                          >
+                            Preview
+                          </button>
+                        </s-stack>
+                        <s-stack direction="inline" gap="base">
+                          <s-checkbox
+                            label="Show when printing"
+                            name="shownTemplateIds"
+                            value={template.id}
+                            {...checkedProp(shown)}
+                            onChange={(e) =>
+                              toggleShown(template.id, eventChecked(e))
+                            }
+                          />
+                          <s-checkbox
+                            label="Selected by default"
+                            name="defaultSelectedTemplateIds"
+                            value={template.id}
+                            {...checkedProp(
+                              shown && defaultSelectedIds.includes(template.id),
+                            )}
+                            {...disabledProp(!shown)}
+                            onChange={(e) =>
+                              toggleDefaultSelected(
+                                template.id,
+                                eventChecked(e),
+                              )
+                            }
+                          />
+                        </s-stack>
+                      </div>
+                    );
+                  })}
+              </s-stack>
+            ))}
+            {previewId && preview ? (
+              <s-stack gap="small-100">
+                <s-text type="strong">
+                  Preview — {preview.templateName ?? "Template"}
+                </s-text>
+                {preview.error ? (
+                  <s-banner tone="critical" heading="Preview failed">
+                    {preview.error} Fix the template in Templates and try
+                    again.
+                  </s-banner>
+                ) : preview.html ? (
+                  <iframe
+                    title={`Preview of ${preview.templateName ?? "template"}`}
+                    srcDoc={preview.html}
+                    style={{
+                      width: "100%",
+                      height: 640,
+                      border: "1px solid #dfe3e8",
+                      borderRadius: 12,
+                      background: "#e8eaee",
+                    }}
+                  />
+                ) : null}
+              </s-stack>
+            ) : null}
+            <s-stack direction="inline" gap="small-100">
+              <s-button type="submit" variant="primary">
+                Save templates
+              </s-button>
+              <s-button variant="tertiary" href="/app/templates">
+                Edit templates
+              </s-button>
+            </s-stack>
+          </s-stack>
+        </Form>
       </s-section>
 
       <s-section

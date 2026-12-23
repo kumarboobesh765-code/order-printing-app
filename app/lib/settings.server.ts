@@ -1,5 +1,9 @@
 import db from "../db.server";
-import { applyTemplateTheme } from "./themes";
+import {
+  customTemplateId,
+  ensureTemplatesShown,
+  withAppliedDesignTheme,
+} from "./printable-templates";
 import {
   DEFAULT_CUSTOM_TEMPLATES,
   isDesignThemeId,
@@ -51,12 +55,43 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
         };
       }
     }
+    // Template show/hide (Settings → "Templates shown when printing"):
+    // keep only boolean entries keyed by printable-template id;
+    // absent = existing shop, only current design / applied custom
+    // per document shown.
+    const templateVisibility: Record<string, boolean> = {};
+    if (parsed.templateVisibility && typeof parsed.templateVisibility === "object") {
+      for (const [id, value] of Object.entries(parsed.templateVisibility)) {
+        if (typeof value === "boolean" && id.length <= 200) {
+          templateVisibility[id] = value;
+        }
+      }
+    }
+    // "Selected by default" ids: an explicit list (even empty) is the
+    // merchant's choice; absent derives from shop default documents.
+    const defaultSelectedTemplateIds = Array.isArray(
+      parsed.defaultSelectedTemplateIds,
+    )
+      ? [
+          ...new Set(
+            parsed.defaultSelectedTemplateIds.filter(
+              (id: unknown): id is string =>
+                typeof id === "string" && id.length <= 200,
+            ),
+          ),
+        ].slice(0, 100)
+      : undefined;
     const base: TemplateSettings = {
       ...DEFAULT_TEMPLATE_SETTINGS,
       ...parsed,
       customTemplates,
       templateLibrary: [],
       activeTemplateIds: {},
+      templateVisibility:
+        Object.keys(templateVisibility).length > 0
+          ? templateVisibility
+          : undefined,
+      defaultSelectedTemplateIds,
       designTheme:
         typeof parsed.designTheme === "string" &&
         isDesignThemeId(parsed.designTheme)
@@ -107,6 +142,12 @@ export function templateSettingsFromForm(
     activeTemplateIds:
       existing?.activeTemplateIds ??
       DEFAULT_TEMPLATE_SETTINGS.activeTemplateIds,
+    // Same for template show/hide + selected-by-default — saving
+    // store details in Templates must not overwrite the choices made
+    // in Settings (and vice versa: the Settings template form only
+    // replaces these two fields on the latest saved settings).
+    templateVisibility: existing?.templateVisibility,
+    defaultSelectedTemplateIds: existing?.defaultSelectedTemplateIds,
     logoUrl: str("logoUrl"),
     storeName: str("storeName"),
     storeAddress: str("storeAddress"),
@@ -164,7 +205,7 @@ export function withCustomTemplate(
     : existing.templateLibrary;
   const activeTemplateIds = { ...existing.activeTemplateIds };
   if (!enabled) delete activeTemplateIds[documentType];
-  return {
+  const next: TemplateSettings = {
     ...existing,
     templateLibrary,
     activeTemplateIds,
@@ -173,15 +214,20 @@ export function withCustomTemplate(
       [documentType]: { enabled, html: clean },
     },
   };
+  return enabled && activeId
+    ? ensureTemplatesShown(next, [customTemplateId(activeId)])
+    : next;
 }
 
-/** Gallery one-click apply: theme + accent only, everything else
- *  (store details, toggles, custom Liquid) preserved. */
+/** Gallery one-click apply: theme + accent, everything else (store
+ *  details, toggles, custom Liquid) preserved; the new design shows
+ *  when printing and takes over default-selected for documents
+ *  without an applied custom template. */
 export function withDesignTheme(
   existing: TemplateSettings,
   themeId: string,
 ): TemplateSettings {
   return isDesignThemeId(themeId)
-    ? applyTemplateTheme(existing, themeId)
+    ? withAppliedDesignTheme(existing, themeId)
     : existing;
 }

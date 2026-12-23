@@ -200,6 +200,20 @@ export interface TemplateSettings {
   templateLibrary: SavedCustomTemplate[];
   /** Library id currently applied per document type, if any. */
   activeTemplateIds: ActiveTemplateIds;
+  /** Per-template show/hide by printable-template id
+   *  (`builtin:invoice:classic`, `custom:<libraryId>`) — Settings →
+   *  "Templates shown when printing". Absent = an existing shop that
+   *  has not configured it yet: only the current design / applied
+   *  custom template per document type is shown. When present, an
+   *  explicit false hides a template and a missing entry stays shown
+   *  (so a template created later auto-shows). */
+  templateVisibility?: Record<string, boolean>;
+  /** Printable-template ids pre-selected in the print dialog
+   *  (Settings → "Selected by default"; only shown templates can be
+   *  default-selected). Absent = derive from the shop's default
+   *  documents (each one's current design / applied custom template).
+   *  Present (even empty) = the merchant's explicit choice. */
+  defaultSelectedTemplateIds?: string[];
   logoUrl: string;
   storeName: string;
   storeAddress: string;
@@ -250,6 +264,12 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
 
 export interface PrintOptions {
   documents: DocumentType[];
+  /** Explicit printable-template ids (several allowed). When present,
+   *  each selected template renders per order; `documents` then only
+   *  adds the default template for document types not covered. When
+   *  absent, `documents` prints each type's current default template
+   *  (auto-print / drafts / presets / history keep working). */
+  templateIds?: string[];
   paperSize: PaperSize;
   sortBy: SortBy;
   pickListMode: PickListMode;

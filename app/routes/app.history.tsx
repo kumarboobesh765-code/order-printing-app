@@ -3,7 +3,12 @@ import { useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
-import { ensureShop } from "../lib/settings.server";
+import { ensureShop, parseTemplateSettings } from "../lib/settings.server";
+import {
+  defaultTemplateForDocument,
+  listPrintableTemplates,
+} from "../lib/printable-templates";
+import { isDocumentType } from "../lib/types";
 import { PrintForm } from "../components/print-form";
 import {
   PageIntro,
@@ -32,6 +37,19 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     take: 50,
     include: { items: { orderBy: { position: "asc" } } },
   });
+  // Reprints use the same template each document printed with. When
+  // that template was deleted/disabled since, history says so and
+  // offers the shop's current default for the document instead.
+  const settings = parseTemplateSettings(shop.templateSettingsJson);
+  const enabledTemplateIds = new Set(
+    listPrintableTemplates(settings)
+      .filter((t) => t.enabled)
+      .map((t) => t.id),
+  );
+  const defaultFor = (documentType: string) =>
+    isDocumentType(documentType)
+      ? defaultTemplateForDocument(settings, documentType)
+      : null;
   return {
     jobs: jobs.map((job) => ({
       id: job.id,
@@ -45,13 +63,27 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       isReprint: job.isReprint,
       createdBy: job.createdBy,
       orderIds: parseOrderIds(job.orderIdsJson),
-      items: job.items.map((item) => ({
-        id: item.id,
-        orderId: item.orderId,
-        orderName: item.orderName,
-        documentType: item.documentType,
-        fulfilmentId: item.fulfilmentId,
-      })),
+      items: job.items.map((item) => {
+        const templateAvailable = item.templateId
+          ? enabledTemplateIds.has(item.templateId)
+          : null;
+        const fallback =
+          item.templateId && !templateAvailable
+            ? defaultFor(item.documentType)
+            : null;
+        return {
+          id: item.id,
+          orderId: item.orderId,
+          orderName: item.orderName,
+          documentType: item.documentType,
+          fulfilmentId: item.fulfilmentId,
+          templateId: item.templateId,
+          templateName: item.templateName,
+          templateAvailable,
+          defaultTemplateId: fallback?.id ?? null,
+          defaultTemplateName: fallback?.name ?? null,
+        };
+      }),
     })),
   };
 };
@@ -108,6 +140,56 @@ export default function HistoryPage() {
 
           {data.jobs.map((job) => {
             const singleDocs = job.items.filter((item) => item.orderId);
+            // Whole-batch reprint fields: same templates as printed;
+            // deleted/disabled ones fall back to the current default
+            // (server validates), legacy items reprint by document.
+            const batchTemplateIds = [
+              ...new Set(
+                job.items.flatMap((item) =>
+                  item.templateId
+                    ? [
+                        item.templateAvailable
+                          ? item.templateId
+                          : // No enabled default: send the deleted id
+                            // so the server rejects clearly instead of
+                            // silently omitting the document.
+                            (item.defaultTemplateId ?? item.templateId),
+                      ].filter((id): id is string => Boolean(id))
+                    : [],
+                ),
+              ),
+            ];
+            const batchFallbacks = [
+              ...new Map(
+                job.items
+                  .filter(
+                    (item) =>
+                      item.templateId &&
+                      !item.templateAvailable &&
+                      item.defaultTemplateId,
+                  )
+                  .map((item) => [
+                    item.templateId as string,
+                    {
+                      fromTemplateId: item.templateId as string,
+                      toTemplateId: item.defaultTemplateId as string,
+                      fromName: item.templateName ?? item.templateId,
+                      toName: item.defaultTemplateName,
+                    },
+                  ]),
+              ).values(),
+            ];
+            const batchLegacyDocuments = [
+              ...new Set(
+                job.items
+                  .filter((item) => !item.templateId)
+                  .map((item) => item.documentType),
+              ),
+            ];
+            const batchDocuments =
+              job.items.length === 0
+                ? job.documentTypes.split(",").filter(Boolean)
+                : batchLegacyDocuments;
             return (
               <s-section
                 key={job.id}
@@ -147,12 +229,31 @@ export default function HistoryPage() {
                         value={id}
                       />
                     ))}
-                    {job.documentTypes.split(",").map((doc) => (
+                    {batchDocuments.map((doc) => (
                       <input
                         key={doc}
                         type="hidden"
                         name="documents"
                         value={doc}
+                      />
+                    ))}
+                    {batchTemplateIds.map((id) => (
+                      <input
+                        key={id}
+                        type="hidden"
+                        name="templateIds"
+                        value={id}
+                      />
+                    ))}
+                    {batchFallbacks.map((fallback) => (
+                      <input
+                        key={fallback.fromTemplateId}
+                        type="hidden"
+                        name="templateFallback"
+                        value={JSON.stringify({
+                          fromTemplateId: fallback.fromTemplateId,
+                          toTemplateId: fallback.toTemplateId,
+                        })}
                       />
                     ))}
                     <input
@@ -175,6 +276,14 @@ export default function HistoryPage() {
                       Reprint whole batch ({job.orderCount} orders)
                     </s-button>
                   </PrintForm>
+                  {batchFallbacks.map((fallback) => (
+                    <s-text key={fallback.fromTemplateId} color="subdued">
+                      Template “{fallback.fromName}” was deleted or
+                      disabled — reprints will use the current default
+                      {fallback.toName ? ` “${fallback.toName}”` : ""}{" "}
+                      instead.
+                    </s-text>
+                  ))}
 
                   {/* Reprint single documents */}
                   {singleDocs.length > 0 ? (
@@ -188,11 +297,35 @@ export default function HistoryPage() {
                               name="orderIds"
                               value={item.orderId}
                             />
-                            <input
-                              type="hidden"
-                              name="documents"
-                              value={item.documentType}
-                            />
+                            {item.templateId ? (
+                              <input
+                                type="hidden"
+                                name="templateIds"
+                                value={
+                                  item.templateAvailable
+                                    ? item.templateId
+                                    : (item.defaultTemplateId ?? item.templateId)
+                                }
+                              />
+                            ) : (
+                              <input
+                                type="hidden"
+                                name="documents"
+                                value={item.documentType}
+                              />
+                            )}
+                            {item.templateId &&
+                            !item.templateAvailable &&
+                            item.defaultTemplateId ? (
+                              <input
+                                type="hidden"
+                                name="templateFallback"
+                                value={JSON.stringify({
+                                  fromTemplateId: item.templateId,
+                                  toTemplateId: item.defaultTemplateId,
+                                })}
+                              />
+                            ) : null}
                             <input
                               type="hidden"
                               name="paperSize"
@@ -228,8 +361,22 @@ export default function HistoryPage() {
                             <s-button type="submit" variant="tertiary">
                               {item.orderName} ·{" "}
                               {documentLabel(item.documentType)}
+                              {item.templateName
+                                ? ` · ${item.templateName}`
+                                : ""}
                               {item.fulfilmentId ? " (partial)" : ""}
                             </s-button>
+                            {item.templateId && !item.templateAvailable ? (
+                              <s-text color="subdued">
+                                “{item.templateName ?? item.templateId}” was
+                                deleted or disabled — reprint uses the
+                                current default
+                                {item.defaultTemplateName
+                                  ? ` “${item.defaultTemplateName}”`
+                                  : ""}
+                                .
+                              </s-text>
+                            ) : null}
                           </PrintForm>
                         ))}
                       </s-stack>

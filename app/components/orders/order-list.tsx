@@ -3,9 +3,12 @@ import { paymentBadge } from "../../lib/orders-page";
 import { formatDate, formatMoney, statusLabel } from "../ui";
 
 export const ORDERS_PAGE_CSS = `
-.orders-tabs{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.orders-tab{border:1px solid #c9cccf;background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit}
+.orders-top-bar{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #e3e3e3;height:56px;box-sizing:border-box;padding:8px 4px;display:flex;align-items:center;gap:8px}
+.orders-tabs{display:flex;gap:8px;flex-wrap:nowrap;align-items:center;width:100%;min-width:0;overflow-x:auto}
+.orders-tab{border:1px solid #c9cccf;background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;white-space:nowrap;flex:none}
 .orders-tab[aria-pressed="true"]{background:#1a1a1a;color:#fff;border-color:#1a1a1a}
+.orders-selection-bar{display:flex;gap:12px;align-items:center;width:100%;min-width:0}
+.orders-selection-print{margin-left:auto;flex:none}
 .orders-list{border:1px solid #e3e3e3;border-radius:12px;overflow:hidden;background:#fff}
 .orders-head,.orders-row{display:grid;grid-template-columns:36px 110px 1fr 70px 110px 170px;gap:12px;align-items:center;padding:10px 14px}
 .orders-head{font-weight:600;color:#616161;border-bottom:1px solid #e3e3e3;font-size:13px}
@@ -14,13 +17,13 @@ export const ORDERS_PAGE_CSS = `
 .orders-row:hover{background:#f7f7f7}
 .orders-row[data-selected="true"]{background:#f0f4ff}
 .orders-sub{color:#616161;font-size:12px}
-.orders-print-bar{position:sticky;bottom:0;z-index:5;background:#fff;border:1px solid #e3e3e3;border-radius:12px;box-shadow:0 -2px 12px rgba(0,0,0,.08);padding:12px 14px;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.orders-page-spacer{height:8px}
+.orders-badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 @media (max-width:640px){
  .orders-head{display:none}
  .orders-row{grid-template-columns:32px 1fr auto;grid-template-areas:"check main total" "check sub payment";row-gap:2px;padding:10px 12px}
  .orders-cell-check{grid-area:check}.orders-cell-main{grid-area:main}.orders-cell-sub{grid-area:sub}
  .orders-cell-total{grid-area:total;text-align:right}.orders-cell-payment{grid-area:payment;text-align:right}
+ .orders-badges{justify-content:flex-end}
  .orders-cell-items{display:none}
 }
 `;
@@ -34,12 +37,15 @@ function smallText(order: QueueOrder): string {
   return parts.join(" · ");
 }
 
+/** A queue row plus printed status from our own print history. */
+export type OrdersListOrder = QueueOrder & { isPrinted?: boolean };
+
 export function OrderList({
   orders,
   selected,
   onToggle,
 }: {
-  orders: QueueOrder[];
+  orders: OrdersListOrder[];
   selected: Set<string>;
   onToggle: (id: string) => void;
 }) {
@@ -106,7 +112,12 @@ export function OrderList({
               {formatMoney(order.total, order.currency)}
             </span>
             <span className="orders-cell-payment">
-              <s-badge tone={badge.tone}>{badge.label}</s-badge>
+              <span className="orders-badges">
+                {order.isPrinted ? (
+                  <s-badge tone="info">Printed</s-badge>
+                ) : null}
+                <s-badge tone={badge.tone}>{badge.label}</s-badge>
+              </span>
             </span>
           </div>
         );

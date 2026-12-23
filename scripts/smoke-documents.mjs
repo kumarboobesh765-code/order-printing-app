@@ -1811,6 +1811,10 @@ function mockResponse(status, body) {
   assert.deepEqual(codOnly.map((o) => o.name), ["#2001"], "COD filter on light rows");
   assert.ok(seenQueries[0].includes("PrintQueueOrders"));
   assert.ok(!seenQueries[0].includes("fulfillmentLineItems"), "queue query is light");
+  assert.ok(
+    seenQueries[0].includes("sortKey: CREATED_AT, reverse: true"),
+    "queue query is newest first",
+  );
   const prepaidOnly = await fetchQueueOrders(admin, { payment: "prepaid" }, 500);
   assert.deepEqual(prepaidOnly.map((o) => o.name), ["#2002"], "prepaid filter on light rows");
 }
@@ -1835,15 +1839,25 @@ console.log("phase 4 throttle/cost assertions passed");
 // --- simplified Orders page logic ---
 {
   const {
+    ORDERS_PAGE_SIZE,
+    ORDERS_RANGE_NOTE,
+    ORDERS_TABS,
     computePrintedOrderIds,
     filterOrdersByTab,
+    nextOrdersShownCount,
     ordersEmptyHeading,
+    ordersTopBarMode,
+    pageOrders,
+    parseOrdersShownCount,
     parseOrdersTab,
     paymentBadge,
     selectAllShown,
     selectionAfterListChange,
-    setupSummary,
+    selectionAfterSelectAllToggle,
+    selectionBarState,
+    selectionKeptForShown,
     toggleSelection,
+    withPrintedFlag,
   } = await import("../app/lib/orders-page.ts");
   const printed = computePrintedOrderIds(
     [
@@ -1869,7 +1883,72 @@ console.log("phase 4 throttle/cost assertions passed");
   assert.deepEqual(filterOrdersByTab(rows, "cod", printed).map((o) => o.id), ["2", "8"], "cod tab");
   assert.deepEqual(filterOrdersByTab(rows, "printed", printed).map((o) => o.id), ["1", "5"], "printed tab");
   assert.equal(filterOrdersByTab(rows, "all", printed).length, 5, "all tab");
-  assert.equal(parseOrdersTab(null), "to_print", "default tab");
+  // Task 3: Orders opens on All, tabs All / To print / COD to print /
+  // Printed; All includes unfulfilled, fulfilled and printed orders
+  // (newest first from the queue query), printed rows flagged for
+  // the Printed badge.
+  assert.deepEqual(
+    ORDERS_TABS.map((t) => t.label),
+    ["All", "To print", "COD to print", "Printed"],
+    "tab order: All first",
+  );
+  assert.equal(parseOrdersTab(null), "all", "default tab is All");
+  assert.equal(parseOrdersTab("bogus"), "all", "unknown tab falls back to All");
+  assert.equal(parseOrdersTab("to_print"), "to_print", "explicit tab kept");
+  const allRows = [
+    { id: "new-unfulfilled", isCod: false, fulfilmentStatus: "UNFULFILLED" },
+    { id: "fulfilled", isCod: false, fulfilmentStatus: "FULFILLED" },
+    { id: "printed-fulfilled", isCod: false, fulfilmentStatus: "FULFILLED" },
+    { id: "printed-unfulfilled", isCod: true, fulfilmentStatus: "UNFULFILLED" },
+    { id: "partial", isCod: false, fulfilmentStatus: "PARTIALLY_FULFILLED" },
+  ];
+  const allPrinted = new Set(["printed-fulfilled", "printed-unfulfilled"]);
+  assert.deepEqual(
+    filterOrdersByTab(allRows, parseOrdersTab(null), allPrinted).map((o) => o.id),
+    allRows.map((o) => o.id),
+    "All default includes printed + fulfilled, order preserved (newest first)",
+  );
+  assert.deepEqual(
+    withPrintedFlag(allRows, allPrinted).map((o) => o.isPrinted),
+    [false, false, true, true, false],
+    "Printed badge flag only on printed orders",
+  );
+  assert.deepEqual(
+    filterOrdersByTab(allRows, "to_print", allPrinted).map((o) => o.id),
+    ["new-unfulfilled", "partial"],
+    "to print still excludes printed + fulfilled",
+  );
+  // Task 3: 50 at a time, Load more keeps the selection.
+  assert.equal(ORDERS_PAGE_SIZE, 50, "orders load 50 at a time");
+  assert.equal(parseOrdersShownCount(null), 50, "first page is 50");
+  assert.equal(parseOrdersShownCount("100"), 100, "load more count kept");
+  assert.equal(parseOrdersShownCount("75"), 100, "shown count rounds up to whole pages");
+  assert.equal(parseOrdersShownCount("abc"), 50, "bad shown count falls back to 50");
+  assert.equal(parseOrdersShownCount("0"), 50, "zero shown count falls back to 50");
+  assert.equal(nextOrdersShownCount(50), 100, "load more adds 50");
+  const fetched51 = Array.from({ length: 51 }, (_, i) => String(i));
+  const firstPage = pageOrders(fetched51, 50);
+  assert.equal(firstPage.orders.length, 50, "first page shows 50");
+  assert.equal(firstPage.hasMore, true, "51st order means Load more applies");
+  const lastPage = pageOrders(fetched51, 100);
+  assert.equal(lastPage.orders.length, 51, "second page shows the rest");
+  assert.equal(lastPage.hasMore, false, "no Load more at the end");
+  const picked = new Set(["0", "49"]);
+  assert.deepEqual(
+    [...selectionKeptForShown(picked, fetched51)].sort(),
+    ["0", "49"],
+    "load more keeps the selection",
+  );
+  assert.deepEqual(
+    [...selectionKeptForShown(new Set(["0", "hidden"]), fetched51)],
+    ["0"],
+    "selection pruned to shown orders",
+  );
+  assert.equal(
+    ORDERS_RANGE_NOTE,
+    "Showing orders from the last 60 days",
+    "end-of-list range note exact copy",
+  );
   assert.equal(selectionAfterListChange().size, 0, "selection clears on tab/search change");
   const many = Array.from({ length: 600 }, (_, i) => String(i));
   const all = selectAllShown(many, 500);
@@ -1881,11 +1960,1217 @@ console.log("phase 4 throttle/cost assertions passed");
     "Collect COD ₹999.00",
     "COD badge",
   );
-  assert.equal(setupSummary(["packing_slip", "invoice"], "A4"), "Packing slip + Invoice · A4", "setup summary");
+  // Task 4: one sticky top bar swaps tabs+search <-> selection
+  // actions; no bottom print bar, no Change panel, one Print.
+  assert.equal(ordersTopBarMode(0), "tabs", "none selected: tabs + search");
+  assert.equal(ordersTopBarMode(1), "selection", "one selected: selection bar");
+  assert.equal(ordersTopBarMode(500), "selection", "500 selected: selection bar");
+  const barNone = selectionBarState(["1", "2", "3"], new Set(), 500);
+  assert.equal(barNone.mode, "tabs");
+  assert.equal(barNone.label, "0 selected");
+  assert.equal(barNone.allShownSelected, false);
+  assert.equal(barNone.someShownSelected, false);
+  const barOne = selectionBarState(["1", "2", "3"], new Set(["2"]), 500);
+  assert.equal(barOne.mode, "selection");
+  assert.equal(barOne.label, "1 selected", "N selected label");
+  assert.equal(barOne.selectAllCount, 3);
+  assert.equal(barOne.capped, false);
+  assert.equal(barOne.allShownSelected, false);
+  assert.equal(barOne.someShownSelected, true, "partial: select-all indeterminate");
+  const barAll = selectionBarState(["1", "2", "3"], new Set(["1", "2", "3"]), 500);
+  assert.equal(barAll.label, "3 selected");
+  assert.equal(barAll.allShownSelected, true, "all shown ticked");
+  assert.equal(barAll.someShownSelected, false);
+  const barCapped = selectionBarState(many, all.selected, 500);
+  assert.equal(barCapped.selectAllCount, 500, "select-all capped at 500");
+  assert.equal(barCapped.capped, true, "cap reported to the bar");
+  assert.equal(barCapped.allShownSelected, true, "first 500 ticked counts as all");
+  assert.equal(barCapped.someShownSelected, false);
+  const offset500 = new Set(many.slice(100, 600));
+  const barOffset = selectionBarState(many, offset500, 500);
+  assert.equal(barOffset.allShownSelected, false, "500 ticked but not the first 500");
+  assert.equal(barOffset.someShownSelected, true);
+  assert.equal(
+    selectionAfterSelectAllToggle(true, many, 500).size,
+    500,
+    "select-all toggle keeps the 500 limit",
+  );
+  assert.deepEqual(
+    [...selectionAfterSelectAllToggle(true, ["1", "2"], 500)].sort(),
+    ["1", "2"],
+    "select-all ticks every shown order under the limit",
+  );
+  assert.equal(
+    selectionAfterSelectAllToggle(false, ["1", "2"], 500).size,
+    0,
+    "unticking select-all clears back to tabs + search",
+  );
+  // Wiring: top bar component + route, sticky same-height CSS, and
+  // the removed bottom bar / Change panel stay removed.
+  const ordersRoute4 = readFileSync(
+    new URL("../app/routes/app.orders.tsx", import.meta.url), "utf8",
+  );
+  const topBar = readFileSync(
+    new URL("../app/components/orders/orders-top-bar.tsx", import.meta.url), "utf8",
+  );
+  const orderList4 = readFileSync(
+    new URL("../app/components/orders/order-list.tsx", import.meta.url), "utf8",
+  );
+  assert.ok(ordersRoute4.includes("OrdersTopBar"), "route renders the top bar");
+  assert.ok(ordersRoute4.includes("selectionBarState"), "route derives bar state");
+  assert.ok(!ordersRoute4.includes("PrintBar"), "no bottom print bar");
+  assert.ok(!ordersRoute4.includes("ChangePanel"), "no Change panel");
+  assert.ok(!ordersRoute4.includes("orders-print-bar"), "no bottom bar markup");
+  assert.ok(!ordersRoute4.includes("Select all shown ("), "select-all moved into the top bar");
+  assert.ok(topBar.includes("bar.label"), "top bar shows N selected");
+  assert.ok(topBar.includes("Select all shown"), "top bar select-all checkbox");
+  assert.ok(topBar.includes(">\n            Clear"), "top bar Clear button");
+  assert.equal(
+    (topBar.match(/>\s*Print\s*</g) ?? []).length,
+    1,
+    "exactly one Print button label in the top bar",
+  );
+  assert.ok(topBar.includes("onPrintClick"), "top bar Print opens the dialog");
+  assert.ok(!topBar.includes("onChangeClick"), "no Change button in the top bar");
+  assert.ok(
+    orderList4.includes(".orders-top-bar{position:sticky;top:0"),
+    "top bar sticks while scrolling",
+  );
+  assert.ok(
+    orderList4.includes("height:56px"),
+    "top bar fixed height: swap never jumps",
+  );
+  assert.ok(!orderList4.includes("orders-print-bar"), "bottom bar CSS removed");
   assert.equal(ordersEmptyHeading("to_print", ""), "All caught up. New orders will appear here.", "to print empty exact copy, no emoji");
   assert.equal(ordersEmptyHeading("cod", ""), "No COD orders to print.", "cod empty copy");
   assert.equal(ordersEmptyHeading("printed", ""), "No printed orders yet.", "printed empty copy");
   assert.equal(ordersEmptyHeading("all", ""), "No orders yet.", "all empty copy");
   assert.equal(ordersEmptyHeading("to_print", "999"), "No orders match", "search empty copy");
   console.log("orders page assertions passed");
+}
+
+// --- Task 1: multi-template print/export ---
+{
+  const {
+    defaultTemplateForDocument,
+    listPrintableTemplates,
+    resolvePrintableTemplates,
+    resolveTemplateSelection,
+    templateFailurePayload,
+    templateScopeClass,
+  } = await import("../app/lib/printable-templates.ts");
+  const { renderBatchDocumentsWithFailures } = await import(
+    "../app/lib/documents.ts"
+  );
+  const { scopeCss } = await import("../app/lib/css-scope.ts");
+
+  const tplSettings = {
+    ...settings,
+    designTheme: "modern",
+    accentColour: "#7c3aed",
+    templateLibrary: [
+      {
+        id: "festive",
+        name: "Festive invoice",
+        documentType: "invoice",
+        html: `<style>.hero { color: #b91c1c; } h1 { letter-spacing: 2px; }</style><div class="hero"><h1>FESTIVE {{ order.name }} {{ order.invoice_number }}</h1></div>`,
+        source: "custom",
+        createdAt: "2026-12-23T00:00:00Z",
+        updatedAt: "2026-12-23T00:00:00Z",
+      },
+      {
+        id: "broken",
+        name: "Broken invoice",
+        documentType: "invoice",
+        html: `<div>{% if order.cod %}never closed</div>`,
+        source: "custom",
+        createdAt: "2026-12-23T00:00:00Z",
+        updatedAt: "2026-12-23T00:00:00Z",
+      },
+      {
+        id: "warehouse-pick",
+        name: "Warehouse pick",
+        documentType: "pick_list",
+        html: `<style>.hero { color: #065f46; }</style><div class="hero">PICK {{ orders_count }} orders {{ total_units }} units</div>`,
+        source: "custom",
+        createdAt: "2026-12-23T00:00:00Z",
+        updatedAt: "2026-12-23T00:00:00Z",
+      },
+    ],
+    activeTemplateIds: {},
+  };
+
+  // Registry: every theme x document type + every library template,
+  // stable ids. Without visibility config (existing shop) only the
+  // current design per document is shown/enabled (Task 2).
+  const listed = listPrintableTemplates(tplSettings);
+  assert.equal(listed.length, 4 * 5 + 3, "builtin 20 + custom 3 listed");
+  for (const id of [
+    "builtin:invoice:classic",
+    "builtin:packing_slip:bold",
+    "builtin:pick_list:compact_thermal",
+    "builtin:credit_note:elegant",
+    "custom:festive",
+  ]) {
+    assert.ok(listed.some((t) => t.id === id), `${id} listed`);
+  }
+  assert.deepEqual(
+    listed.filter((t) => t.enabled).map((t) => t.id),
+    [
+      "builtin:packing_slip:modern",
+      "builtin:invoice:modern",
+      "builtin:pick_list:modern",
+      "builtin:credit_note:modern",
+    ],
+    "no visibility config = current design per document shown, grouped order",
+  );
+  // All-shown settings for the multi-template selection/render tests.
+  const allShown = {
+    ...tplSettings,
+    templateVisibility: Object.fromEntries(listed.map((t) => [t.id, true])),
+  };
+  const classic = listed.find((t) => t.id === "builtin:invoice:classic");
+  assert.deepEqual(
+    { name: classic.name, documentType: classic.documentType, kind: classic.kind },
+    { name: "Invoice — Classic", documentType: "invoice", kind: "builtin" },
+    "builtin shape",
+  );
+
+  // Visibility: explicit false disables, missing entry stays enabled.
+  const hidden = {
+    ...tplSettings,
+    templateVisibility: { "builtin:invoice:classic": false, "custom:festive": false },
+  };
+  const hiddenList = listPrintableTemplates(hidden);
+  assert.equal(hiddenList.find((t) => t.id === "builtin:invoice:classic").enabled, false);
+  assert.equal(hiddenList.find((t) => t.id === "custom:festive").enabled, false);
+  assert.equal(hiddenList.find((t) => t.id === "builtin:invoice:modern").enabled, true);
+
+  // Validation: unknown (deleted/other-shop), disabled, malformed,
+  // duplicates collapse.
+  const resolved = resolvePrintableTemplates(allShown, [
+    "builtin:invoice:classic",
+    "builtin:invoice:classic",
+    "custom:deleted-elsewhere",
+    "builtin:invoice:nope",
+    "<script>alert(1)</script>",
+  ]);
+  assert.equal(resolved.templates.length, 1, "duplicates collapse");
+  assert.equal(resolved.invalid.length, 3, "unknown ids rejected");
+  assert.ok(resolved.invalid[0].message.includes("not found for this shop"));
+  const disabled = resolvePrintableTemplates(hidden, ["custom:festive"]);
+  assert.equal(disabled.templates.length, 0);
+  assert.ok(disabled.invalid[0].message.includes("disabled for this shop"));
+
+  // Defaults: current theme builtin; applied custom wins; disabled
+  // current theme falls to first enabled builtin.
+  assert.equal(
+    defaultTemplateForDocument(tplSettings, "invoice").id,
+    "builtin:invoice:modern",
+    "default = current theme",
+  );
+  const applied = {
+    ...tplSettings,
+    activeTemplateIds: { invoice: "festive" },
+    customTemplates: {
+      ...tplSettings.customTemplates,
+      invoice: { enabled: true, html: tplSettings.templateLibrary[0].html },
+    },
+  };
+  assert.equal(
+    defaultTemplateForDocument(applied, "invoice").id,
+    "custom:festive",
+    "default = applied custom",
+  );
+  assert.equal(
+    defaultTemplateForDocument(
+      { ...tplSettings, templateVisibility: { "builtin:invoice:modern": false } },
+      "invoice",
+    ).id,
+    "builtin:invoice:classic",
+    "hidden current theme -> first enabled builtin",
+  );
+
+  // Selection: old documents input, templateIds input, both (union),
+  // continue-without, all-disabled error.
+  const oldInput = resolveTemplateSelection(tplSettings, {
+    documents: ["packing_slip", "invoice"],
+    templateIds: [],
+  });
+  assert.deepEqual(
+    oldInput.templates.map((t) => t.id),
+    ["builtin:packing_slip:modern", "builtin:invoice:modern"],
+    "old documents input uses defaults",
+  );
+  const union = resolveTemplateSelection(allShown, {
+    documents: ["invoice", "packing_slip"],
+    templateIds: ["custom:festive", "builtin:invoice:classic"],
+  });
+  assert.deepEqual(
+    union.templates.map((t) => t.id),
+    ["custom:festive", "builtin:invoice:classic", "builtin:packing_slip:modern"],
+    "both inputs: explicit + default for uncovered type only",
+  );
+  const continued = resolveTemplateSelection(allShown, {
+    documents: [],
+    templateIds: ["custom:broken", "builtin:invoice:classic"],
+    continueWithoutTemplateIds: ["custom:broken"],
+  });
+  assert.deepEqual(continued.templates.map((t) => t.id), ["builtin:invoice:classic"]);
+  assert.ok(
+    resolveTemplateSelection(
+      {
+        ...tplSettings,
+        templateVisibility: Object.fromEntries(
+          listed.filter((t) => t.documentType === "invoice").map((t) => [t.id, false]),
+        ),
+      },
+      { documents: ["invoice"], templateIds: [] },
+    ).error.includes("No enabled template for Invoice"),
+    "all disabled is a clear error",
+  );
+
+  // Collated multi-template batch: combined pick once per pick
+  // template before orders; per order pick/packing/invoice/credit;
+  // same invoice number on every invoice template.
+  const numbered = { ...refundedOrder, invoiceNumber: "INV-0042" };
+  const batchOptions = {
+    documents: [],
+    paperSize: "a4",
+    sortBy: "age",
+    pickListMode: "consolidated",
+    byFulfilment: false,
+  };
+  const selection = resolveTemplateSelection(allShown, {
+    documents: [],
+    templateIds: [
+      "builtin:invoice:classic",
+      "custom:festive",
+      "builtin:packing_slip:bold",
+      "custom:warehouse-pick",
+      "builtin:pick_list:compact_thermal",
+      "builtin:credit_note:elegant",
+    ],
+  });
+  assert.equal(selection.error, null);
+  const batch = renderBatchDocumentsWithFailures(
+    [numbered, prepaidOrder],
+    batchOptions,
+    allShown,
+    {},
+    selection.templates,
+  );
+  assert.equal(batch.failures.length, 0);
+  assert.deepEqual(
+    batch.documents.map((d) => `${d.orderName}:${d.templateId}`),
+    [
+      "ALL:custom:warehouse-pick",
+      "ALL:builtin:pick_list:compact_thermal",
+      "#1001:builtin:packing_slip:bold",
+      "#1001:builtin:invoice:classic",
+      "#1001:custom:festive",
+      "#1001:builtin:credit_note:elegant",
+      "#1002:builtin:packing_slip:bold",
+      "#1002:builtin:invoice:classic",
+      "#1002:custom:festive",
+    ],
+    "combined pick first once each, then packing/invoice/credit per order",
+  );
+  const invoiceDocs = batch.documents.filter(
+    (d) => d.orderName === "#1001" && d.documentType === "invoice",
+  );
+  assert.ok(invoiceDocs.every((d) => d.html.includes("INV-0042")), "same invoice number across templates");
+  assert.ok(batch.documents[0].html.includes("PICK 2 orders"), "custom combined pick counts");
+  assert.equal(
+    estimatePages(2, batchOptions, selection.templates),
+    2 + 2 * 3 + 2,
+    "estimate: combined picks once, rest per order",
+  );
+
+  // Per-order pick lists come first within each order.
+  const perOrder = renderBatchDocumentsWithFailures(
+    [codOrder],
+    { ...batchOptions, pickListMode: "per_order" },
+    allShown,
+    {},
+    resolveTemplateSelection(allShown, {
+      documents: [],
+      templateIds: ["builtin:invoice:classic", "builtin:pick_list:bold", "builtin:packing_slip:modern"],
+    }).templates,
+  );
+  assert.deepEqual(
+    perOrder.documents.map((d) => d.documentType),
+    ["pick_list", "packing_slip", "invoice"],
+    "per-order order pick, packing, invoice",
+  );
+
+  // CSS scoping: all builtin designs present + scoped, current theme
+  // keeps merchant accent, other designs keep their own; custom
+  // styles scoped per document so same class names don't collide.
+  const css = printCss("a4", tplSettings.accentColour, "modern");
+  for (const theme of ["classic", "modern", "bold", "compact_thermal", "elegant"]) {
+    assert.ok(css.includes(`.doc.theme-${theme}:not(.doc-custom)`), `${theme} CSS scoped in batch`);
+  }
+  assert.ok(css.includes("#7c3aed"), "current theme merchant accent present");
+  assert.ok(css.includes("#b91c1c"), "bold design keeps its own accent");
+  const festiveDoc = batch.documents.find((d) => d.templateId === "custom:festive");
+  const pickDoc = batch.documents.find((d) => d.templateId === "custom:warehouse-pick");
+  const festiveScope = templateScopeClass("custom:festive");
+  const pickScope = templateScopeClass("custom:warehouse-pick");
+  assert.ok(festiveDoc.html.includes(`.${festiveScope} .hero`), "custom style scoped");
+  assert.ok(festiveDoc.html.includes(`.${festiveScope} h1`), "custom element selector scoped");
+  assert.ok(pickDoc.html.includes(`.${pickScope} .hero`), "second custom style own scope");
+  assert.ok(!festiveDoc.html.includes("<style>.hero"), "no unscoped custom CSS");
+  assert.ok(festiveDoc.html.includes('data-template-id="custom:festive"'), "template id on document");
+  assert.equal(
+    scopeCss("@media print { .x { color: red; } } body { margin: 0; } @page { size: A5; }", "s1"),
+    "@media print { .s1 .x { color: red; } }\n.s1 { margin: 0; }",
+    "media scoped, body mapped to scope, @page dropped",
+  );
+
+  // Custom failure: collected once, named, no substitute document,
+  // other templates still render; payload offers continue-without.
+  const failing = renderBatchDocumentsWithFailures(
+    [codOrder, prepaidOrder],
+    batchOptions,
+    allShown,
+    {},
+    resolveTemplateSelection(allShown, {
+      documents: [],
+      templateIds: ["custom:broken", "builtin:invoice:classic"],
+    }).templates,
+  );
+  assert.equal(failing.failures.length, 1, "failure once per template");
+  assert.equal(failing.failures[0].templateName, "Broken invoice");
+  assert.equal(failing.documents.length, 2, "only the working template rendered");
+  assert.ok(
+    failing.documents.every((d) => d.templateId === "builtin:invoice:classic"),
+    "no silent substitute for the broken template",
+  );
+  const payload = templateFailurePayload(failing.failures);
+  assert.equal(payload.code, "template_render_failed");
+  assert.ok(payload.error.includes("Broken invoice"));
+  assert.deepEqual(payload.continueWithoutTemplateIds, ["custom:broken"]);
+  assert.throws(
+    () =>
+      renderBatchDocuments([codOrder], batchOptions, allShown, {},
+        resolveTemplateSelection(allShown, {
+          documents: [],
+          templateIds: ["custom:broken"],
+        }).templates),
+    /Broken invoice/,
+    "renderBatchDocuments throws instead of substituting",
+  );
+
+  // Reprint verification by template + deleted-template fallback.
+  const { verifyReprintRequest } = await import("../app/lib/reprint.ts");
+  const history = [
+    {
+      orderIds: ["gid://shopify/Order/1", "gid://shopify/Order/2"],
+      items: [
+        { orderId: "", documentType: "pick_list", fulfilmentId: null, templateId: "custom:warehouse-pick" },
+        { orderId: "gid://shopify/Order/1", documentType: "invoice", fulfilmentId: null, templateId: "custom:festive" },
+        { orderId: "gid://shopify/Order/1", documentType: "invoice", fulfilmentId: null, templateId: "builtin:invoice:classic" },
+        { orderId: "gid://shopify/Order/2", documentType: "invoice", fulfilmentId: null, templateId: "custom:festive" },
+        { orderId: "gid://shopify/Order/2", documentType: "packing_slip", fulfilmentId: null, templateId: null },
+      ],
+    },
+  ];
+  const reprintBase = { pickListMode: "consolidated", fulfilmentId: null, documents: [] };
+  assert.equal(
+    verifyReprintRequest(history, {
+      ...reprintBase,
+      orderIds: ["gid://shopify/Order/1"],
+      templates: [{ id: "custom:festive", documentType: "invoice" }],
+    }),
+    true,
+    "reprint same template",
+  );
+  assert.equal(
+    verifyReprintRequest(history, {
+      ...reprintBase,
+      orderIds: ["gid://shopify/Order/2"],
+      templates: [{ id: "builtin:invoice:classic", documentType: "invoice" }],
+    }),
+    false,
+    "template not in history for that order refused",
+  );
+  assert.equal(
+    verifyReprintRequest(history, {
+      ...reprintBase,
+      orderIds: ["gid://shopify/Order/1", "gid://shopify/Order/2"],
+      templates: [{ id: "custom:warehouse-pick", documentType: "pick_list" }],
+    }),
+    true,
+    "combined pick reprint by template",
+  );
+  assert.equal(
+    verifyReprintRequest(history, {
+      ...reprintBase,
+      orderIds: ["gid://shopify/Order/1"],
+      templates: [{ id: "builtin:invoice:modern", documentType: "invoice" }],
+      templateFallbacks: [
+        { fromTemplateId: "custom:festive", toTemplateId: "builtin:invoice:modern", documentType: "invoice" },
+      ],
+    }),
+    true,
+    "deleted template reprints with current default via fallback",
+  );
+  assert.equal(
+    verifyReprintRequest(history, {
+      ...reprintBase,
+      orderIds: ["gid://shopify/Order/2"],
+      documents: ["packing_slip"],
+    }),
+    true,
+    "legacy history reprints by document type",
+  );
+
+  // Routes + schema wiring: usage counts orders, template recorded.
+  const printRoute = readFileSync(new URL("../app/routes/app.print.tsx", import.meta.url), "utf8");
+  const exportRoute = readFileSync(new URL("../app/routes/app.export.tsx", import.meta.url), "utf8");
+  for (const [name, route] of [["print", printRoute], ["export", exportRoute]]) {
+    assert.ok(route.includes("templateIdsFromForm"), `${name} accepts templateIds`);
+    assert.ok(route.includes("orderCount: orders.length"), `${name} usage counts orders`);
+    assert.ok(route.includes("templateId: doc.templateId"), `${name} records template`);
+    assert.ok(route.includes("templateFailurePayload"), `${name} failure payload`);
+  }
+  const schema = readFileSync(new URL("../prisma/schema.prisma", import.meta.url), "utf8");
+  assert.ok(schema.includes("templateId    String?"), "PrintJobItem.templateId nullable");
+  assert.ok(schema.includes("templateName  String?"), "PrintJobItem.templateName nullable");
+  const migration = readFileSync(
+    new URL("../prisma/migrations/20261223210000_print_job_item_template/migration.sql", import.meta.url),
+    "utf8",
+  );
+  assert.ok(migration.includes('ADD COLUMN IF NOT EXISTS "templateId"'), "idempotent migration");
+
+  console.log("multi-template print/export assertions passed");
+}
+
+// --- Task 2: Templates shown when printing + Selected by default ---
+{
+  const {
+    TEMPLATE_GROUP_ORDER,
+    defaultSelectedTemplateIds,
+    listPrintableTemplates,
+    resolvePrintableTemplates,
+    shownPrintableTemplates,
+    withAppliedDesignTheme,
+    withTemplateShowSettings,
+  } = await import("../app/lib/printable-templates.ts");
+  const {
+    addLibraryTemplate,
+    applyLibraryTemplate,
+    deleteLibraryTemplate,
+    duplicateLibraryTemplate,
+    updateLibraryTemplate,
+  } = await import("../app/lib/template-library.ts");
+  const { renderTemplatePreviewHtml } = await import(
+    "../app/lib/documents.ts"
+  );
+  const { parseStoredSetup } = await import("../app/lib/orders-page.ts");
+
+  assert.deepEqual(
+    TEMPLATE_GROUP_ORDER,
+    ["packing_slip", "invoice", "pick_list", "credit_note"],
+    "Settings/dialog group order",
+  );
+
+  const festiveHtml = "<h1>FESTIVE {{ order.name }}</h1>";
+  const existingShop = {
+    ...settings,
+    designTheme: "modern",
+    templateLibrary: [
+      {
+        id: "festive", name: "Festive invoice", documentType: "invoice",
+        html: festiveHtml, source: "custom",
+        createdAt: "2026-12-23T00:00:00Z", updatedAt: "2026-12-23T00:00:00Z",
+      },
+      {
+        id: "warehouse", name: "Warehouse pick", documentType: "pick_list",
+        html: "<h1>PICK</h1>", source: "custom",
+        createdAt: "2026-12-23T00:00:00Z", updatedAt: "2026-12-23T00:00:00Z",
+      },
+    ],
+    activeTemplateIds: { invoice: "festive" },
+    customTemplates: {
+      ...settings.customTemplates,
+      invoice: { enabled: true, html: festiveHtml },
+    },
+  };
+  // Existing shop: current design / applied custom per document shown;
+  // default-selected derives from shop default documents.
+  assert.deepEqual(
+    shownPrintableTemplates(existingShop).map((t) => t.id),
+    [
+      "builtin:packing_slip:modern",
+      "custom:festive",
+      "builtin:pick_list:modern",
+      "builtin:credit_note:modern",
+    ],
+    "existing shop shows current design / active custom per document",
+  );
+  assert.deepEqual(
+    defaultSelectedTemplateIds(existingShop, ["packing_slip", "invoice"]),
+    ["builtin:packing_slip:modern", "custom:festive"],
+    "default-selected from shop default documents",
+  );
+  assert.deepEqual(
+    defaultSelectedTemplateIds(existingShop, ["pick_list"]),
+    ["builtin:pick_list:modern"],
+    "default-selected follows default documents, not shown set",
+  );
+
+  // Settings save merges: only show/default change, everything else
+  // (store details, library, theme) is preserved; default-selected
+  // requires shown.
+  const configured = withTemplateShowSettings(
+    existingShop,
+    [
+      "builtin:packing_slip:modern",
+      "builtin:invoice:classic",
+      "custom:festive",
+      "custom:warehouse",
+      "custom:deleted-elsewhere",
+    ],
+    ["builtin:invoice:classic", "custom:warehouse", "builtin:invoice:bold"],
+  );
+  assert.equal(configured.storeName, existingShop.storeName, "Settings save keeps store details");
+  assert.equal(configured.templateLibrary.length, 2, "Settings save keeps library");
+  assert.equal(configured.designTheme, "modern", "Settings save keeps theme");
+  assert.equal(configured.templateVisibility["custom:festive"], true);
+  assert.equal(configured.templateVisibility["builtin:invoice:bold"], false);
+  assert.ok(!("custom:deleted-elsewhere" in configured.templateVisibility), "unknown ids dropped");
+  assert.deepEqual(
+    defaultSelectedTemplateIds(configured, ["packing_slip", "invoice"]),
+    ["builtin:invoice:classic", "custom:warehouse"],
+    "stored default-selected wins; hidden template cannot be default",
+  );
+  // Turning a template off also drops it from default-selected and
+  // printing it is refused with a Settings pointer.
+  const turnedOff = withTemplateShowSettings(
+    configured,
+    ["builtin:packing_slip:modern"],
+    ["custom:festive", "builtin:packing_slip:modern"],
+  );
+  assert.deepEqual(turnedOff.defaultSelectedTemplateIds, ["builtin:packing_slip:modern"]);
+  const refused = resolvePrintableTemplates(turnedOff, ["custom:festive"]);
+  assert.ok(refused.invalid[0].message.includes("Templates shown when printing"));
+
+  // Created (applied) auto-shows, is not selected by default, and does
+  // not suddenly show every design; it can be turned off.
+  const freshShop = { ...settings, templateLibrary: [], activeTemplateIds: {} };
+  const created = addLibraryTemplate(freshShop, {
+    id: "new-invoice", name: "New invoice", documentType: "invoice",
+    html: festiveHtml, source: "blank",
+    defaultDocuments: ["packing_slip", "invoice"],
+  });
+  assert.ok(
+    shownPrintableTemplates(created.settings).some((t) => t.id === "custom:new-invoice"),
+    "created template auto-shows",
+  );
+  assert.ok(
+    !shownPrintableTemplates(created.settings).some((t) => t.id === "builtin:invoice:bold"),
+    "creating does not show every design",
+  );
+  assert.deepEqual(
+    defaultSelectedTemplateIds(created.settings, ["packing_slip", "invoice"]),
+    ["builtin:packing_slip:classic", "builtin:invoice:classic"],
+    "created+applied template is not selected by default",
+  );
+  const createdOff = withTemplateShowSettings(
+    created.settings,
+    shownPrintableTemplates(created.settings)
+      .map((t) => t.id)
+      .filter((id) => id !== "custom:new-invoice"),
+    [],
+  );
+  assert.ok(
+    !shownPrintableTemplates(createdOff).some((t) => t.id === "custom:new-invoice"),
+    "created template can be turned off",
+  );
+
+  // Duplicated auto-shows, not applied, not selected by default.
+  const duplicated = duplicateLibraryTemplate(
+    created.settings, "new-invoice", "new-invoice-copy", undefined,
+    ["packing_slip", "invoice"],
+  );
+  assert.ok(
+    shownPrintableTemplates(duplicated.settings).some(
+      (t) => t.id === "custom:new-invoice-copy",
+    ),
+    "duplicated template auto-shows",
+  );
+  assert.ok(
+    !defaultSelectedTemplateIds(duplicated.settings, ["packing_slip", "invoice"])
+      .includes("custom:new-invoice-copy"),
+    "duplicate is not selected by default",
+  );
+  assert.equal(duplicated.settings.activeTemplateIds.invoice, "new-invoice");
+
+  // Rename propagates by id to Settings/dialog lists; show/default
+  // choices follow the renamed template.
+  const withDefault = withTemplateShowSettings(
+    duplicated.settings,
+    shownPrintableTemplates(duplicated.settings).map((t) => t.id),
+    ["custom:new-invoice"],
+  );
+  const renamed = updateLibraryTemplate(withDefault, "new-invoice", {
+    name: "Renamed invoice",
+  });
+  assert.equal(
+    listPrintableTemplates(renamed).find((t) => t.id === "custom:new-invoice").name,
+    "Renamed invoice",
+    "rename propagates to Settings/dialog",
+  );
+  assert.deepEqual(
+    defaultSelectedTemplateIds(renamed, ["packing_slip", "invoice"]),
+    ["custom:new-invoice"],
+    "default-selected id survives rename",
+  );
+
+  // Delete removes from Settings/dialog and cleans stored ids; the
+  // built-in design returns shown when the applied template goes.
+  const deleted = deleteLibraryTemplate(renamed, "new-invoice");
+  assert.ok(!listPrintableTemplates(deleted).some((t) => t.id === "custom:new-invoice"));
+  assert.ok(!shownPrintableTemplates(deleted).some((t) => t.id === "custom:new-invoice"));
+  assert.ok(!("custom:new-invoice" in deleted.templateVisibility), "visibility id cleaned");
+  assert.ok(!deleted.defaultSelectedTemplateIds.includes("custom:new-invoice"), "default id cleaned");
+  assert.ok(
+    shownPrintableTemplates(deleted).some((t) => t.id === "builtin:invoice:classic"),
+    "built-in design shown after deleting applied template",
+  );
+
+  // Applying a template/design replaces that document's
+  // default-selected choice when defaults were configured.
+  const appliedCustom = applyLibraryTemplate(configured, "festive");
+  assert.deepEqual(
+    defaultSelectedTemplateIds(appliedCustom, ["packing_slip", "invoice"]),
+    ["custom:festive", "custom:warehouse"],
+    "apply replaces invoice default-selected",
+  );
+  const themed = withAppliedDesignTheme(
+    { ...configured, activeTemplateIds: {}, customTemplates: settings.customTemplates },
+    "bold",
+  );
+  assert.ok(
+    shownPrintableTemplates(themed).some((t) => t.id === "builtin:invoice:bold"),
+    "applied design shows",
+  );
+  assert.deepEqual(
+    defaultSelectedTemplateIds(themed, ["packing_slip", "invoice"]),
+    ["builtin:invoice:bold", "custom:warehouse"],
+    "apply design replaces invoice default-selected, keeps pick default",
+  );
+  const themedWithCustom = withAppliedDesignTheme(configured, "bold");
+  assert.ok(
+    defaultSelectedTemplateIds(themedWithCustom, ["packing_slip", "invoice"])
+      .includes("builtin:invoice:classic"),
+    "design apply does not replace a custom template's document default",
+  );
+
+  // Preview renders that exact template, shown or hidden; a broken
+  // custom template errors by name with no substitute.
+  const boldPreview = renderTemplatePreviewHtml(existingShop, "builtin:invoice:bold");
+  assert.ok(boldPreview.html.includes('data-template-id="builtin:invoice:bold"'));
+  assert.ok(boldPreview.html.includes("theme-bold"), "preview uses that design");
+  const customPreview = renderTemplatePreviewHtml(existingShop, "custom:festive");
+  assert.ok(customPreview.html.includes("FESTIVE #1001"), "preview uses that custom template");
+  const brokenShop = {
+    ...existingShop,
+    templateLibrary: [
+      ...existingShop.templateLibrary,
+      {
+        id: "broken", name: "Broken invoice", documentType: "invoice",
+        html: "<div>{% if order.cod %}never closed</div>", source: "custom",
+        createdAt: "2026-12-23T00:00:00Z", updatedAt: "2026-12-23T00:00:00Z",
+      },
+    ],
+  };
+  const brokenPreview = renderTemplatePreviewHtml(brokenShop, "custom:broken");
+  assert.equal(brokenPreview.html, null, "broken preview has no substitute");
+  assert.equal(brokenPreview.templateName, "Broken invoice");
+  assert.ok(brokenPreview.error.length > 0);
+  assert.ok(renderTemplatePreviewHtml(existingShop, "custom:gone").error.includes("not found"));
+
+  // Print dialog ticks the last setup used on this device when its
+  // templates are still shown; stale/turned-off ids are ignored and
+  // Settings defaults apply when nothing usable remains (Task 5
+  // covers this in depth below).
+  const fallbackSetup = {
+    documents: ["packing_slip", "invoice"],
+    templateIds: ["builtin:packing_slip:classic", "custom:festive"],
+    paperSize: "a4", sortBy: "age", pickListMode: "consolidated",
+    byFulfilment: false,
+  };
+  const shownForRestore = [
+    { id: "builtin:packing_slip:classic", documentType: "packing_slip" },
+    { id: "builtin:invoice:bold", documentType: "invoice" },
+    { id: "custom:festive", documentType: "invoice" },
+  ];
+  const restored = parseStoredSetup(
+    JSON.stringify({ templateIds: ["builtin:invoice:bold"], paperSize: "a5" }),
+    fallbackSetup,
+    shownForRestore,
+  );
+  assert.deepEqual(restored.templateIds, ["builtin:invoice:bold"], "last-used templates ticked");
+  assert.equal(restored.paperSize, "a5");
+
+  // Route wiring: Settings section, merge saves, dialog templates.
+  const settingsRoute = readFileSync(
+    new URL("../app/routes/app.settings.tsx", import.meta.url), "utf8",
+  );
+  for (const copy of [
+    "Templates shown when printing",
+    "Show when printing",
+    "Selected by default",
+    "Preview",
+    "Custom",
+    "auto-print documents are chosen separately below",
+    'name="shownTemplateIds"',
+    'name="defaultSelectedTemplateIds"',
+    "withTemplateShowSettings",
+    "renderTemplatePreviewHtml",
+  ]) {
+    assert.ok(settingsRoute.includes(copy), `Settings includes ${copy}`);
+  }
+  const settingsServer = readFileSync(
+    new URL("../app/lib/settings.server.ts", import.meta.url), "utf8",
+  );
+  assert.ok(
+    settingsServer.includes("defaultSelectedTemplateIds: existing?.defaultSelectedTemplateIds"),
+    "Templates save preserves Settings default-selected",
+  );
+  assert.ok(
+    settingsServer.includes("templateVisibility: existing?.templateVisibility"),
+    "Templates save preserves Settings show/hide",
+  );
+  const ordersRoute = readFileSync(
+    new URL("../app/routes/app.orders.tsx", import.meta.url), "utf8",
+  );
+  // Task 4/5: no Change panel; Print opens the dialog, which
+  // submits templateIds for the shown templates.
+  const printDialogRoute = readFileSync(
+    new URL("../app/components/orders/print-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(printDialogRoute.includes('name="templateIds"'), "dialog submits templateIds");
+  assert.ok(ordersRoute.includes("shownPrintableTemplates"), "dialog templates are the shown ones");
+  assert.ok(ordersRoute.includes("defaultSelectedTemplateIds"), "dialog defaults from Selected-by-default");
+  assert.ok(!ordersRoute.includes("ChangePanel"), "Change panel removed");
+
+  console.log("templates shown/default assertions passed");
+}
+
+// --- Task 5: print dialog (Print N orders) ---
+{
+  const {
+    countPrintDocuments,
+    groupPrintTemplates,
+    presetTemplateIdsFromFiltersJson,
+    printButtonLabel,
+    printDialogTitle,
+    setupFromPreset,
+    toggleTemplateInSetup,
+    validatePrintDialog,
+  } = await import("../app/lib/print-dialog.ts");
+  const {
+    initialTemplateIds,
+    parseStoredSetup,
+  } = await import("../app/lib/orders-page.ts");
+  const {
+    defaultSelectedTemplateIds,
+    listPrintableTemplates,
+    shownPrintableTemplates,
+    withTemplateShowSettings,
+  } = await import("../app/lib/printable-templates.ts");
+  const { addLibraryTemplate, deleteLibraryTemplate } = await import(
+    "../app/lib/template-library.ts"
+  );
+
+  assert.equal(printDialogTitle(1), "Print 1 order");
+  assert.equal(printDialogTitle(3), "Print 3 orders");
+  assert.equal(printButtonLabel(1, false), "Print 1 document");
+  assert.equal(printButtonLabel(6, false), "Print 6 documents");
+  assert.equal(printButtonLabel(6, true), "Preparing print…");
+
+  // Created template appears in Settings and in the dialog (grouped
+  // by document type, Custom kind); turned off it stays in Settings
+  // but leaves the dialog; deleted it leaves both.
+  const fresh = { ...settings, templateLibrary: [], activeTemplateIds: {} };
+  const created = addLibraryTemplate(fresh, {
+    id: "dialog-invoice", name: "Dialog invoice", documentType: "invoice",
+    html: "<h1>HI {{ order.name }}</h1>", source: "blank",
+    defaultDocuments: ["packing_slip", "invoice"],
+  }).settings;
+  assert.ok(
+    listPrintableTemplates(created).some((t) => t.id === "custom:dialog-invoice"),
+    "created template appears in Settings",
+  );
+  const createdShown = shownPrintableTemplates(created);
+  assert.ok(
+    createdShown.some((t) => t.id === "custom:dialog-invoice" && t.kind === "custom"),
+    "created template appears in the dialog as Custom",
+  );
+  assert.deepEqual(
+    groupPrintTemplates(createdShown).map((g) => g.documentType),
+    ["packing_slip", "invoice", "pick_list", "credit_note"],
+    "dialog groups by document type in Settings order",
+  );
+  assert.ok(
+    groupPrintTemplates(createdShown)
+      .find((g) => g.documentType === "invoice")
+      .templates.some((t) => t.id === "custom:dialog-invoice"),
+    "created template grouped under Invoice",
+  );
+  const turnedOff = withTemplateShowSettings(
+    created,
+    createdShown.map((t) => t.id).filter((id) => id !== "custom:dialog-invoice"),
+    [],
+  );
+  assert.ok(
+    listPrintableTemplates(turnedOff).some(
+      (t) => t.id === "custom:dialog-invoice" && !t.enabled,
+    ),
+    "disabled template stays in Settings, turned off",
+  );
+  assert.ok(
+    !shownPrintableTemplates(turnedOff).some((t) => t.id === "custom:dialog-invoice"),
+    "disabled template does not appear in the dialog",
+  );
+  const deleted = deleteLibraryTemplate(created, "dialog-invoice");
+  assert.ok(
+    !listPrintableTemplates(deleted).some((t) => t.id === "custom:dialog-invoice"),
+    "deleted template leaves Settings",
+  );
+  assert.ok(
+    !shownPrintableTemplates(deleted).some((t) => t.id === "custom:dialog-invoice"),
+    "deleted template leaves the dialog",
+  );
+
+  // Initial ticks: last used on this device wins, stale (deleted)
+  // and turned-off ids are ignored; no usable last-used falls back
+  // to Selected by default, also filtered to shown templates.
+  const shown = [
+    { id: "builtin:packing_slip:classic", name: "Packing slip — Classic", documentType: "packing_slip", kind: "builtin" },
+    { id: "builtin:invoice:classic", name: "Invoice — Classic", documentType: "invoice", kind: "builtin" },
+    { id: "custom:festive", name: "Festive", documentType: "invoice", kind: "custom" },
+    { id: "builtin:credit_note:classic", name: "Credit note — Classic", documentType: "credit_note", kind: "builtin" },
+  ];
+  const defaults = ["builtin:packing_slip:classic", "builtin:invoice:classic"];
+  assert.deepEqual(
+    initialTemplateIds(shown, defaults, ["custom:festive", "custom:deleted", "builtin:invoice:bold"]),
+    ["custom:festive"],
+    "last used ticked; stale/turned-off ignored",
+  );
+  assert.deepEqual(
+    initialTemplateIds(shown, defaults, null),
+    defaults,
+    "no last used: Selected by default ticked",
+  );
+  assert.deepEqual(
+    initialTemplateIds(shown, defaults, []),
+    defaults,
+    "empty last used: Selected by default ticked",
+  );
+  assert.deepEqual(
+    initialTemplateIds(shown, defaults, ["custom:deleted"]),
+    defaults,
+    "all last-used stale: Selected by default ticked",
+  );
+  assert.deepEqual(
+    initialTemplateIds(shown, ["custom:deleted", "custom:festive"], null),
+    ["custom:festive"],
+    "default-selected filtered to shown templates",
+  );
+  assert.deepEqual(initialTemplateIds([], defaults, ["custom:festive"]), [], "nothing shown: nothing ticked");
+
+  // Stored device setup: last-used templates/paper/sort/pick-list/
+  // shipped-only restored; invalid values fall back.
+  const fallback = {
+    documents: ["packing_slip", "invoice"],
+    templateIds: defaults,
+    paperSize: "a4", sortBy: "age", pickListMode: "consolidated",
+    byFulfilment: false,
+  };
+  const restoredSetup = parseStoredSetup(
+    JSON.stringify({
+      templateIds: ["custom:festive", "custom:deleted"],
+      paperSize: "thermal_4x6", sortBy: "courier",
+      pickListMode: "per_order", byFulfilment: true,
+    }),
+    fallback,
+    shown,
+  );
+  assert.deepEqual(restoredSetup.templateIds, ["custom:festive"]);
+  assert.deepEqual(restoredSetup.documents, ["invoice"]);
+  assert.equal(restoredSetup.paperSize, "thermal_4x6");
+  assert.equal(restoredSetup.sortBy, "courier");
+  assert.equal(restoredSetup.pickListMode, "per_order");
+  assert.equal(restoredSetup.byFulfilment, true);
+  const invalidSetup = parseStoredSetup(
+    JSON.stringify({ paperSize: "bogus", sortBy: "bogus", pickListMode: "bogus" }),
+    fallback,
+    shown,
+  );
+  assert.deepEqual(invalidSetup.templateIds, defaults, "no stored templates: defaults ticked");
+  assert.equal(invalidSetup.paperSize, "a4");
+  assert.equal(invalidSetup.sortBy, "age");
+  assert.equal(invalidSetup.pickListMode, "consolidated");
+  assert.equal(invalidSetup.byFulfilment, false);
+  assert.deepEqual(
+    parseStoredSetup("not json", fallback, shown).templateIds,
+    defaults,
+    "corrupt stored setup falls back to defaults",
+  );
+  assert.deepEqual(
+    parseStoredSetup(null, { ...fallback, templateIds: ["custom:deleted"] }, shown).templateIds,
+    [],
+    "default-selected no longer shown: nothing ticked",
+  );
+
+  // Document count mirrors the renderer; credit notes count only
+  // per refund, so orders without refunds add none.
+  const orders = [
+    { refundCount: 0, fulfilmentCount: 0 },
+    { refundCount: 2, fulfilmentCount: 1 },
+    { refundCount: 1, fulfilmentCount: 2 },
+  ];
+  const packing = shown[0];
+  const invoice = shown[1];
+  const credit = shown[3];
+  const pick = { id: "builtin:pick_list:classic", name: "Pick list — Classic", documentType: "pick_list", kind: "builtin" };
+  const credit2 = { id: "custom:credit", name: "Credit custom", documentType: "credit_note", kind: "custom" };
+  assert.equal(
+    countPrintDocuments(orders, [packing, invoice], { pickListMode: "consolidated", byFulfilment: false }),
+    6,
+    "packing + invoice per order",
+  );
+  assert.equal(
+    countPrintDocuments(orders, [credit], { pickListMode: "consolidated", byFulfilment: false }),
+    3,
+    "credit notes per refund; no-refund order excluded",
+  );
+  assert.equal(
+    countPrintDocuments(orders, [credit, credit2], { pickListMode: "consolidated", byFulfilment: false }),
+    6,
+    "every credit template per refund",
+  );
+  assert.equal(
+    countPrintDocuments([{ refundCount: 0, fulfilmentCount: 0 }], [credit], { pickListMode: "consolidated", byFulfilment: false }),
+    0,
+    "credit notes for a no-refund order count zero",
+  );
+  assert.equal(
+    countPrintDocuments(orders, [pick], { pickListMode: "consolidated", byFulfilment: false }),
+    1,
+    "combined pick list counts once",
+  );
+  assert.equal(
+    countPrintDocuments(orders, [pick, { ...pick, id: "custom:pick" }], { pickListMode: "consolidated", byFulfilment: false }),
+    2,
+    "combined pick list once per template",
+  );
+  assert.equal(
+    countPrintDocuments(orders, [pick], { pickListMode: "per_order", byFulfilment: false }),
+    3,
+    "per-order pick list per order",
+  );
+  assert.equal(
+    countPrintDocuments(orders, [packing], { pickListMode: "consolidated", byFulfilment: true }),
+    4,
+    "shipped-only packing slips per fulfilment (unfulfilled counts once)",
+  );
+  assert.equal(countPrintDocuments([], [invoice], { pickListMode: "consolidated", byFulfilment: false }), 0);
+
+  // Validations, exact copy and precedence.
+  assert.deepEqual(
+    validatePrintDialog({ shownTemplates: [], selectedTemplates: [], orders }),
+    {
+      code: "no_templates_turned_on",
+      message: "No templates are turned on. Turn one on in Settings → Templates shown when printing, then try again.",
+    },
+    "none turned on",
+  );
+  assert.deepEqual(
+    validatePrintDialog({ shownTemplates: shown, selectedTemplates: [], orders }),
+    { code: "choose_template", message: "Choose at least one template." },
+    "no template ticked",
+  );
+  const creditOnly = validatePrintDialog({
+    shownTemplates: shown,
+    selectedTemplates: [credit],
+    orders: [{ refundCount: 0, fulfilmentCount: 0 }],
+  });
+  assert.equal(creditOnly.code, "credit_notes_no_refunds");
+  assert.ok(creditOnly.message.includes("Nothing to print"));
+  assert.ok(creditOnly.message.includes("none of the selected orders has a refund"));
+  assert.equal(
+    validatePrintDialog({ shownTemplates: shown, selectedTemplates: [credit], orders }),
+    null,
+    "credit notes with refunds can print",
+  );
+  assert.equal(
+    validatePrintDialog({
+      shownTemplates: shown,
+      selectedTemplates: [credit, invoice],
+      orders: [{ refundCount: 0, fulfilmentCount: 0 }],
+    }),
+    null,
+    "mixed templates can print without refunds",
+  );
+
+  // Toggling keeps documents/template order in sync.
+  const toggled = toggleTemplateInSetup(fallback, shown, "custom:festive", true);
+  assert.deepEqual(toggled.templateIds, [...defaults, "custom:festive"]);
+  assert.deepEqual(toggled.documents, ["packing_slip", "invoice"]);
+  const untoggled = toggleTemplateInSetup(toggled, shown, "builtin:invoice:classic", false);
+  assert.deepEqual(untoggled.templateIds, ["builtin:packing_slip:classic", "custom:festive"]);
+
+  // Saved presets: exact template ids (stale/turned-off ignored),
+  // legacy document types map to current defaults.
+  const presetSetup = setupFromPreset(
+    {
+      id: "p1", name: "Morning", documentTypes: "invoice",
+      paperSize: "a5", sortBy: "cod", pickListMode: "per_order",
+      byFulfilment: true,
+      templateIds: ["custom:festive", "custom:deleted", "builtin:packing_slip:classic"],
+    },
+    shown,
+    { invoice: "builtin:invoice:classic" },
+  );
+  assert.deepEqual(presetSetup.templateIds, ["builtin:packing_slip:classic", "custom:festive"]);
+  assert.equal(presetSetup.paperSize, "a5");
+  assert.equal(presetSetup.sortBy, "cod");
+  assert.equal(presetSetup.pickListMode, "per_order");
+  assert.equal(presetSetup.byFulfilment, true);
+  const legacyPreset = setupFromPreset(
+    {
+      id: "p2", name: "Legacy", documentTypes: "packing_slip,credit_note",
+      paperSize: "a4", sortBy: "age", pickListMode: "consolidated",
+      byFulfilment: false,
+    },
+    shown,
+    { packing_slip: "builtin:packing_slip:classic", credit_note: null },
+  );
+  assert.deepEqual(legacyPreset.templateIds, ["builtin:packing_slip:classic"]);
+  assert.deepEqual(
+    presetTemplateIdsFromFiltersJson(JSON.stringify({ templateIds: ["a", ""] })),
+    ["a"],
+  );
+  assert.equal(presetTemplateIdsFromFiltersJson("not json"), undefined);
+  assert.equal(presetTemplateIdsFromFiltersJson(null), undefined);
+  assert.equal(
+    defaultSelectedTemplateIds(created, ["packing_slip", "invoice"]).includes("custom:dialog-invoice"),
+    false,
+    "created template is not ticked by default in the dialog",
+  );
+
+  // "Print again" after a mixed batch: credit-note history only
+  // exists for refunded orders, so reprint verification scopes
+  // credit notes to those orders (server-supplied refund ids).
+  const { verifyReprintRequest } = await import("../app/lib/reprint.ts");
+  const mixedHistory = [{
+    orderIds: ["o1", "o2"],
+    items: [
+      { orderId: "o1", documentType: "invoice", fulfilmentId: null, templateId: "builtin:invoice:classic" },
+      { orderId: "o2", documentType: "invoice", fulfilmentId: null, templateId: "builtin:invoice:classic" },
+      { orderId: "o2", documentType: "credit_note", fulfilmentId: null, templateId: "builtin:credit_note:classic" },
+    ],
+  }];
+  const mixedReprint = {
+    orderIds: ["o1", "o2"],
+    documents: ["invoice", "credit_note"],
+    templates: [
+      { id: "builtin:invoice:classic", documentType: "invoice" },
+      { id: "builtin:credit_note:classic", documentType: "credit_note" },
+    ],
+    pickListMode: "consolidated",
+    fulfilmentId: null,
+  };
+  assert.equal(
+    verifyReprintRequest(mixedHistory, { ...mixedReprint, creditNoteOrderIds: ["o2"] }),
+    true,
+    "print again works when only some orders have refunds",
+  );
+  assert.equal(
+    verifyReprintRequest(mixedHistory, { ...mixedReprint, creditNoteOrderIds: ["o1", "o2"] }),
+    false,
+    "credit note for an order with no credit history is refused",
+  );
+  assert.equal(
+    verifyReprintRequest(mixedHistory, mixedReprint),
+    false,
+    "without refund info, credit notes must vouch for every order",
+  );
+
+  // Wiring: Polaris modal, order of sections, More options closed,
+  // failure/afterprint behaviour, search Enter, Settings anchor.
+  const dialog = readFileSync(
+    new URL("../app/components/orders/print-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  const ordersRoute5 = readFileSync(
+    new URL("../app/routes/app.orders.tsx", import.meta.url),
+    "utf8",
+  );
+  const settingsRoute5 = readFileSync(
+    new URL("../app/routes/app.settings.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.ok(dialog.includes("<s-modal"), "Polaris modal");
+  assert.ok(dialog.includes("heading={title}"), "modal title is Print N orders");
+  assert.ok(dialog.includes("printDialogTitle(orderIds.length)"), "title counts snapshot orders");
+  assert.ok(dialog.includes('slot="primary-action"'), "primary action slot");
+  assert.ok(dialog.includes('slot="secondary-actions"'), "cancel slot");
+  assert.ok(dialog.includes(">Custom</s-badge>"), "Custom label on library templates");
+  assert.ok(
+    dialog.indexOf("groupPrintTemplates") < dialog.indexOf('label="Paper size"'),
+    "paper below templates",
+  );
+  assert.ok(
+    dialog.indexOf('label="Paper size"') < dialog.indexOf("<summary>More options</summary>"),
+    "More options below paper",
+  );
+  assert.ok(dialog.includes('<details className="print-dialog-more">'), "More options is a details");
+  assert.ok(!dialog.includes("<details open"), "More options closed by default");
+  for (const copy of [
+    "Sort orders by",
+    "Pick list type",
+    "Only print shipped items",
+    "Saved presets",
+    "Save as preset",
+    "/app/settings#templates-shown-when-printing",
+    "credit notes only print for orders with refunds",
+    "printButtonLabel(documentCount, printing)",
+    "disabledProp(printing)",
+    "loadingProp(printing)",
+    'errorPlacement="children"',
+  ]) {
+    assert.ok(dialog.includes(copy), `dialog includes ${copy}`);
+  }
+  const dialogLib = readFileSync(
+    new URL("../app/lib/print-dialog.ts", import.meta.url),
+    "utf8",
+  );
+  assert.ok(dialogLib.includes('"Choose at least one template."'), "exact choose-template copy");
+  assert.ok(dialogLib.includes('"No templates are turned on.'), "exact none-turned-on copy");
+  assert.ok(settingsRoute5.includes('id="templates-shown-when-printing"'), "Settings section anchor");
+  assert.ok(ordersRoute5.includes("openPrintDialog"), "top-bar Print opens dialog");
+  assert.ok(ordersRoute5.includes("handleDialogFailure"), "failure keeps dialog");
+  assert.ok(
+    ordersRoute5.includes("setDialogOpen(true)"),
+    "failure reopens dialog with choices",
+  );
+  assert.ok(ordersRoute5.includes("handleDialogAfterPrint"), "afterprint closes dialog");
+  assert.ok(ordersRoute5.includes("Didn&apos;t print?"), "Didn't print? banner");
+  assert.ok(ordersRoute5.includes('"Print again"'), "Print again action");
+  assert.ok(!ordersRoute5.includes("Printed successfully"), "never claims printed");
+  assert.ok(!dialog.includes("Printed successfully"), "dialog never claims printed");
+  assert.ok(ordersRoute5.includes('event.key !== "Enter"'), "search Enter handler");
+  assert.ok(ordersRoute5.includes("orders-print-setup:"), "last-used setup stored per shop/device");
+  assert.ok(ordersRoute5.includes("savedPreset"), "preset save action");
+  assert.ok(ordersRoute5.includes("presetTemplateIdsFromFiltersJson"), "preset template ids restored");
+
+  console.log("print dialog assertions passed");
 }

@@ -10,6 +10,17 @@
 
 import { sanitizeCustomHtml } from "./custom-template.ts";
 import {
+  DOCUMENT_LABELS,
+  builtinTemplateId,
+  customTemplateId,
+  ensureTemplatesShown,
+  replaceDefaultSelectedForDocument,
+  withAutoShownTemplate,
+  withoutTemplateIds,
+} from "./printable-templates.ts";
+
+export { DOCUMENT_LABELS };
+import {
   DOCUMENT_TYPES,
   isDocumentType,
   type DocumentType,
@@ -20,13 +31,6 @@ import {
 
 export const MAX_LIBRARY_TEMPLATES = 50;
 export const MAX_TEMPLATE_NAME_LENGTH = 60;
-
-export const DOCUMENT_LABELS: Record<DocumentType, string> = {
-  invoice: "Invoice",
-  packing_slip: "Packing slip",
-  pick_list: "Pick list",
-  credit_note: "Credit note",
-};
 
 export function cleanTemplateName(name: string, fallback: string): string {
   const cleaned = String(name ?? "").trim().replace(/\s+/g, " ");
@@ -66,6 +70,9 @@ export interface NewTemplateInput {
   now?: string;
   /** Apply immediately (default true — "Add template" opens it live). */
   apply?: boolean;
+  /** Shop default documents, to materialise "Selected by default"
+   *  before an applied new template could become a default. */
+  defaultDocuments?: string[];
 }
 
 /** Create + (by default) apply a library template. Returns the new
@@ -92,11 +99,17 @@ export function addLibraryTemplate(
     ...settings,
     templateLibrary: [template, ...settings.templateLibrary],
   };
+  const applied = input.apply !== false;
+  const next = applied
+    ? applyLibraryTemplateInternal(withEntry, template.id)
+    : withEntry;
+  // Created templates auto-show when printing, never selected by
+  // default; the merchant can turn them off in Settings.
   return {
-    settings:
-      input.apply === false
-        ? withEntry
-        : applyLibraryTemplate(withEntry, template.id),
+    settings: withAutoShownTemplate(settings, next, customTemplateId(template.id), {
+      applied,
+      defaultDocuments: input.defaultDocuments,
+    }),
     template,
   };
 }
@@ -129,13 +142,16 @@ export function updateLibraryTemplate(
       t.id === id ? updated : t,
     ),
   };
+  // Rename/edit keeps the same id, so show/default choices (stored by
+  // id) follow the new name in Settings and the print dialog.
   return settings.activeTemplateIds[existing.documentType] === id
-    ? applyLibraryTemplate(next, id)
+    ? applyLibraryTemplateInternal(next, id)
     : next;
 }
 
-/** Apply: copy HTML into the active custom slot + remember the id. */
-export function applyLibraryTemplate(
+/** Apply without show/default side effects (create/edit paths manage
+ *  those themselves). */
+function applyLibraryTemplateInternal(
   settings: TemplateSettings,
   id: string,
 ): TemplateSettings {
@@ -154,15 +170,36 @@ export function applyLibraryTemplate(
   };
 }
 
+/** Apply: copy HTML into the active custom slot + remember the id.
+ *  The applied template shows when printing and becomes its
+ *  document's default-selected template (replacing the previous one)
+ *  when defaults were configured in Settings. */
+export function applyLibraryTemplate(
+  settings: TemplateSettings,
+  id: string,
+): TemplateSettings {
+  const template = settings.templateLibrary.find((t) => t.id === id);
+  if (!template) return settings;
+  const applied = applyLibraryTemplateInternal(settings, id);
+  const shown = ensureTemplatesShown(applied, [customTemplateId(id)]);
+  return replaceDefaultSelectedForDocument(
+    shown,
+    template.documentType,
+    customTemplateId(id),
+  );
+}
+
 /** Turn the custom template off for a document (back to the built-in
- *  design) without deleting anything from the library. */
+ *  design) without deleting anything from the library. The built-in
+ *  design shows when printing and takes over as the document's
+ *  default-selected template when defaults were configured. */
 export function deactivateCustomTemplate(
   settings: TemplateSettings,
   documentType: DocumentType,
 ): TemplateSettings {
   const activeTemplateIds = { ...settings.activeTemplateIds };
   delete activeTemplateIds[documentType];
-  return {
+  const next: TemplateSettings = {
     ...settings,
     customTemplates: {
       ...settings.customTemplates,
@@ -173,24 +210,52 @@ export function deactivateCustomTemplate(
     },
     activeTemplateIds,
   };
+  const builtinId = builtinTemplateId(documentType, next.designTheme);
+  return replaceDefaultSelectedForDocument(
+    ensureTemplatesShown(next, [builtinId]),
+    documentType,
+    builtinId,
+    { onlyKind: "custom" },
+  );
 }
 
-/** Delete from the library. Deleting the applied template also turns
- *  custom printing off for that document (built-in design returns) —
- *  never leaves a ghost template printing. */
+/** Delete from the library: the template disappears from Settings and
+ *  the print dialog and its id is cleaned out of the show/default
+ *  choices. Deleting the applied template also turns custom printing
+ *  off for that document (the built-in design returns and shows when
+ *  printing) — never leaves a ghost template printing. */
 export function deleteLibraryTemplate(
   settings: TemplateSettings,
   id: string,
 ): TemplateSettings {
   const template = settings.templateLibrary.find((t) => t.id === id);
   if (!template) return settings;
+  const cleaned = withoutTemplateIds(
+    {
+      ...settings,
+      templateLibrary: settings.templateLibrary.filter((t) => t.id !== id),
+    },
+    [customTemplateId(id)],
+  );
+  if (settings.activeTemplateIds[template.documentType] !== id) {
+    return cleaned;
+  }
+  const activeTemplateIds = { ...cleaned.activeTemplateIds };
+  delete activeTemplateIds[template.documentType];
   const next: TemplateSettings = {
-    ...settings,
-    templateLibrary: settings.templateLibrary.filter((t) => t.id !== id),
+    ...cleaned,
+    customTemplates: {
+      ...cleaned.customTemplates,
+      [template.documentType]: {
+        ...cleaned.customTemplates[template.documentType],
+        enabled: false,
+      },
+    },
+    activeTemplateIds,
   };
-  return settings.activeTemplateIds[template.documentType] === id
-    ? deactivateCustomTemplate(next, template.documentType)
-    : next;
+  return ensureTemplatesShown(next, [
+    builtinTemplateId(template.documentType, next.designTheme),
+  ]);
 }
 
 /** Duplicate an entry ("Name copy"); the copy is not applied. */
@@ -199,6 +264,7 @@ export function duplicateLibraryTemplate(
   id: string,
   newId: string,
   now?: string,
+  defaultDocuments?: string[],
 ): { settings: TemplateSettings; template: SavedCustomTemplate | null } {
   const source = settings.templateLibrary.find((t) => t.id === id);
   if (!source) return { settings, template: null };
@@ -210,6 +276,7 @@ export function duplicateLibraryTemplate(
     source: "duplicate",
     now,
     apply: false,
+    defaultDocuments,
   });
 }
 

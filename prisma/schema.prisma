@@ -114,7 +114,9 @@ model PrintJobItem {
   printJob      PrintJob @relation(fields: [printJobId], references: [id], onDelete: Cascade)
   orderId       String // gid://shopify/Order/...
   orderName     String // e.g. #1001 (not PII)
-  documentType  String // invoice|packing_slip|pick_list
+  documentType  String // invoice|packing_slip|pick_list|credit_note
+  templateId    String? // printable-template id (builtin:invoice:classic | custom:<libraryId>); null = printed before templates were recorded
+  templateName  String? // template name at print time (shown in history, incl. after deletion)
   fulfilmentId  String? // set when printed per-fulfilment (partial shipments)
   position      Int      @default(0) // position within the collated batch
   createdAt     DateTime @default(now())

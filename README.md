@@ -13,7 +13,7 @@ Orders with COD/prepaid + fulfilment filters, collated print setup
 (documents incl. credit notes, all paper sizes, sort by courier/COD/SKU/
 age, print by fulfilment), consolidated + per-order pick lists, template
 gallery + named custom-template library, print history with
-single-document reprint on every plan, saved presets, draft-order
+single-document reprint on every plan, draft-order
 printing, bulk ZIP export, custom invoice numbering, Shopify Billing
 (Free/Basic visible; Pro is a hidden legacy tier), auto-print station
 with print confirmation + optional silent printing, optional auto-email
@@ -63,8 +63,9 @@ Success looks like: the app opens embedded in your dev store admin with
 the single Shopify admin menu (`s-app-nav`: Home / Orders /
 Templates / Print history / Print station / Plans / Settings — there is
 no second in-app sidebar), and the Orders lists your dev store
-orders. Select a few orders → Print →
-a new tab opens with the collated documents and the print dialog.
+orders. Select a few orders → Print → the **Print N orders** dialog
+opens (templates, paper, More options) → **Print N documents** opens
+the browser print window with the collated documents.
 
 Later updates:
 
@@ -115,8 +116,17 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
   review, written from actual storage; keep in sync with the schema)
 - `app/routes/app.tsx` — embedded shell: single `s-app-nav` admin menu
 - `app/routes/app._index.tsx` — dashboard / onboarding checklist
-- `app/routes/app.orders.tsx` — Orders: To print / COD to print /
-  Printed / All tabs + search, sticky print bar, Change panel
+- `app/routes/app.orders.tsx` — Orders: opens on All (unfulfilled +
+  fulfilled + printed, newest first, Printed badge on printed rows),
+  then To print / COD to print / Printed tabs + search (Enter
+  searches immediately), 50 orders at a time with Load more
+  (selection kept), one sticky top bar that swaps tabs + search for
+  select-all / "N selected" / Clear / Print (same height, no bottom
+  print bar, no Change panel); Print opens the print dialog and
+  the route also saves print presets
+- `app/components/orders/print-dialog.tsx` — Polaris `s-modal`
+  print dialog ("Print N orders"); `app/lib/print-dialog.ts` —
+  pure grouping/document-count/validation/preset logic
 - `app/routes/app.drafts.tsx` — draft orders (own page, via More menu)
 - `app/routes/app.print.tsx` — records PrintJob, returns collated print
   view (full order details fetched by ID here)
@@ -136,7 +146,12 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
 - `app/routes/cron.email-retry.tsx` — `GET /cron/email-retry` (Bearer
   `CRON_SECRET`)
 - `app/lib/documents.ts` — invoice / packing slip / pick list / credit
-  note rendering, print CSS (all paper sizes), real Code128 barcode + QR
+  note rendering (several templates per order), print CSS (all paper
+  sizes, every design scoped per document), real Code128 barcode + QR
+- `app/lib/printable-templates.ts` — shared printable-template
+  registry (`listPrintableTemplates`), selection validation/defaults
+- `app/lib/css-scope.ts` — scopes a custom template's `<style>` to its
+  own document so designs in one batch don't affect each other
 - `app/lib/orders.server.ts` — GraphQL fetching: light queue queries,
   full by-ID queries for print/export/station/email, COD detection,
   query-cost logging, THROTTLED retry
@@ -222,7 +237,7 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
   Dashboard, update the Render `SCOPES` env to match, and re-approve
   on the store. Until then the section shows a scope banner and
   everything else keeps working (graceful degradation).
-- Bulk ZIP export: "Export ZIP" in print setup downloads the selected
+- Bulk ZIP export: "Export ZIP" (Orders → More) downloads the selected
   documents as one HTML file per order/document + `index.html`.
   Counts against plan usage like printing and is recorded in history.
 - Custom invoice numbering + bank details: Templates settings
@@ -232,12 +247,134 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
   (`InvoiceNumberAssignment` table; migration
   `20261223190000_invoice_numbering`). Bank details print on invoices.
 
+## Multi-template print/export (Task 1, 2026-12-23)
+
+- `listPrintableTemplates(settings)` (`app/lib/printable-templates.ts`)
+  is the shared registry: every gallery design for invoice / packing
+  slip / pick list / credit note (`builtin:invoice:classic`, …) plus
+  every custom library template (`custom:<libraryId>`), each
+  `{id, name, documentType, kind, enabled}`. Enabled = shown when
+  printing (Task 2, below).
+- `/app/print` and `/app/export` accept several `templateIds`; each
+  selected template renders per order. The old `documents` input
+  still works (auto-print, drafts, presets, history, emails): it
+  prints each type's current default (applied custom template, else
+  the current gallery design). Sending both unions them (explicit
+  templates + defaults for uncovered document types). The server
+  validates ids against the shop's enabled templates and rejects
+  unknown/deleted/disabled/other-shop ids with a clear message; HTML
+  from the browser is never accepted.
+- Collation: combined pick lists print once per selected pick-list
+  template before the orders; per order the order is pick list
+  (per-order mode), packing slip, invoice, credit note. Built-in
+  theme CSS and custom `<style>` are scoped per document. The same
+  assigned invoice number shows on every invoice template, and usage
+  counts orders, not documents/templates.
+- `PrintJobItem.templateId` / `templateName` (nullable, migration
+  `20261223210000_print_job_item_template`) record what printed.
+  History reprints use the same template; a deleted/disabled
+  template is named there and the reprint offers the current default
+  (server-validated fallback). Legacy items reprint by document type.
+- A custom template that fails to render is never silently replaced:
+  print/export return 422 (`template_render_failed`) naming it, no
+  job/usage is recorded, and the print/export UI offers "Continue
+  without the failed template" (resubmits with
+  `continueWithoutTemplateIds`).
+
+## Templates shown when printing (Task 2, 2026-12-23)
+
+- Settings → **Templates shown when printing** lists every template
+  grouped Packing slip, Invoice, Pick list, Credit note — name,
+  Preview link (renders that exact template with a sample order,
+  shown or hidden; a broken custom template errors by name, never a
+  substitute), and a **Custom** label on library templates. Each row
+  has **Show when printing** and **Selected by default** (the second
+  only applies when the first is on). Choices are template ids in
+  `templateSettingsJson` (`templateVisibility` +
+  `defaultSelectedTemplateIds`) — no migration.
+- Existing shops (nothing configured yet) show the current design /
+  applied custom template per document, selected by default for the
+  shop's default documents — exactly what printed before. Once
+  configured, an explicit hide wins and a missing entry stays shown.
+- Created/duplicated templates auto-show but are not selected by
+  default, and can be turned off in Settings. Renames propagate by
+  id to Settings and the print dialog; deleting a template removes
+  it from both and cleans its stored ids. Applying a template/design
+  in Templates shows it and replaces that document's default-selected
+  choice (a custom default-selected template is not replaced by a
+  design apply).
+- Orders has no Change panel: the sticky top bar's Print button
+  opens the print dialog (Task 5, below), which submits the ticked
+  templates (`templateIds`); ZIP export uses the last-used /
+  default setup. Settings and Templates saves merge (each
+  preserves the other's fields). Auto-print documents are chosen
+  separately in Settings → Auto-print and are not changed by
+  show/default choices.
+
+## Print dialog (Task 5, 2026-12-23)
+
+- Selecting orders and choosing **Print** opens a Polaris modal
+  titled **Print N orders**. Only templates turned on in Settings
+  (**Show when printing**) appear, grouped Packing slip / Invoice /
+  Pick list / Credit note as checkboxes, with a **Custom** label on
+  library templates. A created template appears here (and in
+  Settings); turning it off removes it from the dialog only;
+  deleting it removes it from both.
+- Ticked on open: the last setup actually used on this device
+  (per shop, `localStorage` `orders-print-setup:<shop>`), ignoring
+  templates since deleted or turned off; with no usable last-used
+  setup, Settings' **Selected by default** templates are ticked
+  (shop paper/sort/pick-list/fulfilment defaults otherwise).
+  Cancelled edits are not remembered; a setup is remembered only
+  once a batch is prepared server-side.
+- **Paper size** sits below the templates. **More options** is
+  closed by default and holds sort order, pick list type
+  (one list for all orders / one per order), **Only print shipped
+  items** (packing slips per shipment), and **Saved presets**
+  (apply + save-as-preset; new presets store exact template ids in
+  `SavedPreset.filtersJson` — no migration — while older presets
+  that stored document types map to each document's current
+  default template; stale/turned-off ids are ignored).
+- The main action is **Print N documents**, counting what will
+  actually render: combined pick list once per template, per-order
+  documents per order, shipped-only packing slips per fulfilment,
+  and credit notes per refund — orders without refunds add no
+  credit notes.
+- Validations keep the dialog open: no template ticked →
+  "Choose at least one template."; nothing turned on in Settings →
+  "No templates are turned on" with a link to
+  Settings → Templates shown when printing
+  (`/app/settings#templates-shown-when-printing`, which scrolls to
+  that section); only credit notes ticked for orders with no
+  refunds → explains there is nothing to print and what to change.
+- While preparing, the dialog's controls lock and the action shows
+  "Preparing print…" (double-submit is also guarded in the print
+  form). A failure — server error, broken custom template (with
+  "Continue without the failed template"), or blocked printing —
+  keeps the dialog and every choice, reopening it if it was
+  dismissed mid-load; a retry after a prepared-but-blocked batch
+  is a verified reprint, so usage is not counted twice. Only when
+  the browser print window closes does the dialog close, the
+  selection clear, and **Didn't print? Print again** appear — the
+  app never claims the batch printed (afterprint also fires on
+  Cancel). Print-again reprint verification scopes credit notes
+  to orders that actually have refunds, so mixed batches reprint.
+- Keyboard/screen-reader/phone: Polaris modal focus trap + Escape,
+  labelled template checkboxes (document type + Custom announced),
+  validation announced and focused on submit, live document count,
+  Enter does not print from checkboxes/switches/preset name
+  (Enter there saves the preset), native More-options disclosure,
+  and touch-sized template rows that wrap on small screens.
+
 ## Known limits
 
 - Print output is browser print (HTML + print CSS), not generated PDF.
-- Orders cursor-paginates (250/page) up to 500 matching orders
+- Orders shows 50 at a time (Load more adds 50, selection kept)
   using the light query; selection/print batches support up to 500
-  orders (full details fetched by ID at print time). Paper sizes: A4,
+  orders (full details fetched by ID at print time). read_orders
+  only reaches the last 60 days — the list says "Showing orders from
+  the last 60 days" at the end; no read_all_orders permission is
+  requested. Paper sizes: A4,
   A5, Letter, Legal, 4x6 thermal label, 3x5 label, 80mm receipt, 76mm
   receipt roll, 58mm thermal (compact stacked layout on small/roll
   formats).

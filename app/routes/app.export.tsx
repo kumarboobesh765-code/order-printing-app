@@ -6,8 +6,14 @@ import {
   brandingOptionsForPlan,
   escapeHtml,
   printCss,
-  renderBatchDocuments,
+  renderBatchDocumentsWithFailures,
 } from "../lib/documents";
+import {
+  continueWithoutTemplateIdsFromForm,
+  resolveTemplateSelection,
+  templateFailurePayload,
+  templateIdsFromForm,
+} from "../lib/printable-templates";
 import { fetchPrintableByIds } from "../lib/orders.server";
 import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
 import { assignInvoiceNumbers } from "../lib/numbering.server";
@@ -18,9 +24,18 @@ import { isDocumentType, isPaperSize } from "../lib/types";
 import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/types";
 
 // Bulk ZIP export (competitor parity): selected orders' documents as
-// one HTML file per order/document plus an index.html, in a .zip.
-// Counts against plan usage like printing (recorded as a PrintJob so
-// it also shows in history); Free hard-stops, never auto-charges.
+// one HTML file per order/document/template plus an index.html, in a
+// .zip. Counts against plan usage like printing (orders, not
+// documents/templates; recorded as a PrintJob so it also shows in
+// history); Free hard-stops, never auto-charges.
+//
+// Templates (Task 1): `templateIds` selects several templates (each
+// renders per order); the old `documents` input exports each type's
+// current default template. Ids are validated against this shop's
+// enabled templates — unknown/deleted/disabled/other-shop ids are
+// rejected, HTML from the browser is never accepted, and a custom
+// template that fails to render returns 422 naming it so the client
+// can continue without it (continueWithoutTemplateIds).
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { admin, session, billing } = await authenticate.admin(request);
@@ -32,8 +47,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     .filter(isDocumentType) as DocumentType[];
   const paperSizeRaw = String(form.get("paperSize") ?? "a4");
   const sortByRaw = String(form.get("sortBy") ?? "age");
+  const templateIds = templateIdsFromForm(form);
   const options: PrintOptions = {
-    documents: documents.length ? documents : ["invoice"],
+    documents,
     paperSize: isPaperSize(paperSizeRaw) ? paperSizeRaw : "a4",
     sortBy: (["courier", "cod", "sku", "age"].includes(sortByRaw)
       ? sortByRaw
@@ -53,6 +69,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return new Response("No orders selected.", { status: 400 });
   }
 
+  const settings = parseTemplateSettings(shop.templateSettingsJson);
+  const selection = resolveTemplateSelection(settings, {
+    documents:
+      documents.length || templateIds.length ? documents : ["invoice"],
+    templateIds,
+    continueWithoutTemplateIds: continueWithoutTemplateIdsFromForm(form),
+  });
+  if (selection.error) {
+    return new Response(selection.error, { status: 400 });
+  }
+  const templates = selection.templates;
+  const effectiveDocuments = selection.documents;
+
   const plan = await syncPlanFromBilling(billing, shop);
   if (plan.monthlyOrderLimit !== null) {
     const usage = await getMonthlyUsage(shop.id);
@@ -70,16 +99,23 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       status: 404,
     });
   }
-  const settings = parseTemplateSettings(shop.templateSettingsJson);
-  if (options.documents.includes("invoice")) {
+  if (effectiveDocuments.includes("invoice")) {
+    // Allocated once per order: same number on every invoice template.
     await assignInvoiceNumbers(shop.id, orders, settings);
   }
-  const docs = renderBatchDocuments(
+  const rendered = renderBatchDocumentsWithFailures(
     orders,
-    options,
+    { ...options, documents: effectiveDocuments },
     settings,
     brandingOptionsForPlan(plan),
+    templates,
   );
+  if (rendered.failures.length > 0) {
+    return Response.json(templateFailurePayload(rendered.failures), {
+      status: 422,
+    });
+  }
+  const docs = rendered.documents;
   if (docs.length === 0) {
     return new Response(
       "Nothing to export for this selection (credit notes need orders with refunds).",
@@ -92,19 +128,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const entries: ZipEntry[] = [];
   const indexRows: string[] = [];
   for (const doc of docs) {
-    const base = `${zipSafeName(doc.orderName)}-${doc.documentType.replaceAll("_", "-")}`;
+    const base = `${zipSafeName(doc.orderName)}-${doc.documentType.replaceAll("_", "-")}-${zipSafeName(doc.templateName)}`;
     const count = (seen.get(base) ?? 0) + 1;
     seen.set(base, count);
     const filename = `${base}${count > 1 ? `-${count}` : ""}.html`;
     const html = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8" /><title>${escapeHtml(doc.orderName)} — ${escapeHtml(doc.documentType.replaceAll("_", " "))}</title>
+<head><meta charset="utf-8" /><title>${escapeHtml(doc.orderName)} — ${escapeHtml(doc.documentType.replaceAll("_", " "))} — ${escapeHtml(doc.templateName)}</title>
 <style>${printCss(options.paperSize, settings.accentColour, settings.designTheme ?? "classic")}</style></head>
 <body class="paper-${options.paperSize}">${doc.html}</body>
 </html>`;
     entries.push({ name: filename, data: encoder.encode(html) });
     indexRows.push(
-      `<li><a href="${escapeHtml(filename)}">${escapeHtml(doc.orderName)} — ${escapeHtml(doc.documentType.replaceAll("_", " "))}</a></li>`,
+      `<li><a href="${escapeHtml(filename)}">${escapeHtml(doc.orderName)} — ${escapeHtml(doc.documentType.replaceAll("_", " "))} — ${escapeHtml(doc.templateName)}</a></li>`,
     );
   }
   entries.unshift({
@@ -119,8 +155,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   await db.printJob.create({
     data: {
       shopId: shop.id,
-      documentTypes: options.documents.join(","),
+      documentTypes: effectiveDocuments.join(","),
       orderIdsJson: JSON.stringify(orders.map((o) => o.id)),
+      // Usage counts orders, never documents/templates.
       orderCount: orders.length,
       paperSize: options.paperSize,
       sortBy: options.sortBy,
@@ -134,6 +171,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           orderId: doc.orderId,
           orderName: doc.orderName,
           documentType: doc.documentType,
+          templateId: doc.templateId,
+          templateName: doc.templateName,
           fulfilmentId: doc.fulfilmentId,
           position: index,
         })),

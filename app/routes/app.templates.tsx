@@ -25,6 +25,10 @@ import {
 } from "../lib/custom-template";
 import { effectivePlan } from "../lib/billing.server";
 import {
+  defaultTemplateForDocument,
+  withAppliedDesignTheme,
+} from "../lib/printable-templates";
+import {
   ensureShop,
   parseTemplateSettings,
   templateSettingsFromForm,
@@ -58,83 +62,8 @@ import type {
   TemplateSettings,
 } from "../lib/types";
 import { eventChecked, eventValue } from "../lib/events";
+import { SAMPLE_ORDER } from "../lib/sample-order";
 import { Hero, PaperOptions, checkedProp, disabledProp } from "../components/ui";
-
-// Sample order for the live preview. Fixed date so server and client render
-// the same preview HTML (no hydration drift).
-const SAMPLE_ORDER: PrintOrder = {
-  id: "gid://shopify/Order/1001",
-  name: "#1001",
-  createdAt: "2026-12-23T10:00:00Z",
-  fulfilmentStatus: "UNFULFILLED",
-  financialStatus: "PENDING",
-  isCod: true,
-  codAmount: "1448.00",
-  currency: "INR",
-  tags: ["cod"],
-  note: "Gift wrap please — call before delivery.",
-  customerName: "Sample Customer",
-  email: null,
-  shippingAddress: [
-    "Sample Customer",
-    "12 MG Road",
-    "Bengaluru, Karnataka 560001",
-    "India",
-    "+91 98765 43210",
-  ],
-  billingAddress: [
-    "Sample Customer",
-    "4 Residency Road",
-    "Bengaluru, Karnataka 560025",
-    "India",
-  ],
-  courier: "Delhivery",
-  items: [
-    {
-      title: "Cotton T-Shirt",
-      variantTitle: "Size M / Black",
-      sku: "TEE-M-BLK",
-      quantity: 2,
-      unitPrice: "699.00",
-      lineTotal: "1398.00",
-    },
-    {
-      title: "Canvas Tote",
-      variantTitle: null,
-      sku: "TOTE-01",
-      quantity: 1,
-      unitPrice: "101.00",
-      lineTotal: "101.00",
-    },
-  ],
-  fulfillments: [],
-  refunds: [
-    {
-      id: "gid://shopify/Refund/501",
-      createdAt: "2026-12-24T10:00:00Z",
-      note: "Customer returned one t-shirt.",
-      totalRefunded: "699.00",
-      items: [
-        {
-          title: "Cotton T-Shirt",
-          variantTitle: "Size M / Black",
-          sku: "TEE-M-BLK",
-          quantity: 1,
-          unitPrice: "699.00",
-          lineTotal: "699.00",
-        },
-      ],
-      shippingRefunded: "0.00",
-      taxRefunded: "0.00",
-    },
-  ],
-  subtotal: "1399.00",
-  totalTax: "0.00",
-  totalShipping: "49.00",
-  totalDiscounts: "100.00",
-  taxesIncluded: false,
-  total: "1448.00",
-};
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -149,6 +78,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     appBranding: plan.appBranding,
     merchantLogo: plan.merchantLogo,
     settings: parseTemplateSettings(shop.templateSettingsJson),
+    defaultDocuments: shop.defaultDocuments.split(",").filter(Boolean),
     presets: presets.map((p) => ({
       id: p.id,
       name: p.name,
@@ -271,6 +201,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         html: String(form.get("customHtml") ?? ""),
         source,
         apply: form.get("apply") !== "false",
+        defaultDocuments: shop.defaultDocuments.split(",").filter(Boolean),
       });
       settings = created.settings;
       resultId = created.template?.id ?? null;
@@ -292,6 +223,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         settings,
         templateId,
         String(form.get("newTemplateId") ?? "") || crypto.randomUUID(),
+        undefined,
+        shop.defaultDocuments.split(",").filter(Boolean),
       );
       settings = duplicated.settings;
       resultId = duplicated.template?.id ?? null;
@@ -319,6 +252,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   if (intent === "preview") {
     const settings = templateSettingsFromForm(form, existing);
+    const previewTemplate = defaultTemplateForDocument(settings, "invoice");
     const html = renderPrintDocument(
       [
         {
@@ -326,6 +260,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           orderName: SAMPLE_ORDER.name,
           documentType: "invoice",
           fulfilmentId: null,
+          templateId: previewTemplate?.id ?? `builtin:invoice:${settings.designTheme}`,
+          templateName: previewTemplate?.name ?? "Invoice preview",
           html: renderInvoice(
             SAMPLE_ORDER,
             settings,
@@ -611,7 +547,9 @@ export default function TemplatesPage() {
     }
     const copyId = newTemplateId();
     setSettings(
-      (prev) => duplicateLibraryTemplate(prev, id, copyId).settings,
+      (prev) =>
+        duplicateLibraryTemplate(prev, id, copyId, undefined, data.defaultDocuments)
+          .settings,
     );
     submitLibrary({
       intent: "library-duplicate",
@@ -651,7 +589,7 @@ export default function TemplatesPage() {
     setSettings((prev) => {
       const base =
         chooserKind === "default"
-          ? applyTemplateTheme(prev, chooserTheme)
+          ? withAppliedDesignTheme(prev, chooserTheme)
           : prev;
       return addLibraryTemplate(base, {
         id,
@@ -659,6 +597,7 @@ export default function TemplatesPage() {
         documentType: doc,
         html,
         source: chooserKind,
+        defaultDocuments: data.defaultDocuments,
       }).settings;
     });
     setCustomDoc(doc);
@@ -724,6 +663,7 @@ export default function TemplatesPage() {
             html,
             source: "custom",
             apply,
+            defaultDocuments: data.defaultDocuments,
           }).settings,
       );
       setSelectedTemplateId(id);
@@ -792,7 +732,7 @@ export default function TemplatesPage() {
   // One-click gallery apply: preview updates instantly from local
   // state, save happens in the background via fetcher.
   const applyTheme = (themeId: (typeof TEMPLATE_THEMES)[number]["id"]) => {
-    setSettings((prev) => applyTemplateTheme(prev, themeId));
+    setSettings((prev) => withAppliedDesignTheme(prev, themeId));
     const formData = new FormData();
     formData.set("intent", "apply-theme");
     formData.set("designTheme", themeId);

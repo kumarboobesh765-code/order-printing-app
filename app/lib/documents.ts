@@ -11,7 +11,18 @@ import {
   renderCustomTemplate,
   type TemplateContext,
 } from "./custom-template.ts";
-import { themeCss } from "./themes.ts";
+import { scopeStyleBlocks } from "./css-scope.ts";
+import { SAMPLE_ORDER } from "./sample-order.ts";
+import {
+  DOCUMENT_LABELS,
+  defaultTemplateForDocument,
+  resolvePrintableTemplateForPreview,
+  resolvePrintableTemplates,
+  templateScopeClass,
+  type ResolvedPrintableTemplate,
+  type TemplateRenderFailure,
+} from "./printable-templates.ts";
+import { TEMPLATE_THEMES, themeById, themeCss } from "./themes.ts";
 import { paperOption, PAPER_OPTIONS } from "./types.ts";
 import type {
   DesignThemeId,
@@ -179,15 +190,31 @@ export function consolidatePickList(orders: PrintOrder[]): ConsolidatedPickLine[
     .sort((a, b) => a.sku.localeCompare(b.sku) || a.title.localeCompare(b.title));
 }
 
-/** Estimated page count for the print-setup preview. */
-export function estimatePages(orderCount: number, options: PrintOptions): number {
+/** Estimated page count for the print-setup preview. With resolved
+ *  templates, every selected template counts per order (a combined
+ *  pick list counts once per selected pick-list template); credit
+ *  notes estimate one refund per order. */
+export function estimatePages(
+  orderCount: number,
+  options: PrintOptions,
+  templates?: Array<Pick<ResolvedPrintableTemplate, "documentType">>,
+): number {
+  if (templates && templates.length > 0) {
+    let pages = 0;
+    for (const template of templates) {
+      pages +=
+        template.documentType === "pick_list" &&
+        options.pickListMode === "consolidated"
+          ? 1
+          : orderCount;
+    }
+    return pages;
+  }
   let pages = 0;
   if (options.documents.includes("pick_list")) {
     pages += options.pickListMode === "consolidated" ? 1 : orderCount;
   }
   for (const doc of options.documents) {
-    // Credit notes print one page per refund; count is unknown before
-    // fetching, so estimate one per order.
     if (doc !== "pick_list") pages += orderCount;
   }
   return pages;
@@ -453,11 +480,101 @@ export function customTemplateContext(
   };
 }
 
+/** Settings as one selected template sees them: a built-in template
+ *  renders in its own design (its theme, and that theme's accent —
+ *  except the shop's current theme, which keeps the merchant's
+ *  recoloured accent); a custom template keeps shop settings. */
+function settingsForTemplate(
+  settings: TemplateSettings,
+  template?: ResolvedPrintableTemplate,
+): TemplateSettings {
+  if (!template || template.kind !== "builtin" || !template.themeId) {
+    return settings;
+  }
+  return {
+    ...settings,
+    designTheme: template.themeId,
+    accentColour:
+      template.themeId === settings.designTheme
+        ? settings.accentColour
+        : themeById(template.themeId).accentColour,
+  };
+}
+
+/** Identity of the design a document actually renders with, for CSS
+ *  scoping + history. Explicit template wins; legacy single-document
+ *  renders (preview/email) report the current default, or a synthetic
+ *  legacy id when an enabled custom template has no library entry. */
+function documentIdentity(
+  documentType: DocumentType,
+  settings: TemplateSettings,
+  template: ResolvedPrintableTemplate | undefined,
+  custom: boolean,
+): { id: string; name: string; scopeClass: string } {
+  if (template) {
+    return {
+      id: template.id,
+      name: template.name,
+      scopeClass: templateScopeClass(template.id),
+    };
+  }
+  if (custom) {
+    const fallback = defaultTemplateForDocument(settings, documentType);
+    if (fallback?.kind === "custom") {
+      return {
+        id: fallback.id,
+        name: fallback.name,
+        scopeClass: templateScopeClass(fallback.id),
+      };
+    }
+    const legacyId = `custom:legacy-${documentType}`;
+    return {
+      id: legacyId,
+      name: "Custom template",
+      scopeClass: templateScopeClass(legacyId),
+    };
+  }
+  const fallback = defaultTemplateForDocument(settings, documentType);
+  const id =
+    fallback?.id ??
+    `builtin:${documentType}:${settings.designTheme ?? "classic"}`;
+  return {
+    id,
+    name: fallback?.name ?? "Built-in design",
+    scopeClass: templateScopeClass(id),
+  };
+}
+
+function docSectionAttrs(
+  documentType: DocumentType,
+  settings: TemplateSettings,
+  template: ResolvedPrintableTemplate | undefined,
+  custom: boolean,
+): string {
+  const identity = documentIdentity(documentType, settings, template, custom);
+  const theme =
+    template?.kind === "builtin" && template.themeId
+      ? template.themeId
+      : (settings.designTheme ?? "classic");
+  const docClass = `doc-${documentType.replaceAll("_", "-")}`;
+  return `class="doc ${custom ? "doc-custom " : ""}${docClass} theme-${theme} ${identity.scopeClass}" data-template-id="${escapeHtml(identity.id)}" data-template-name="${escapeHtml(identity.name)}"`;
+}
+
 /**
- * Render the merchant's custom template for a document type, or null to
- * fall back to the built-in design (disabled, empty, render error, or
- * empty output — a broken custom template must never blank a print run).
- * Free-plan app branding is appended even for custom templates.
+ * Render a custom template for a document.
+ *
+ * Explicit template selection (print/export batches): renders exactly
+ * that template and THROWS on failure or empty output — no silent
+ * substitute design; the route reports which template failed and lets
+ * the merchant continue without it. A built-in template returns null
+ * (render the built-in design, ignoring any active custom template).
+ *
+ * Legacy single-document renders (template preview, auto-email) keep
+ * the old behaviour: the active custom template, or null to fall back
+ * to the built-in design when disabled/empty/broken, so a broken
+ * template never blanks an email.
+ * Free-plan app branding is appended even for custom templates, and
+ * the template's <style> is scoped to this document only.
  */
 export function renderCustomDocument(
   documentType: DocumentType,
@@ -466,21 +583,45 @@ export function renderCustomDocument(
   brandingOpts: DocumentBrandingOptions = {},
   extra: TemplateContext = {},
   items?: PrintLineItem[],
+  template?: ResolvedPrintableTemplate,
 ): string | null {
-  const custom = settings.customTemplates?.[documentType];
-  if (!custom?.enabled || !custom.html.trim()) return null;
+  if (template?.kind === "builtin") return null;
+  const explicit = template?.kind === "custom";
+  const customHtml = explicit
+    ? (template.customHtml ?? "")
+    : settings.customTemplates?.[documentType]?.enabled
+      ? settings.customTemplates[documentType].html
+      : "";
+  if (!customHtml.trim()) {
+    if (explicit) {
+      throw new Error(
+        `Custom template "${template.name}" is empty. Add its HTML in Templates or continue without it.`,
+      );
+    }
+    return null;
+  }
   try {
-    const html = renderCustomTemplate(
-      custom.html,
+    const rendered = renderCustomTemplate(
+      customHtml,
       customTemplateContext(order, settings, brandingOpts, extra, items),
     ).trim();
-    if (!html) return null;
+    if (!rendered) {
+      if (explicit) {
+        throw new Error(
+          `Custom template "${template.name}" produced no output for order ${order.name}.`,
+        );
+      }
+      return null;
+    }
+    const identity = documentIdentity(documentType, settings, template, true);
+    const html = scopeStyleBlocks(rendered, identity.scopeClass);
     const brandingFooter =
       brandingOpts.showAppBranding !== false
         ? `<div class="printed-with" style="text-align:center;color:#8a909c;font-size:0.8em;margin-top:12px">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>`
         : "";
-    return `<section class="doc doc-custom doc-${documentType} theme-${settings.designTheme ?? "classic"}">${html}${brandingFooter}</section>`;
+    return `<section ${docSectionAttrs(documentType, settings, template, true)}>${html}${brandingFooter}</section>`;
   } catch (error) {
+    if (explicit) throw error;
     console.error(
       `Custom ${documentType} template failed, using built-in design:`,
       error,
@@ -573,9 +714,11 @@ export function renderCreditNote(
   refund: PrintRefund,
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
 ): string {
+  const eff = settingsForTemplate(settings, template);
   const custom = renderCustomDocument(
-    "credit_note", order, settings, brandingOpts,
+    "credit_note", order, eff, brandingOpts,
     {
       refund: {
         id: refund.id,
@@ -588,12 +731,13 @@ export function renderCreditNote(
       },
     },
     refund.items,
+    template,
   );
   if (custom) return custom;
   const totals = creditNoteTotals(order, refund);
-  const refundSettings = { ...settings, showPrices: true };
-  return `<section class="doc doc-credit-note theme-${settings.designTheme ?? "classic"}">
-    ${docHeader("Credit Note", order, settings, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, order.invoiceNumber ? `Against invoice ${order.invoiceNumber}` : "")}
+  const refundSettings = { ...eff, showPrices: true };
+  return `<section ${docSectionAttrs("credit_note", eff, template, false)}>
+    ${docHeader("Credit Note", order, eff, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, order.invoiceNumber ? `Against invoice ${order.invoiceNumber}` : "")}
     <div class="refund-banner">REFUND — ${formatMoney(refund.totalRefunded, order.currency)} returned to customer</div>
     <div class="addresses">
       ${addressBlock("Credit to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
@@ -607,7 +751,7 @@ export function renderCreditNote(
       )
       .join("")}<tr class="grand"><td>Total refunded</td><td class="num">−${formatMoney(refund.totalRefunded, order.currency)}</td></tr></table></div>
     ${refund.note ? `<div class="note"><div class="note-label">Refund note</div><div>${escapeHtml(refund.note)}</div></div>` : ""}
-    ${docFooter(order, settings, brandingOpts)}
+    ${docFooter(order, eff, brandingOpts)}
   </section>`;
 }
 
@@ -615,20 +759,24 @@ export function renderInvoice(
   order: PrintOrder,
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
 ): string {
-  const custom = renderCustomDocument("invoice", order, settings, brandingOpts);
+  const eff = settingsForTemplate(settings, template);
+  const custom = renderCustomDocument(
+    "invoice", order, eff, brandingOpts, {}, undefined, template,
+  );
   if (custom) return custom;
   const totals = invoiceTotals(order);
-  return `<section class="doc doc-invoice theme-${settings.designTheme ?? "classic"}">
-    ${docHeader(order.isDraft ? "Draft invoice" : settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, settings) ? `Invoice ${invoiceNumberFor(order, settings)}` : "")}
-    ${paymentBanner(order, settings, { prepaid: true })}
+  return `<section ${docSectionAttrs("invoice", eff, template, false)}>
+    ${docHeader(order.isDraft ? "Draft invoice" : eff.taxNumber ? "Tax Invoice" : "Invoice", order, eff, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, eff) ? `Invoice ${invoiceNumberFor(order, eff)}` : "")}
+    ${paymentBanner(order, eff, { prepaid: true })}
     <div class="addresses">
       ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
       ${addressBlock("Ship to", order.shippingAddress)}
     </div>
-    ${itemsTable(order.items, order, settings)}
+    ${itemsTable(order.items, order, eff)}
     ${
-      settings.showPrices
+      eff.showPrices
         ? `<div class="totals-wrap"><table class="totals">${totals
             .map(
               (row) =>
@@ -637,9 +785,9 @@ export function renderInvoice(
             .join("")}<tr class="grand"><td>Grand total</td><td class="num">${formatMoney(order.total, order.currency)}</td></tr></table></div>`
         : ""
     }
-    ${bankDetailsBlock(settings)}
-    ${noteBox(order, settings)}
-    ${docFooter(order, settings, brandingOpts)}
+    ${bankDetailsBlock(eff)}
+    ${noteBox(order, eff)}
+    ${docFooter(order, eff, brandingOpts)}
   </section>`;
 }
 
@@ -648,16 +796,19 @@ export function renderPackingSlip(
   settings: TemplateSettings,
   fulfilmentId?: string,
   brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
 ): string {
+  const eff = settingsForTemplate(settings, template);
   const fulfilment = fulfilmentId
     ? order.fulfillments.find((f) => f.id === fulfilmentId)
     : undefined;
   const items = fulfilment ? fulfilment.items : order.items;
   const totalUnits = items.reduce((sum, i) => sum + i.quantity, 0);
   const custom = renderCustomDocument(
-    "packing_slip", order, settings, brandingOpts,
+    "packing_slip", order, eff, brandingOpts,
     { fulfilment: fulfilment ? { tracking_company: fulfilment.trackingCompany ?? "", tracking_number: fulfilment.trackingNumber ?? "", status: fulfilment.status } : null },
     items,
+    template,
   );
   if (custom) return custom;
   const subtitle = fulfilment
@@ -665,15 +816,15 @@ export function renderPackingSlip(
     : order.courier
       ? `Courier: ${order.courier}`
       : "";
-  const slipSettings = { ...settings, showPrices: false };
-  return `<section class="doc doc-packing-slip theme-${settings.designTheme ?? "classic"}">
-    ${docHeader("Packing Slip", order, settings, subtitle, brandingOpts)}
-    ${paymentBanner(order, settings, { prepaid: true })}
+  const slipSettings = { ...eff, showPrices: false };
+  return `<section ${docSectionAttrs("packing_slip", eff, template, false)}>
+    ${docHeader("Packing Slip", order, eff, subtitle, brandingOpts)}
+    ${paymentBanner(order, eff, { prepaid: true })}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
     ${itemsTable(items, order, slipSettings, { checkbox: true })}
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} in this parcel — tick each line as you pack it.</div>
-    ${noteBox(order, settings)}
-    ${docFooter(order, settings, brandingOpts)}
+    ${noteBox(order, eff)}
+    ${docFooter(order, eff, brandingOpts)}
   </section>`;
 }
 
@@ -681,19 +832,23 @@ export function renderPickListPerOrder(
   order: PrintOrder,
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
 ): string {
-  const slipSettings = { ...settings, showPrices: false };
+  const eff = settingsForTemplate(settings, template);
+  const slipSettings = { ...eff, showPrices: false };
   const totalUnits = order.items.reduce((sum, i) => sum + i.quantity, 0);
-  const custom = renderCustomDocument("pick_list", order, settings, brandingOpts);
+  const custom = renderCustomDocument(
+    "pick_list", order, eff, brandingOpts, {}, undefined, template,
+  );
   if (custom) return custom;
-  return `<section class="doc doc-pick-list theme-${settings.designTheme ?? "classic"}">
-    ${docHeader("Pick List", order, settings, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
-    ${paymentBanner(order, settings)}
+  return `<section ${docSectionAttrs("pick_list", eff, template, false)}>
+    ${docHeader("Pick List", order, eff, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
+    ${paymentBanner(order, eff)}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
     ${itemsTable(order.items, order, slipSettings, { checkbox: true })}
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} to pick for this order.</div>
-    ${noteBox(order, settings)}
-    ${docFooter(order, settings, brandingOpts)}
+    ${noteBox(order, eff)}
+    ${docFooter(order, eff, brandingOpts)}
   </section>`;
 }
 
@@ -701,20 +856,24 @@ export function renderPickListConsolidated(
   orders: PrintOrder[],
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
+  template?: ResolvedPrintableTemplate,
 ): string {
+  const eff = settingsForTemplate(settings, template);
   const lines = consolidatePickList(orders);
   const totalUnits = lines.reduce((sum, l) => sum + l.totalQuantity, 0);
   const codCount = orders.filter((o) => o.isCod).length;
   if (orders.length > 0) {
     const custom = renderCustomDocument(
-      "pick_list", orders[0], settings, brandingOpts,
+      "pick_list", orders[0], eff, brandingOpts,
       {
         orders_count: orders.length,
         total_units: totalUnits,
         cod_count: codCount,
         pick_lines: lines.map((l) => ({ sku: l.sku, title: l.title, variant_title: l.variantTitle ?? "", quantity: l.totalQuantity, order_count: l.orderCount })),
-        order: { ...(customTemplateContext(orders[0], settings, brandingOpts).order as object), name: `${orders.length} orders`, cod: codCount > 0, cod_amount: orders.filter(o=>o.isCod).reduce((sum,o)=>sum+Number(o.codAmount ?? o.total),0).toFixed(2), line_items: lines.map((l) => ({ title: l.title, variant_title: l.variantTitle ?? "", sku: l.sku, quantity: l.totalQuantity, price: "", unit_price: "", line_total: "", total: "" })) },
+        order: { ...(customTemplateContext(orders[0], eff, brandingOpts).order as object), name: `${orders.length} orders`, cod: codCount > 0, cod_amount: orders.filter(o=>o.isCod).reduce((sum,o)=>sum+Number(o.codAmount ?? o.total),0).toFixed(2), line_items: lines.map((l) => ({ title: l.title, variant_title: l.variantTitle ?? "", sku: l.sku, quantity: l.totalQuantity, price: "", unit_price: "", line_total: "", total: "" })) },
       },
+      undefined,
+      template,
     );
     if (custom) return custom;
   }
@@ -722,19 +881,19 @@ export function renderPickListConsolidated(
     .map(
       (line) => `<tr>
         <td class="check">☐</td>
-        ${settings.showSku ? `<td class="sku">${escapeHtml(line.sku)}</td>` : ""}
+        ${eff.showSku ? `<td class="sku">${escapeHtml(line.sku)}</td>` : ""}
         <td class="item-cell"><span class="item-title">${escapeHtml(line.title)}</span>${line.variantTitle ? `<div class="muted">${escapeHtml(line.variantTitle)}</div>` : ""}</td>
         <td class="num">${line.orderCount}</td>
         <td class="num qty"><strong>${line.totalQuantity}</strong></td>
       </tr>`,
     )
     .join("");
-  return `<section class="doc doc-pick-list theme-${settings.designTheme ?? "classic"}">
+  return `<section ${docSectionAttrs("pick_list", eff, template, false)}>
     <header class="doc-header">
       <div class="store-block">
-        ${settings.logoUrl && brandingOpts.showMerchantLogo !== false ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
-        <div class="store">${escapeHtml(settings.storeName || "Store")}</div>
-        ${settings.storeAddress ? `<div class="muted">${escapeHtml(settings.storeAddress)}</div>` : ""}
+        ${eff.logoUrl && brandingOpts.showMerchantLogo !== false ? `<img class="logo" src="${escapeHtml(eff.logoUrl)}" alt="" />` : ""}
+        <div class="store">${escapeHtml(eff.storeName || "Store")}</div>
+        ${eff.storeAddress ? `<div class="muted">${escapeHtml(eff.storeAddress)}</div>` : ""}
       </div>
       <div class="doc-title">
         <h1>Pick List</h1>
@@ -743,12 +902,12 @@ export function renderPickListConsolidated(
       </div>
     </header>
     <table class="items">
-      <thead><tr><th class="check" aria-label="Picked"></th>${settings.showSku ? "<th>SKU</th>" : ""}<th>Item</th><th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
+      <thead><tr><th class="check" aria-label="Picked"></th>${eff.showSku ? "<th>SKU</th>" : ""}<th>Item</th><th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div class="units-line">Pick ${totalUnits} units across ${lines.length} line${lines.length === 1 ? "" : "s"}, then pack per order.</div>
     <footer class="doc-footer">
-      ${settings.footerText ? `<div class="footer-text">${escapeHtml(settings.footerText)}</div>` : ""}
+      ${eff.footerText ? `<div class="footer-text">${escapeHtml(eff.footerText)}</div>` : ""}
       ${brandingOpts.showAppBranding !== false ? `<div class="printed-with">Printed with ${escapeHtml(branding.appName)}</div>` : ""}
     </footer>
   </section>`;
@@ -871,8 +1030,35 @@ export function printCss(
     .no-print button { font-size: 15px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 8px; background: ${accent}; color: #fff; cursor: pointer; }
     @media print { .no-print { display: none; } }
     ${compactPaperCss()}
-    ${themeCss(themeId, accent)}
+    ${allThemeCss(themeId, accent)}
   `;
+}
+
+/**
+ * Every built-in design's CSS, each scoped to its own documents
+ * (`.doc.theme-<id>:not(.doc-custom)`), so several designs in one
+ * batch don't affect each other. The shop's current theme uses the
+ * merchant's accent; other designs use their own theme accent. The
+ * accent overrides pin the base-CSS accent spots (which carry the
+ * current theme's accent) per design.
+ */
+function allThemeCss(currentTheme: DesignThemeId, accent: string): string {
+  return TEMPLATE_THEMES.map((theme) => {
+    const themeAccent = theme.id === currentTheme ? accent : theme.accentColour;
+    const d = `.doc.theme-${theme.id}:not(.doc-custom)`;
+    // Accent pins first: the theme's own rules (same specificity,
+    // later) still win where a design deliberately differs.
+    return `${d} .doc-header { border-bottom-color: ${themeAccent}; }
+    ${d} .doc-title h1 { color: ${themeAccent}; }
+    ${d} .cod { border-left-color: ${themeAccent}; }
+    ${d} .address-label { color: ${themeAccent}; }
+    ${d} table.items thead th { border-bottom-color: ${themeAccent}; }
+    ${d} table.totals tr.grand td { border-top-color: ${themeAccent}; }
+    ${d} table.totals tr.grand td.num { color: ${themeAccent}; }
+    ${d} .note { border-left-color: ${themeAccent}; }
+    ${d} .bank-label { color: ${themeAccent}; }
+    ${themeCss(theme.id, themeAccent)}`;
+  }).join("\n");
 }
 
 export interface RenderedDocument {
@@ -880,87 +1066,182 @@ export interface RenderedDocument {
   orderName: string;
   documentType: DocumentType;
   fulfilmentId: string | null;
+  /** Printable-template id this document rendered with (history/reprint). */
+  templateId: string;
+  templateName: string;
   html: string;
 }
 
+export interface BatchRenderResult {
+  documents: RenderedDocument[];
+  /** Custom templates that failed to render (once per template). The
+   *  caller must not print a substitute: it reports these and lets the
+   *  merchant continue without them. */
+  failures: TemplateRenderFailure[];
+}
+
 /**
- * Build the collated batch: consolidated pick list first (if selected),
- * then per order in sorted order: packing slip, invoice, per-order pick
- * list. With byFulfilment, packing slips are generated per fulfilment with
- * only the shipped items (partial shipments don't reprint everything).
+ * Build the collated batch for a resolved template selection: each
+ * selected template renders per order. Combined (consolidated) pick
+ * lists print once per selected pick-list template, before the orders;
+ * then per order in sorted order: pick list (per-order mode), packing
+ * slip, invoice, credit note — templates of one type in selection
+ * order. With byFulfilment, packing slips are per fulfilment (parcel
+ * documents stay together: every packing template for one fulfilment,
+ * then the next fulfilment). Credit notes are per refund, every
+ * credit template per refund. The same assigned invoice number shows
+ * on every invoice template (allocation happens once, before render).
+ *
+ * Without explicit templates, options.templateIds is resolved against
+ * the shop settings, or options.documents uses each type's current
+ * default template (old input: auto-print/drafts/presets/history).
+ * Unknown/disabled ids throw here; routes validate first for a
+ * merchant-readable response.
+ */
+export function renderBatchDocumentsWithFailures(
+  orders: PrintOrder[],
+  options: PrintOptions,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+  templates?: ResolvedPrintableTemplate[],
+): BatchRenderResult {
+  let selected = templates;
+  if (!selected) {
+    if (options.templateIds && options.templateIds.length > 0) {
+      const resolved = resolvePrintableTemplates(settings, options.templateIds);
+      if (resolved.invalid.length > 0) {
+        throw new Error(resolved.invalid[0].message);
+      }
+      selected = resolved.templates;
+    } else {
+      selected = [];
+      for (const documentType of options.documents) {
+        const fallback = defaultTemplateForDocument(settings, documentType);
+        if (!fallback) {
+          throw new Error(
+            `No enabled template for ${documentType} — every template for it is disabled for this shop.`,
+          );
+        }
+        selected.push(fallback);
+      }
+    }
+  }
+  const byType = (type: DocumentType) =>
+    selected.filter((t) => t.documentType === type);
+  const sorted = sortOrders(orders, options.sortBy);
+  const docs: RenderedDocument[] = [];
+  const failures: TemplateRenderFailure[] = [];
+  const failedIds = new Set<string>();
+
+  const push = (
+    template: ResolvedPrintableTemplate,
+    doc: Omit<RenderedDocument, "templateId" | "templateName" | "html">,
+    render: () => string,
+  ) => {
+    if (failedIds.has(template.id)) return;
+    try {
+      docs.push({
+        ...doc,
+        templateId: template.id,
+        templateName: template.name,
+        html: render(),
+      });
+    } catch (error) {
+      failedIds.add(template.id);
+      failures.push({
+        templateId: template.id,
+        templateName: template.name,
+        documentType: template.documentType,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  if (options.pickListMode === "consolidated") {
+    for (const template of byType("pick_list")) {
+      push(
+        template,
+        { orderId: "", orderName: "ALL", documentType: "pick_list", fulfilmentId: null },
+        () => renderPickListConsolidated(sorted, settings, brandingOpts, template),
+      );
+    }
+  }
+
+  for (const order of sorted) {
+    if (options.pickListMode === "per_order") {
+      for (const template of byType("pick_list")) {
+        push(
+          template,
+          { orderId: order.id, orderName: order.name, documentType: "pick_list", fulfilmentId: null },
+          () => renderPickListPerOrder(order, settings, brandingOpts, template),
+        );
+      }
+    }
+    const packingTemplates = byType("packing_slip");
+    if (options.byFulfilment && order.fulfillments.length > 0) {
+      for (const fulfilment of order.fulfillments) {
+        for (const template of packingTemplates) {
+          push(
+            template,
+            { orderId: order.id, orderName: order.name, documentType: "packing_slip", fulfilmentId: fulfilment.id },
+            () => renderPackingSlip(order, settings, fulfilment.id, brandingOpts, template),
+          );
+        }
+      }
+    } else {
+      for (const template of packingTemplates) {
+        push(
+          template,
+          { orderId: order.id, orderName: order.name, documentType: "packing_slip", fulfilmentId: null },
+          () => renderPackingSlip(order, settings, undefined, brandingOpts, template),
+        );
+      }
+    }
+    for (const template of byType("invoice")) {
+      push(
+        template,
+        { orderId: order.id, orderName: order.name, documentType: "invoice", fulfilmentId: null },
+        () => renderInvoice(order, settings, brandingOpts, template),
+      );
+    }
+    for (const refund of order.refunds ?? []) {
+      for (const template of byType("credit_note")) {
+        push(
+          template,
+          { orderId: order.id, orderName: order.name, documentType: "credit_note", fulfilmentId: null },
+          () => renderCreditNote(order, refund, settings, brandingOpts, template),
+        );
+      }
+    }
+  }
+  return { documents: docs, failures };
+}
+
+/**
+ * Collated batch, throwing on a custom-template failure instead of
+ * silently substituting another design. Routes use
+ * renderBatchDocumentsWithFailures for the continue-without-it flow.
  */
 export function renderBatchDocuments(
   orders: PrintOrder[],
   options: PrintOptions,
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
+  templates?: ResolvedPrintableTemplate[],
 ): RenderedDocument[] {
-  const sorted = sortOrders(orders, options.sortBy);
-  const docs: RenderedDocument[] = [];
-
-  if (options.documents.includes("pick_list") && options.pickListMode === "consolidated") {
-    docs.push({
-      orderId: "",
-      orderName: "ALL",
-      documentType: "pick_list",
-      fulfilmentId: null,
-      html: renderPickListConsolidated(sorted, settings, brandingOpts),
-    });
+  const { documents, failures } = renderBatchDocumentsWithFailures(
+    orders,
+    options,
+    settings,
+    brandingOpts,
+    templates,
+  );
+  if (failures.length > 0) {
+    throw new Error(
+      `Custom template "${failures[0].templateName}" could not be rendered: ${failures[0].message}`,
+    );
   }
-
-  for (const order of sorted) {
-    if (options.documents.includes("pick_list") && options.pickListMode === "per_order") {
-      docs.push({
-        orderId: order.id,
-        orderName: order.name,
-        documentType: "pick_list",
-        fulfilmentId: null,
-        html: renderPickListPerOrder(order, settings, brandingOpts),
-      });
-    }
-    if (options.documents.includes("packing_slip")) {
-      if (options.byFulfilment && order.fulfillments.length > 0) {
-        for (const fulfilment of order.fulfillments) {
-          docs.push({
-            orderId: order.id,
-            orderName: order.name,
-            documentType: "packing_slip",
-            fulfilmentId: fulfilment.id,
-            html: renderPackingSlip(order, settings, fulfilment.id, brandingOpts),
-          });
-        }
-      } else {
-        docs.push({
-          orderId: order.id,
-          orderName: order.name,
-          documentType: "packing_slip",
-          fulfilmentId: null,
-          html: renderPackingSlip(order, settings, undefined, brandingOpts),
-        });
-      }
-    }
-    if (options.documents.includes("invoice")) {
-      docs.push({
-        orderId: order.id,
-        orderName: order.name,
-        documentType: "invoice",
-        fulfilmentId: null,
-        html: renderInvoice(order, settings, brandingOpts),
-      });
-    }
-    if (options.documents.includes("credit_note")) {
-      for (const refund of order.refunds ?? []) {
-        docs.push({
-          orderId: order.id,
-          orderName: order.name,
-          documentType: "credit_note",
-          fulfilmentId: null,
-          html: renderCreditNote(order, refund, settings, brandingOpts),
-        });
-      }
-    }
-  }
-  return docs;
+  return documents;
 }
 
 export function renderPrintDocument(
@@ -989,4 +1270,68 @@ ${docs.map((d) => d.html).join("\n")}
 ${renderOptions.autoPrint === false ? "" : `<script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 350); });</script>`}
 </body>
 </html>`;
+}
+
+/**
+ * Preview exactly one template (Settings → "Preview" link) with the
+ * sample order, shown or hidden. A custom template that fails to
+ * render returns a named error — never a substitute design.
+ */
+export function renderTemplatePreviewHtml(
+  settings: TemplateSettings,
+  templateId: string,
+  brandingOpts: DocumentBrandingOptions = {},
+): { html: string | null; error: string | null; templateName: string | null } {
+  const template = resolvePrintableTemplateForPreview(settings, templateId);
+  if (!template) {
+    return {
+      html: null,
+      error: "That template was not found for this shop — it may have been deleted.",
+      templateName: null,
+    };
+  }
+  const { documents, failures } = renderBatchDocumentsWithFailures(
+    [SAMPLE_ORDER],
+    {
+      documents: [],
+      paperSize: "a4",
+      sortBy: "age",
+      pickListMode: "per_order",
+      byFulfilment: false,
+    },
+    settings,
+    brandingOpts,
+    [template],
+  );
+  if (failures.length > 0 || documents.length === 0) {
+    return {
+      html: null,
+      error:
+        failures[0]?.message ??
+        `Template "${template.name}" produced no preview.`,
+      templateName: template.name,
+    };
+  }
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>${printCss("a4", settings.accentColour, settings.designTheme)}
+  body { background: #e8eaee; padding: 18px 12px; }
+  .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: 30px 34px; max-width: 794px; margin: 0 auto; }
+</style></head>
+<body class="paper-a4">
+${documents.map((d) => d.html).join("\n")}
+</body>
+</html>`;
+  return { html, error: null, templateName: template.name };
+}
+
+/** Merchant-facing preview heading, e.g. "Preview — Festive invoice (Invoice)". */
+export function templatePreviewHeading(
+  settings: TemplateSettings,
+  templateId: string,
+): string | null {
+  const template = resolvePrintableTemplateForPreview(settings, templateId);
+  return template
+    ? `Preview — ${template.name} (${DOCUMENT_LABELS[template.documentType]})`
+    : null;
 }
