@@ -61,6 +61,7 @@ const ORDER_FIELDS = `
   totalOutstandingSet { shopMoney { amount } }
   totalReceivedSet { shopMoney { amount } }
   taxesIncluded
+  customerLocale
   email
   customAttributes { key value }
   shippingAddress { name address1 address2 city province provinceCode zip country countryCodeV2 phone }
@@ -79,7 +80,7 @@ const ORDER_FIELDS = `
   fulfillments(first: 20) {
     id
     status
-    trackingInfo { company number }
+    trackingInfo { company number url }
     fulfillmentLineItems(first: 100) {
       nodes {
         quantity
@@ -210,6 +211,7 @@ interface RawOrder {
   totalOutstandingSet: Money;
   totalReceivedSet?: Money;
   taxesIncluded?: boolean;
+  customerLocale?: string | null;
   email: string | null;
   customAttributes?: Array<{ key: string; value: string | null }> | null;
   shippingAddress: RawAddress | null;
@@ -225,7 +227,7 @@ interface RawOrder {
   fulfillments: Array<{
     id: string;
     status: string;
-    trackingInfo: Array<{ company: string | null; number: string | null }>;
+    trackingInfo: Array<{ company: string | null; number: string | null; url?: string | null }>;
     fulfillmentLineItems: {
       nodes: Array<{ quantity: number; lineItem: RawLineItem }>;
     };
@@ -407,6 +409,7 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     status: f.status,
     trackingCompany: f.trackingInfo[0]?.company ?? null,
     trackingNumber: f.trackingInfo[0]?.number ?? null,
+    trackingUrl: f.trackingInfo[0]?.url ?? null,
     items: f.fulfillmentLineItems.nodes.map((node) =>
       mapLineItem(node.lineItem, node.quantity, locationFor(node.lineItem)),
     ),
@@ -429,6 +432,7 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     tags: raw.tags,
     note: raw.note,
     customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
+    customerLocale: raw.customerLocale ?? null,
     email: raw.email ?? null,
     customAttributes: (raw.customAttributes ?? [])
       .filter((attr) => attr && typeof attr.key === "string")

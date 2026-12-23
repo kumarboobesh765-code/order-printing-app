@@ -668,3 +668,14 @@ and on every GST document.
   (migration `20261224010000_phase5_automations`, idempotent).
   Recipient email cleared after send/bounce/terminal failure;
   customers/redact deletes messages+runs for the orders.
+
+
+## Phase 6 — Languages, codes, reports
+Document labels in English, Hindi, Tamil, French, German and Spanish
+(Settings → Language & codes; fixed language or customer language with
+fallback; merchant label edits per language; translations need native
+review). Product/SKU barcodes on item rows; QR for order, tracking or
+custom text ({order}), size in mm and header/footer position, with
+too-small-to-scan warnings. Reports in Documents (last 30 days, real
+recorded numbers only): documents by type/date, failures, emails by
+status, most-used templates, automation success, CSV export.

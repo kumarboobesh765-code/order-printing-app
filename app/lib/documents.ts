@@ -22,6 +22,7 @@ import {
   type GstCalculation,
 } from "./gst.ts";
 import { SAMPLE_ORDER } from "./sample-order.ts";
+import { documentLabels, resolveDocumentLanguage } from "./i18n.ts";
 import {  defaultTemplateForDocument,
   resolvePrintableTemplateForPreview,
   resolvePrintableTemplates,
@@ -71,6 +72,18 @@ export function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
+export function labelsFor(order: PrintOrder, settings: TemplateSettings) {
+  return documentLabels(resolveDocumentLanguage(settings, order.customerLocale), settings.labelOverrides);
+}
+export function qrValueFor(order: PrintOrder, settings: TemplateSettings): string {
+  if (settings.qrMode === "none") return "";
+  if (settings.qrMode === "tracking") {
+    const f = order.fulfillments.find((x) => x.trackingUrl || x.trackingNumber);
+    return f?.trackingUrl || f?.trackingNumber || order.id;
+  }
+  if (settings.qrMode === "custom") return (settings.qrCustomText || "{order}").replaceAll("{order}", order.name).replaceAll("{order_id}", order.id);
+  return order.id;
+}
 export function formatMoney(amount: string, currency: string): string {
   const n = Number(amount);
   if (!Number.isFinite(n)) return `${currency} ${amount}`;
@@ -288,12 +301,14 @@ function itemsTable(
   settings: TemplateSettings,
   opts: { checkbox?: boolean } = {},
 ): string {
+  const L = labelsFor(order, settings);
   const rows = items
     .map(
       (item) => `<tr>
         ${opts.checkbox ? '<td class="check">☐</td>' : ""}
         <td class="item-cell"><span class="item-title">${escapeHtml(item.title)}</span>${item.variantTitle ? `<div class="muted">${escapeHtml(item.variantTitle)}</div>` : ""}</td>
         ${settings.showSku ? `<td class="sku">${escapeHtml(item.sku ?? "—")}</td>` : ""}
+        ${settings.showProductBarcodes ? `<td class="pick-barcode">${item.barcode || item.sku ? `<div class="item-barcode">${barcodeSvg(item.barcode || item.sku || "", Math.round((settings.barcodeHeightMm ?? 12) * 3))}</div>` : "—"}</td>` : ""}
         <td class="num qty">${item.quantity}</td>
         ${settings.showPrices ? `<td class="num">${formatMoney(item.unitPrice, order.currency)}</td><td class="num line-total">${formatMoney(item.lineTotal, order.currency)}</td>` : ""}
       </tr>`,
@@ -302,10 +317,10 @@ function itemsTable(
   return `<table class="items">
     <thead><tr>
       ${opts.checkbox ? '<th class="check" aria-label="Picked"></th>' : ""}
-      <th>Item</th>
-      ${settings.showSku ? "<th>SKU</th>" : ""}
-      <th class="num">Qty</th>
-      ${settings.showPrices ? '<th class="num">Unit price</th><th class="num">Line total</th>' : ""}
+      <th>${escapeHtml(L.item)}</th>
+      ${settings.showSku ? "<th>SKU</th>" : ""}${settings.showProductBarcodes ? `<th>${escapeHtml(L.barcode)}</th>` : ""}
+      <th class="num">${escapeHtml(L.qty)}</th>
+      ${settings.showPrices ? `<th class="num">${escapeHtml(L.unitPrice)}</th><th class="num">${escapeHtml(L.lineTotal)}</th>` : ""}
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
@@ -347,6 +362,7 @@ function docHeader(
       ${docNumber ? `<div class="doc-number">${escapeHtml(docNumber)}</div>` : ""}
       <div class="muted">${escapeHtml(formatDocDate(order.createdAt))}</div>
       ${subtitle ? `<div class="doc-subtitle">${escapeHtml(subtitle)}</div>` : ""}
+      ${settings.showBarcode && settings.qrPosition === "header" && qrValueFor(order, settings) ? `<div class="code-block">${qrSvg(qrValueFor(order, settings), Math.round((settings.qrSizeMm ?? 20) * 3.78))}</div>` : ""}
     </div>
   </header>`;
 }
@@ -364,10 +380,10 @@ function paymentBanner(
 ): string {
   if (order.isCod) {
     if (!settings.showCodAmount) return "";
-    return `<div class="cod"><span class="cod-label">COD — COLLECT</span><span class="cod-amount">${formatMoney(order.codAmount ?? order.total, order.currency)}</span></div>`;
+    return `<div class="cod"><span class="cod-label">${escapeHtml(labelsFor(order, settings).codCollect)}</span><span class="cod-amount">${formatMoney(order.codAmount ?? order.total, order.currency)}</span></div>`;
   }
   if (!opts.prepaid) return "";
-  return `<div class="prepaid">PREPAID — paid online, do not collect payment</div>`;
+  return `<div class="prepaid">${escapeHtml(labelsFor(order, settings).prepaid)}</div>`;
 }
 
 function addressBlock(label: string, lines: string[]): string {
@@ -380,7 +396,7 @@ function addressBlock(label: string, lines: string[]): string {
 
 function noteBox(order: PrintOrder, settings: TemplateSettings): string {
   if (!settings.showNotes || !order.note) return "";
-  return `<div class="note"><div class="note-label">Order note</div><div>${escapeHtml(order.note)}</div></div>`;
+  return `<div class="note"><div class="note-label">${escapeHtml(labelsFor(order, settings).orderNote)}</div><div>${escapeHtml(order.note)}</div></div>`;
 }
 
 function docFooter(
@@ -388,10 +404,11 @@ function docFooter(
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
 ): string {
+  const qrVal = qrValueFor(order, settings);
   return `<footer class="doc-footer">
-    ${settings.showBarcode ? `<div class="codes"><div class="code-block">${barcodeSvg(order.name)}</div><div class="code-block">${qrSvg(order.id)}</div></div>` : ""}
+    ${settings.showBarcode ? `<div class="codes"><div class="code-block">${barcodeSvg(order.name, Math.round((settings.barcodeHeightMm ?? 12) * 3.78))}</div>${qrVal && settings.qrPosition !== "header" ? `<div class="code-block">${qrSvg(qrVal, Math.round((settings.qrSizeMm ?? 20) * 3.78))}</div>` : ""}</div>` : ""}
     ${settings.footerText ? `<div class="footer-text">${escapeHtml(settings.footerText)}</div>` : ""}
-    ${brandingOpts.showAppBranding !== false ? `<div class="printed-with">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>` : ""}
+    ${brandingOpts.showAppBranding !== false ? `<div class="printed-with">${escapeHtml(labelsFor(order, settings).printedWith)} ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>` : ""}
   </footer>`;
 }
 
@@ -604,8 +621,10 @@ export function customTemplateContext(
     billing_address_html: addressHtml(
       order.billingAddress.length ? order.billingAddress : order.shippingAddress,
     ),
-    barcode: settings.showBarcode ? barcodeSvg(order.name) : "",
-    qr_code: settings.showBarcode ? qrSvg(order.id) : "",
+    barcode: settings.showBarcode ? barcodeSvg(order.name, Math.round((settings.barcodeHeightMm ?? 12) * 3.78)) : "",
+    qr_code: settings.showBarcode && qrValueFor(order, settings) ? qrSvg(qrValueFor(order, settings), Math.round((settings.qrSizeMm ?? 20) * 3.78)) : "",
+    labels: labelsFor(order, settings),
+    language: resolveDocumentLanguage(settings, order.customerLocale),
     document_type: documentType,
     orders_count: 1,
     total_units: items.reduce((sum, i) => sum + i.quantity, 0),
@@ -780,7 +799,7 @@ export function renderCustomDocument(
         : "";
     const brandingFooter =
       brandingOpts.showAppBranding !== false
-        ? `<div class="printed-with" style="text-align:center;color:#8a909c;font-size:0.8em;margin-top:12px">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>`
+        ? `<div class="printed-with" style="text-align:center;color:#8a909c;font-size:0.8em;margin-top:12px">${escapeHtml(labelsFor(order, settings).printedWith)} ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>`
         : "";
     return `<section ${docSectionAttrs(documentType, settings, template, true)}>${html}${gstAppend}${brandingFooter}</section>`;
   } catch (error) {
@@ -1097,11 +1116,11 @@ export function renderReceipt(
           `<div class="refund-banner">PAYMENT DUE — ${formatMoney(payment.outstanding, order.currency)}</div>`;
   const receiptSettings = { ...eff, showPrices: true };
   return `<section ${docSectionAttrs("receipt", eff, template, false)}>
-    ${docHeader("Receipt", order, eff, payment.status === "paid" ? "Payment received" : "Payment receipt", brandingOpts, order.invoiceNumber ? `Invoice ref ${order.invoiceNumber}` : "")}
+    ${docHeader(labelsFor(order, eff).receipt, order, eff, payment.status === "paid" ? "Payment received" : "Payment receipt", brandingOpts, order.invoiceNumber ? `Invoice ref ${order.invoiceNumber}` : "")}
     ${banner}
     <div class="addresses">
       ${addressBlock("Received from", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
-      ${addressBlock("Ship to", order.shippingAddress)}
+      ${addressBlock(labelsFor(order, eff).shipTo, order.shippingAddress)}
     </div>
     ${itemsTable(order.items, order, receiptSettings)}
     ${totalsTable(invoiceTotals(order), "Grand total", order.total, order.currency)}
@@ -1129,10 +1148,10 @@ export function renderProforma(
   // A proforma is a payment request, never an issued invoice: no
   // invoice number (draft or regular order), bank details shown.
   return `<section ${docSectionAttrs("proforma", eff, template, false)}>
-    ${docHeader("Proforma Invoice", order, eff, "Not a tax invoice — payment requested", brandingOpts)}
+    ${docHeader(labelsFor(order, eff).proforma, order, eff, "Not a tax invoice — payment requested", brandingOpts)}
     <div class="addresses">
-      ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
-      ${addressBlock("Ship to", order.shippingAddress)}
+      ${addressBlock(labelsFor(order, eff).billTo, order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
+      ${addressBlock(labelsFor(order, eff).shipTo, order.shippingAddress)}
     </div>
     ${itemsTable(order.items, order, proformaSettings)}
     ${totalsTable(invoiceTotals(order), "Amount payable", order.total, order.currency)}
@@ -1170,9 +1189,9 @@ export function renderDeliveryNote(
       : "";
   const noteSettings = { ...eff, showPrices: false };
   return `<section ${docSectionAttrs("delivery_note", eff, template, false)}>
-    ${docHeader("Delivery Note", order, eff, subtitle, brandingOpts, order.invoiceNumber ? `Invoice ref ${order.invoiceNumber}` : "")}
+    ${docHeader(labelsFor(order, eff).deliveryNote, order, eff, subtitle, brandingOpts, order.invoiceNumber ? `Invoice ref ${order.invoiceNumber}` : "")}
     ${paymentBanner(order, eff, { prepaid: true })}
-    <div class="addresses">${addressBlock("Deliver to", order.shippingAddress)}</div>
+    <div class="addresses">${addressBlock(labelsFor(order, eff).deliverTo, order.shippingAddress)}</div>
     ${itemsTable(items, order, noteSettings, { checkbox: true })}
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} in this delivery — please check each line on receipt.</div>
     <div class="signature-row">
@@ -1200,11 +1219,11 @@ export function renderInvoice(
   const gstEnabled = Boolean(eff.gst?.enabled) && !order.isDraft;
   const gstView = gstEnabled ? gstSettingsView(eff) : eff;
   return `<section ${docSectionAttrs("invoice", eff, template, false)}>
-    ${docHeader(order.isDraft ? "Draft invoice" : gstEnabled || eff.taxNumber ? "Tax Invoice" : "Invoice", order, gstView, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, eff) ? `Invoice ${invoiceNumberFor(order, eff)}` : "")}
+    ${docHeader(order.isDraft ? "Draft invoice" : gstEnabled || eff.taxNumber ? "Tax Invoice" : labelsFor(order, eff).invoice, order, gstView, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, eff) ? `Invoice ${invoiceNumberFor(order, eff)}` : "")}
     ${paymentBanner(order, eff, { prepaid: true })}
     <div class="addresses">
-      ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
-      ${addressBlock("Ship to", order.shippingAddress)}
+      ${addressBlock(labelsFor(order, eff).billTo, order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
+      ${addressBlock(labelsFor(order, eff).shipTo, order.shippingAddress)}
     </div>
     ${gstEnabled ? gstDocumentBlock(order, eff) : `${itemsTable(order.items, order, eff)}
     ${
@@ -1250,9 +1269,9 @@ export function renderPackingSlip(
       : "";
   const slipSettings = { ...eff, showPrices: false };
   return `<section ${docSectionAttrs("packing_slip", eff, template, false)}>
-    ${docHeader("Packing Slip", order, eff, subtitle, brandingOpts)}
+    ${docHeader(labelsFor(order, eff).packingSlip, order, eff, subtitle, brandingOpts)}
     ${paymentBanner(order, eff, { prepaid: true })}
-    <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
+    <div class="addresses">${addressBlock(labelsFor(order, eff).shipTo, order.shippingAddress)}</div>
     ${itemsTable(items, order, slipSettings, { checkbox: true })}
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} in this parcel — tick each line as you pack it.</div>
     ${noteBox(order, eff)}
@@ -1308,11 +1327,11 @@ export function renderPickListPerOrder(
     )
     .join("");
   return `<section ${docSectionAttrs("pick_list", eff, template, false)}>
-    ${docHeader("Pick List", order, eff, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
+    ${docHeader(labelsFor(order, eff).pickList, order, eff, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
     ${paymentBanner(order, eff)}
-    <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
+    <div class="addresses">${addressBlock(labelsFor(order, eff).shipTo, order.shippingAddress)}</div>
     <table class="items">
-      <thead><tr><th class="check" aria-label="Picked"></th><th>Image</th><th>Item</th>${eff.showSku ? "<th>SKU</th>" : ""}${eff.showBarcode ? "<th>Barcode</th>" : ""}<th class="num">Qty</th></tr></thead>
+      <thead><tr><th class="check" aria-label="Picked"></th><th>Image</th><th>${escapeHtml(labelsFor(order, eff).item)}</th>${eff.showSku ? "<th>SKU</th>" : ""}${eff.showBarcode ? "<th>Barcode</th>" : ""}<th class="num">Qty</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} to pick for this order.</div>
@@ -1373,13 +1392,13 @@ export function renderPickListConsolidated(
       </div>
     </header>
     <table class="items">
-      <thead><tr><th class="check" aria-label="Picked"></th><th>Image</th>${eff.showSku ? "<th>SKU</th>" : ""}<th>Item</th>${eff.showBarcode ? "<th>Barcode</th>" : ""}<th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
+      <thead><tr><th class="check" aria-label="Picked"></th><th>Image</th>${eff.showSku ? "<th>SKU</th>" : ""}<th>${escapeHtml(documentLabels(resolveDocumentLanguage(eff), eff.labelOverrides).item)}</th>${eff.showBarcode ? "<th>Barcode</th>" : ""}<th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
     <div class="units-line">Pick ${totalUnits} units across ${lines.length} line${lines.length === 1 ? "" : "s"}, then pack per order.</div>
     <footer class="doc-footer">
       ${eff.footerText ? `<div class="footer-text">${escapeHtml(eff.footerText)}</div>` : ""}
-      ${brandingOpts.showAppBranding !== false ? `<div class="printed-with">Printed with ${escapeHtml(branding.appName)}</div>` : ""}
+      ${brandingOpts.showAppBranding !== false ? `<div class="printed-with">${escapeHtml(documentLabels(resolveDocumentLanguage(eff), eff.labelOverrides).printedWith)} ${escapeHtml(branding.appName)}</div>` : ""}
     </footer>
   </section>`;
 }

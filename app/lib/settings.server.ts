@@ -14,6 +14,7 @@ import {
 } from "./types";
 import { sanitizeCustomHtml } from "./custom-template";
 import { normalizeGstSettings } from "./gst.ts";
+import { isDocumentLanguage, normalizeLabelOverrides } from "./i18n.ts";
 import {
   addLibraryTemplate,
   applyLibraryTemplate,
@@ -107,6 +108,15 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
         Number(parsed.invoiceNumberStart) >= 1
           ? Math.floor(Number(parsed.invoiceNumberStart))
           : DEFAULT_TEMPLATE_SETTINGS.invoiceNumberStart,
+      languageMode: parsed.languageMode === "customer" ? "customer" : "fixed",
+      documentLanguage: typeof parsed.documentLanguage === "string" && isDocumentLanguage(parsed.documentLanguage) ? parsed.documentLanguage : "en",
+      labelOverrides: normalizeLabelOverrides(parsed.labelOverrides),
+      showProductBarcodes: parsed.showProductBarcodes === true,
+      qrMode: ["order","tracking","custom","none"].includes(parsed.qrMode) ? parsed.qrMode : "order",
+      qrCustomText: typeof parsed.qrCustomText === "string" ? parsed.qrCustomText.slice(0,500) : "",
+      qrSizeMm: Math.min(60, Math.max(8, Number(parsed.qrSizeMm) || 20)),
+      qrPosition: parsed.qrPosition === "header" ? "header" : "footer",
+      barcodeHeightMm: Math.min(30, Math.max(5, Number(parsed.barcodeHeightMm) || 12)),
       gst: normalizeGstSettings(parsed.gst, {
         taxNumber: typeof parsed.taxNumber === "string" ? parsed.taxNumber : "",
         storeName: typeof parsed.storeName === "string" ? parsed.storeName : "",
@@ -189,6 +199,15 @@ export function templateSettingsFromForm(
     // GST settings are saved from Settings → GST; the Templates form
     // must never wipe them.
     gst: existing?.gst ?? DEFAULT_TEMPLATE_SETTINGS.gst,
+    languageMode: existing?.languageMode ?? "fixed",
+    documentLanguage: existing?.documentLanguage ?? "en",
+    labelOverrides: existing?.labelOverrides ?? {},
+    showProductBarcodes: existing?.showProductBarcodes ?? false,
+    qrMode: existing?.qrMode ?? "order",
+    qrCustomText: existing?.qrCustomText ?? "",
+    qrSizeMm: existing?.qrSizeMm ?? 20,
+    qrPosition: existing?.qrPosition ?? "footer",
+    barcodeHeightMm: existing?.barcodeHeightMm ?? 12,
   };
 }
 

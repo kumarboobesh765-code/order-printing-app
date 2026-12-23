@@ -44,6 +44,7 @@ import {
   upsertGstOverride,
 } from "../lib/gst.server";
 import { fetchQueueOrders } from "../lib/orders.server";
+import { DOCUMENT_LANGUAGES, LABEL_KEYS, codeWarnings, documentLabels, isDocumentLanguage, normalizeLabelOverrides } from "../lib/i18n";
 import { isDocumentType, isPaperSize } from "../lib/types";
 import {
   PageIntro,
@@ -252,6 +253,31 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // into the latest template settings, preserving everything Templates
   // saved (store details, library, theme) — and touch nothing else,
   // so print defaults and auto-print choices stay as they are.
+  if (form.get("intent") === "language-codes") {
+    const existing = parseTemplateSettings(shop.templateSettingsJson);
+    const langRaw = String(form.get("documentLanguage") ?? "en");
+    const lang = isDocumentLanguage(langRaw) ? langRaw : "en";
+    const overrides = { ...existing.labelOverrides };
+    const entry: Record<string,string> = {};
+    for (const key of LABEL_KEYS) { const v = String(form.get(`label_${key}`) ?? "").trim(); if (v) entry[key]=v.slice(0,120); }
+    // Only store labels that differ from built-in for chosen language.
+    const built = documentLabels(lang, {});
+    for (const k of Object.keys(entry)) if (entry[k] === built[k as keyof typeof built]) delete entry[k];
+    if (Object.keys(entry).length) overrides[lang] = entry as never; else delete overrides[lang];
+    const qrModeRaw = String(form.get("qrMode") ?? "order");
+    const settings = { ...existing,
+      languageMode: form.get("languageMode") === "customer" ? "customer" as const : "fixed" as const,
+      documentLanguage: lang, labelOverrides: normalizeLabelOverrides(overrides),
+      showProductBarcodes: form.get("showProductBarcodes") === "on",
+      qrMode: (["order","tracking","custom","none"].includes(qrModeRaw) ? qrModeRaw : "order") as never,
+      qrCustomText: String(form.get("qrCustomText") ?? "").slice(0,500),
+      qrSizeMm: Math.min(60, Math.max(8, Number(form.get("qrSizeMm")) || 20)),
+      qrPosition: form.get("qrPosition") === "header" ? "header" as const : "footer" as const,
+      barcodeHeightMm: Math.min(30, Math.max(5, Number(form.get("barcodeHeightMm")) || 12)),
+    };
+    await db.shop.update({ where: { id: shop.id }, data: { templateSettingsJson: JSON.stringify(settings) } });
+    return { saved: true, section: "language" as const, error: null };
+  }
   if (form.get("intent") === "template-visibility") {
     const existing = parseTemplateSettings(shop.templateSettingsJson);
     const settings = withTemplateShowSettings(
@@ -819,6 +845,43 @@ export default function SettingsPage() {
                 Edit templates
               </s-button>
             </s-stack>
+          </s-stack>
+        </Form>
+      </s-section>
+
+      <s-section heading="Language & codes" subheading="Document labels in English, Hindi, Tamil, French, German or Spanish. Please have translations reviewed. Codes must be big enough to scan from paper.">
+        <Form method="post">
+          <input type="hidden" name="intent" value="language-codes" />
+          <s-stack gap="base">
+            {actionData?.saved && actionData.section === "language" ? <s-banner tone="success" heading="Language & codes saved">Next prints use these labels and codes.</s-banner> : null}
+            {codeWarnings(data.templateSettings).map((w) => <s-banner key={w} tone="warning" heading="Code may be too small to scan">{w}</s-banner>)}
+            <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
+              <s-select label="Language choice" name="languageMode" value={data.templateSettings.languageMode}>
+                <s-option value="fixed">Fixed language below</s-option>
+                <s-option value="customer">Customer language (fallback below)</s-option>
+              </s-select>
+              <s-select label="Document language" name="documentLanguage" value={data.templateSettings.documentLanguage}>
+                {DOCUMENT_LANGUAGES.map((l) => <s-option key={l.value} value={l.value}>{l.label}</s-option>)}
+              </s-select>
+              <s-select label="QR code" name="qrMode" value={data.templateSettings.qrMode}>
+                <s-option value="order">Order</s-option><s-option value="tracking">Tracking link / number</s-option>
+                <s-option value="custom">Custom text</s-option><s-option value="none">No QR code</s-option>
+              </s-select>
+              <s-select label="QR position" name="qrPosition" value={data.templateSettings.qrPosition}>
+                <s-option value="footer">Footer</s-option><s-option value="header">Header</s-option>
+              </s-select>
+              <s-number-field label="QR size (mm, 20+ recommended)" name="qrSizeMm" value={String(data.templateSettings.qrSizeMm)} min={8} max={60} />
+              <s-number-field label="Barcode height (mm, 10+ recommended)" name="barcodeHeightMm" value={String(data.templateSettings.barcodeHeightMm)} min={5} max={30} />
+            </s-grid>
+            <s-text-field label="Custom QR text (use {order} for order number)" name="qrCustomText" value={data.templateSettings.qrCustomText} />
+            <s-checkbox label="Show product / SKU barcode on item rows" name="showProductBarcodes" value="on" {...checkedProp(data.templateSettings.showProductBarcodes)} />
+            <s-text type="strong">Edit labels for the selected language (blank = built-in)</s-text>
+            <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
+              {LABEL_KEYS.map((key) => (
+                <s-text-field key={key} label={key} name={`label_${key}`} value={documentLabels(data.templateSettings.documentLanguage, data.templateSettings.labelOverrides)[key]} />
+              ))}
+            </s-grid>
+            <s-button type="submit" variant="primary">Save language & codes</s-button>
           </s-stack>
         </Form>
       </s-section>

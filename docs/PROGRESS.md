@@ -294,3 +294,14 @@ topics, rule execution, email send/bounce, station tab in iframe.
 Manual test: turn on paid→email (test first), create+pay order,
 duplicate webhook resend, refund→credit note, COD print rule,
 manual email, bounce webhook.
+
+
+## Phase 6 — Languages, codes, reports
+Document labels in English, Hindi, Tamil, French, German and Spanish
+(Settings → Language & codes; fixed language or customer language with
+fallback; merchant label edits per language; translations need native
+review). Product/SKU barcodes on item rows; QR for order, tracking or
+custom text ({order}), size in mm and header/footer position, with
+too-small-to-scan warnings. Reports in Documents (last 30 days, real
+recorded numbers only): documents by type/date, failures, emails by
+status, most-used templates, automation success, CSV export.

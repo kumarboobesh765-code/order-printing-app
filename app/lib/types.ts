@@ -125,6 +125,7 @@ export interface PrintFulfilment {
   status: string;
   trackingCompany: string | null;
   trackingNumber: string | null;
+  trackingUrl?: string | null;
   items: PrintLineItem[]; // only items in this fulfilment (partial shipments)
 }
 
@@ -151,6 +152,7 @@ export interface PrintOrder {
   tags: string[];
   note: string | null;
   customerName: string | null;
+  customerLocale?: string | null;
   email: string | null;
   shippingAddress: string[]; // formatted lines
   billingAddress: string[];
@@ -362,6 +364,15 @@ export interface TemplateSettings {
    *  fulfilment location then SKU. */
   pickListSort: "sku" | "name" | "location";
   gst: GstSettings;
+  languageMode: "fixed" | "customer";
+  documentLanguage: import("./i18n.ts").DocumentLanguage;
+  labelOverrides: import("./i18n.ts").LabelOverrides;
+  showProductBarcodes: boolean;
+  qrMode: "order" | "tracking" | "custom" | "none";
+  qrCustomText: string;
+  qrSizeMm: number;
+  qrPosition: "footer" | "header";
+  barcodeHeightMm: number;
 }
 
 export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
@@ -393,6 +404,15 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
   bankDetails: "",
   pickListSort: "sku",
   gst: { ...DEFAULT_GST_SETTINGS },
+  languageMode: "fixed",
+  documentLanguage: "en",
+  labelOverrides: {},
+  showProductBarcodes: false,
+  qrMode: "order",
+  qrCustomText: "",
+  qrSizeMm: 20,
+  qrPosition: "footer",
+  barcodeHeightMm: 12,
 };
 
 export interface PrintOptions {

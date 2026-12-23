@@ -9,6 +9,7 @@ import { enqueuePdfJob } from "../lib/queue.server";
 import { fetchPrintableByIds } from "../lib/orders.server";
 import { queueManualEmail } from "../lib/email-messages.server";
 import { PageIntro, formatDateTime } from "../components/ui";
+import { buildReport, reportToCsv } from "../lib/reports";
 
 // Documents: everything generated (PDF/ZIP), search, status, download
 // (expiring signed link), retry failed, resend invoice email; plus
@@ -26,6 +27,12 @@ interface DocumentRow {
   fileName: string | null; fileKey: string | null; fileSize: number | null;
   snapshotId: string | null; version: number; createdAt: Date;
 }
+const reportDb = db as unknown as {
+  document: { findMany: (a: unknown) => Promise<Array<{type:string;status:string;templateName:string|null;createdAt:Date}>> };
+  printJobItem: { findMany: (a: unknown) => Promise<Array<{documentType:string;templateName:string|null;createdAt:Date;printJob:{shopId:string}}>> };
+  emailMessage: { findMany: (a: unknown) => Promise<Array<{status:string;createdAt:Date}>> };
+  automationRun: { findMany: (a: unknown) => Promise<Array<{status:string;createdAt:Date}>> };
+};
 const documentsDb = db as unknown as {
   document: {
     findMany: (args: unknown) => Promise<DocumentRow[]>;
@@ -56,7 +63,23 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       ...(q ? { OR: [{ orderName: { contains: q } }, { type: { contains: q } }, { number: { contains: q } }] } : {}) },
     orderBy: { updatedAt: "desc" }, take: 100,
   });
-  return { q, status,
+  const since = new Date(Date.now() - 30*24*60*60*1000);
+  const [rDocs, rPrint, rEmails, rRuns] = await Promise.all([
+    reportDb.document.findMany({ where:{shopId:shop.id,createdAt:{gte:since}}, select:{type:true,status:true,templateName:true,createdAt:true}, take:5000 }),
+    reportDb.printJobItem.findMany({ where:{createdAt:{gte:since},printJob:{shopId:shop.id}}, select:{documentType:true,templateName:true,createdAt:true,printJob:{select:{shopId:true}}}, take:5000 }),
+    reportDb.emailMessage.findMany({ where:{shopId:shop.id,createdAt:{gte:since}}, select:{status:true,createdAt:true}, take:5000 }).catch(()=>[]),
+    reportDb.automationRun.findMany({ where:{shopId:shop.id,createdAt:{gte:since}}, select:{status:true,createdAt:true}, take:5000 }).catch(()=>[]),
+  ]);
+  const report = buildReport({
+    documents: rDocs.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
+    printItems: rPrint.map(d=>({documentType:d.documentType,templateName:d.templateName,createdAt:d.createdAt.toISOString()})),
+    emails: rEmails.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
+    automationRuns: rRuns.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
+  }, 30);
+  if (url.searchParams.get("report") === "csv") {
+    return new Response(reportToCsv(report), { headers: { "Content-Type":"text/csv; charset=utf-8", "Content-Disposition":'attachment; filename="order-printing-report-30d.csv"' } });
+  }
+  return { q, status, report,
     issued: issued.map((d) => ({
       id: d.id, type: d.type, number: d.number, orderName: d.orderName,
       refundId: d.refundId, templateName: d.templateName,
@@ -129,6 +152,14 @@ export default function DocumentsPage() {
             <s-button type="submit" variant="primary">Search</s-button>
           </s-stack>
         </Form>
+        <s-stack gap="small-100">
+          <s-text type="strong">Reports — last {data.report.days} days</s-text>
+          <s-text>Printed documents: {data.report.printedDocuments} · Failures: {data.report.failures} · Automation runs: {data.report.automation.total} ({data.report.automation.success} success, {data.report.automation.failed} failed{data.report.automation.successRate !== null ? `, ${data.report.automation.successRate}% success` : ""})</s-text>
+          <s-text color="subdued">By type: {data.report.documentsByType.map(x=>`${x.type.replaceAll("_"," ")} ${x.count}`).join(" · ") || "none yet"}</s-text>
+          <s-text color="subdued">Emails: {data.report.emailsByStatus.map(x=>`${x.status} ${x.count}`).join(" · ") || "none yet"}</s-text>
+          <s-text color="subdued">Most used templates: {data.report.topTemplates.map(x=>`${x.template} ${x.count}`).join(" · ") || "none yet"}</s-text>
+          <a href="?report=csv">Download report CSV</a>
+        </s-stack>
         {data.issued.length > 0 ? (
           <s-stack gap="base">
             <s-text type="strong">Issued invoices &amp; credit notes</s-text>

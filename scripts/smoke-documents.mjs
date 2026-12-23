@@ -4092,3 +4092,38 @@ console.log("phase1 pdf assertions passed");
     .startsWith("When Order paid"));
   console.log("phase5 automation assertions passed");
 }
+
+// --- Phase 6 languages, codes, reports ---
+{
+  const i18n = await import("../app/lib/i18n.ts");
+  const reports = await import("../app/lib/reports.ts");
+  for (const lang of ["en","hi","ta","fr","de","es"]) {
+    const labels = i18n.documentLabels(lang, {});
+    for (const key of i18n.LABEL_KEYS) assert.ok(labels[key], `${lang}.${key}`);
+  }
+  assert.equal(i18n.languageFromLocale("hi-IN"), "hi");
+  assert.equal(i18n.languageFromLocale("pt-BR"), null);
+  assert.equal(i18n.resolveDocumentLanguage({languageMode:"customer",documentLanguage:"en"}, "ta-IN"), "ta");
+  assert.equal(i18n.resolveDocumentLanguage({languageMode:"customer",documentLanguage:"fr"}, "pt"), "fr");
+  assert.equal(i18n.documentLabels("hi", {hi:{invoice:"मेरा चालान"}}).invoice, "मेरा चालान");
+  assert.deepEqual(i18n.normalizeLabelOverrides({hi:{invoice:" X ",evil:"y"},xx:{invoice:"z"}}), {hi:{invoice:"X"}});
+  assert.equal(i18n.codeWarnings({qrSizeMm:10,barcodeHeightMm:12}).length, 1);
+  assert.equal(i18n.codeWarnings({qrSizeMm:20,barcodeHeightMm:12}).length, 0);
+  // rendered document uses labels + product barcode + custom QR
+  const settings6 = { ...settings, languageMode:"fixed", documentLanguage:"hi",
+    showProductBarcodes:true, qrMode:"custom", qrCustomText:"https://example.com/{order}", qrSizeMm:25 };
+  const html = renderInvoice(order(), settings6);
+  assert.ok(html.includes("चालान") || html.includes("Tax Invoice"));
+  assert.ok(html.includes("वस्तु"));
+  assert.ok(html.includes('class="barcode"'));
+  const report = reports.buildReport({
+    documents:[{type:"invoice",status:"ready",templateName:"Classic",createdAt:"2026-12-23T00:00:00Z"},{type:"invoice",status:"failed",templateName:"Classic",createdAt:"2026-12-23T00:00:00Z"}],
+    printItems:[{documentType:"invoice",templateName:"Classic",createdAt:"2026-12-23T00:00:00Z"}],
+    emails:[{status:"sent",createdAt:"2026-12-23T00:00:00Z"},{status:"bounced",createdAt:"2026-12-23T00:00:00Z"}],
+    automationRuns:[{status:"success",createdAt:"2026-12-23T00:00:00Z"},{status:"failed",createdAt:"2026-12-23T00:00:00Z"}],
+  });
+  assert.equal(report.failures, 3);
+  assert.equal(report.automation.successRate, 50);
+  assert.ok(reports.reportToCsv(report).includes("documents_by_type,invoice,2"));
+  console.log("phase6 language/code/report assertions passed");
+}
