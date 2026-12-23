@@ -7,7 +7,7 @@ WORKDIR /app
 
 # Install all dependencies (build needs vite/@react-router/dev).
 COPY package.json package-lock.json ./
-RUN npm ci && npm cache clean --force
+RUN npm install --legacy-peer-deps --no-audit --no-fund && npm cache clean --force
 
 # Generate Prisma client against the Postgres schema.
 # DATABASE_URL is only needed at runtime; a placeholder satisfies generate.
