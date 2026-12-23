@@ -171,10 +171,35 @@ export const DEFAULT_CUSTOM_TEMPLATES: CustomTemplates = {
   credit_note: { enabled: false, html: "" },
 };
 
+/** Where a saved library template came from (shown as a small badge). */
+export type SavedTemplateSource = "blank" | "default" | "duplicate" | "custom";
+
+/** One named template in the merchant's library. Many per document
+ *  type; applying one copies its HTML into `customTemplates[doc]`
+ *  (the single active slot the print engine reads). Stored inside
+ *  templateSettingsJson — no DB migration. */
+export interface SavedCustomTemplate {
+  id: string;
+  name: string;
+  documentType: DocumentType;
+  html: string;
+  source: SavedTemplateSource;
+  createdAt: string; // ISO
+  updatedAt: string; // ISO
+}
+
+/** Which library template is currently applied per document type. */
+export type ActiveTemplateIds = Partial<Record<DocumentType, string>>;
+
 export interface TemplateSettings {
   /** Gallery design applied to built-in documents (all document types). */
   designTheme: DesignThemeId;
+  /** Active custom template per document (print engine reads this). */
   customTemplates: CustomTemplates;
+  /** Named custom-template library (many per document type). */
+  templateLibrary: SavedCustomTemplate[];
+  /** Library id currently applied per document type, if any. */
+  activeTemplateIds: ActiveTemplateIds;
   logoUrl: string;
   storeName: string;
   storeAddress: string;
@@ -205,6 +230,8 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
     pick_list: { enabled: false, html: "" },
     credit_note: { enabled: false, html: "" },
   },
+  templateLibrary: [],
+  activeTemplateIds: {},
   logoUrl: "",
   storeName: "",
   storeAddress: "",

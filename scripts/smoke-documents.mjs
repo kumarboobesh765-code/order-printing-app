@@ -819,3 +819,153 @@ assert.ok(renderPackingSlip(codOrder, applied).includes("theme-elegant"),
 const recoloured = { ...applied, accentColour: "#0f766e" };
 assert.ok(printCss("a4", recoloured.accentColour, recoloured.designTheme).includes("#0f766e"));
 console.log("template gallery/theme assertions passed");
+
+// --- Sidebar navigation + named template library ---
+const {
+  APP_NAV_ITEMS,
+  activeNavItem,
+  isNavActive,
+} = await import("../app/lib/navigation.ts");
+assert.deepEqual(
+  APP_NAV_ITEMS.map((i) => i.label),
+  ["Home", "Orders queue", "Templates", "Print history", "Print station", "Plans", "Settings"],
+  "sidebar has all 7 sections in order",
+);
+assert.deepEqual(
+  APP_NAV_ITEMS.map((i) => i.href),
+  ["/app", "/app/orders", "/app/templates", "/app/history", "/app/station", "/app/plans", "/app/settings"],
+  "sidebar routes match app routes",
+);
+assert.ok(APP_NAV_ITEMS.every((i) => i.iconPath && i.hint), "sidebar icons + hints");
+assert.equal(isNavActive("/app", "/app"), true);
+assert.equal(isNavActive("/app/orders", "/app"), false, "Home exact-only");
+assert.equal(isNavActive("/app/templates", "/app/templates"), true);
+assert.equal(isNavActive("/app/templates/extra", "/app/templates"), true, "nested route active");
+assert.equal(isNavActive("/app/orders", "/app/templates"), false);
+assert.equal(activeNavItem("/app/station")?.label, "Print station");
+assert.equal(activeNavItem("/elsewhere"), null);
+
+const {
+  MAX_LIBRARY_TEMPLATES,
+  addLibraryTemplate,
+  applyLibraryTemplate,
+  blankTemplateHtml,
+  deactivateCustomTemplate,
+  deleteLibraryTemplate,
+  duplicateLibraryTemplate,
+  libraryForDocument,
+  normalizeTemplateLibrary,
+  updateLibraryTemplate,
+} = await import("../app/lib/template-library.ts");
+
+// Blank template is valid, commented HTML/CSS/Liquid and renders.
+for (const doc of ["invoice", "packing_slip", "pick_list", "credit_note"]) {
+  const blank = blankTemplateHtml(doc);
+  assert.ok(blank.includes("<style>") && blank.includes("{{ order.name }}"), `blank ${doc} skeleton`);
+  assert.ok(!blank.includes("<script"), `blank ${doc} has no JS`);
+}
+assert.ok(
+  renderCustomTemplate(blankTemplateHtml("invoice"), {
+    shop: { name: "Test Store", footer_text: "Thanks" },
+    order: { name: "#1001", cod: true, cod_amount: "1448.00", currency: "INR", total: "1448.00", line_items: [{ title: "Tee", quantity: 2, line_total: "1398.00" }] },
+    shipping_address_html: "Asha<br />Bengaluru",
+  }).includes("COD — collect"),
+  "blank template renders Liquid if/loop/money",
+);
+
+// Create (blank) applies immediately + copies into the active slot.
+let lib = { ...settings, templateLibrary: [], activeTemplateIds: {} };
+const created = addLibraryTemplate(lib, {
+  id: "tpl-1", name: "Festive invoice", documentType: "invoice",
+  html: "<h1>FESTIVE {{ order.name }}</h1><script>alert(1)</script>",
+  source: "blank", now: "2026-12-23T12:00:00Z",
+});
+lib = created.settings;
+assert.equal(created.template.name, "Festive invoice");
+assert.equal(lib.templateLibrary.length, 1);
+assert.equal(lib.activeTemplateIds.invoice, "tpl-1", "create applies");
+assert.equal(lib.customTemplates.invoice.enabled, true);
+assert.ok(lib.customTemplates.invoice.html.includes("FESTIVE"), "active slot copied");
+assert.ok(!lib.customTemplates.invoice.html.includes("<script"), "library HTML sanitized");
+assert.ok(renderInvoice(codOrder, lib).includes("FESTIVE #1001"), "applied library template prints");
+
+// Second template, same name gets a unique suffix; not applied on request.
+const second = addLibraryTemplate(lib, {
+  id: "tpl-2", name: "Festive invoice", documentType: "invoice",
+  html: "<h1>SECOND {{ order.name }}</h1>", source: "default", apply: false,
+});
+lib = second.settings;
+assert.equal(second.template.name, "Festive invoice (2)", "unique names per document");
+assert.equal(lib.activeTemplateIds.invoice, "tpl-1", "apply:false keeps current");
+
+// Apply switches the active slot; update of applied syncs printing.
+lib = applyLibraryTemplate(lib, "tpl-2");
+assert.ok(renderInvoice(codOrder, lib).includes("SECOND #1001"), "apply switches print output");
+lib = updateLibraryTemplate(lib, "tpl-2", { name: "B2B invoice", html: "<h1>B2B {{ order.name }}</h1>" });
+assert.equal(lib.templateLibrary.find((t) => t.id === "tpl-2").name, "B2B invoice", "rename");
+assert.ok(renderInvoice(codOrder, lib).includes("B2B #1001"), "editing applied template updates prints");
+
+// Duplicate is a separate, unapplied copy.
+const dup = duplicateLibraryTemplate(lib, "tpl-2", "tpl-3");
+lib = dup.settings;
+assert.equal(dup.template.name, "B2B invoice copy");
+assert.equal(lib.activeTemplateIds.invoice, "tpl-2", "duplicate not applied");
+assert.equal(libraryForDocument(lib, "invoice").length, 3);
+assert.equal(libraryForDocument(lib, "packing_slip").length, 0);
+
+// Deactivate returns to built-in without deleting; re-apply restores.
+lib = deactivateCustomTemplate(lib, "invoice");
+assert.equal(lib.customTemplates.invoice.enabled, false);
+assert.equal(lib.activeTemplateIds.invoice, undefined);
+assert.ok(!renderInvoice(codOrder, lib).includes("B2B #1001"), "built-in design after deactivate");
+lib = applyLibraryTemplate(lib, "tpl-2");
+
+// Deleting the applied template turns custom printing off (no ghost).
+lib = deleteLibraryTemplate(lib, "tpl-2");
+assert.equal(lib.templateLibrary.length, 2);
+assert.equal(lib.customTemplates.invoice.enabled, false, "delete applied disables custom");
+assert.equal(lib.activeTemplateIds.invoice, undefined);
+lib = deleteLibraryTemplate(lib, "missing-id");
+assert.equal(lib.templateLibrary.length, 2, "delete missing is a no-op");
+
+// Library cap: full library refuses create instead of dropping work.
+const full = {
+  ...lib,
+  templateLibrary: Array.from({ length: MAX_LIBRARY_TEMPLATES }, (_, i) => ({
+    id: `f-${i}`, name: `T${i}`, documentType: "invoice", html: "<p>x</p>",
+    source: "custom", createdAt: "2026-12-23T00:00:00Z", updatedAt: "2026-12-23T00:00:00Z",
+  })),
+};
+assert.equal(
+  addLibraryTemplate(full, { id: "overflow", name: "Nope", documentType: "invoice", html: "<p>y</p>" }).template,
+  null,
+  "full library refused",
+);
+
+// Normalize: malformed entries dropped, bad active ids repaired,
+// pre-library enabled custom template adopted as a named entry.
+const normalized = normalizeTemplateLibrary(
+  [
+    { id: "ok-1", name: "Kept", documentType: "invoice", html: "<p>hi</p>", source: "blank" },
+    { id: "ok-1", name: "Dupe id", documentType: "invoice", html: "<p>dupe</p>" },
+    { name: "No id", documentType: "invoice", html: "<p>x</p>" },
+    { id: "bad-doc", name: "Bad", documentType: "label", html: "<p>x</p>" },
+    "garbage",
+  ],
+  { invoice: "missing", packing_slip: "ok-1" },
+  {
+    ...settings,
+    customTemplates: {
+      ...settings.customTemplates,
+      packing_slip: { enabled: true, html: "<h1>LEGACY SLIP</h1>" },
+    },
+  },
+);
+assert.equal(normalized.templateLibrary.length, 2, "malformed library entries dropped");
+assert.equal(normalized.activeTemplateIds.invoice, undefined, "bad active id repaired");
+assert.equal(normalized.activeTemplateIds.packing_slip, "legacy-packing_slip", "legacy custom adopted");
+assert.ok(
+  normalized.templateLibrary.some((t) => t.name === "My packing slip template" && t.html.includes("LEGACY")),
+  "legacy entry named + kept",
+);
+console.log("sidebar + template library assertions passed");

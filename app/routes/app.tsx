@@ -6,6 +6,7 @@ import { AppProvider } from "@shopify/shopify-app-react-router/react";
 import { authenticate } from "../shopify.server";
 import { ensureWebhookSubscription } from "../lib/webhooks.server";
 import { timed, withTimeout } from "../lib/timeout";
+import { AppShell } from "../components/app-shell";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Bounded: a hung session-store lookup must error, not blank.
@@ -34,7 +35,11 @@ export default function App() {
         <s-link href="/app/plans">Plans</s-link>
         <s-link href="/app/settings">Settings</s-link>
       </s-app-nav>
-      <Outlet />
+      {/* In-app left sidebar as well as the App Bridge nav above, so
+          navigation is always visible inside the app frame. */}
+      <AppShell>
+        <Outlet />
+      </AppShell>
     </AppProvider>
   );
 }

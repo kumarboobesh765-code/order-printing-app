@@ -9,6 +9,24 @@ import {
   type TemplateSettings,
 } from "./types";
 import { sanitizeCustomHtml } from "./custom-template";
+import {
+  addLibraryTemplate,
+  applyLibraryTemplate,
+  deactivateCustomTemplate,
+  deleteLibraryTemplate,
+  duplicateLibraryTemplate,
+  normalizeTemplateLibrary,
+  updateLibraryTemplate,
+} from "./template-library";
+
+export {
+  addLibraryTemplate,
+  applyLibraryTemplate,
+  deactivateCustomTemplate,
+  deleteLibraryTemplate,
+  duplicateLibraryTemplate,
+  updateLibraryTemplate,
+};
 
 export async function ensureShop(shopDomain: string) {
   return db.shop.upsert({
@@ -33,9 +51,12 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
         };
       }
     }
-    return {
+    const base: TemplateSettings = {
       ...DEFAULT_TEMPLATE_SETTINGS,
       ...parsed,
+      customTemplates,
+      templateLibrary: [],
+      activeTemplateIds: {},
       designTheme:
         typeof parsed.designTheme === "string" &&
         isDesignThemeId(parsed.designTheme)
@@ -46,7 +67,16 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
         Number(parsed.invoiceNumberStart) >= 1
           ? Math.floor(Number(parsed.invoiceNumberStart))
           : DEFAULT_TEMPLATE_SETTINGS.invoiceNumberStart,
-      customTemplates,
+    };
+    // Library + active ids validated/repaired; a pre-library enabled
+    // custom template is adopted as a named entry (nothing lost).
+    return {
+      ...base,
+      ...normalizeTemplateLibrary(
+        parsed.templateLibrary,
+        parsed.activeTemplateIds,
+        base,
+      ),
     };
   } catch {
     return { ...DEFAULT_TEMPLATE_SETTINGS };
@@ -71,6 +101,12 @@ export function templateSettingsFromForm(
     // never wipes merchant templates.
     customTemplates:
       existing?.customTemplates ?? DEFAULT_TEMPLATE_SETTINGS.customTemplates,
+    // Same for the named library + which template is applied.
+    templateLibrary:
+      existing?.templateLibrary ?? DEFAULT_TEMPLATE_SETTINGS.templateLibrary,
+    activeTemplateIds:
+      existing?.activeTemplateIds ??
+      DEFAULT_TEMPLATE_SETTINGS.activeTemplateIds,
     logoUrl: str("logoUrl"),
     storeName: str("storeName"),
     storeAddress: str("storeAddress"),
@@ -115,11 +151,26 @@ export function withCustomTemplate(
   html: string,
   enabled: boolean,
 ): TemplateSettings {
+  const clean = sanitizeCustomHtml(html);
+  const activeId = existing.activeTemplateIds[documentType];
+  // Keep the library copy in sync when the applied template is edited
+  // through this path; disabling clears the applied marker.
+  const templateLibrary = activeId
+    ? existing.templateLibrary.map((t) =>
+        t.id === activeId
+          ? { ...t, html: clean, updatedAt: new Date().toISOString() }
+          : t,
+      )
+    : existing.templateLibrary;
+  const activeTemplateIds = { ...existing.activeTemplateIds };
+  if (!enabled) delete activeTemplateIds[documentType];
   return {
     ...existing,
+    templateLibrary,
+    activeTemplateIds,
     customTemplates: {
       ...existing.customTemplates,
-      [documentType]: { enabled, html: sanitizeCustomHtml(html) },
+      [documentType]: { enabled, html: clean },
     },
   };
 }

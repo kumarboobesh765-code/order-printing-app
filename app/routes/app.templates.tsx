@@ -27,9 +27,22 @@ import {
   ensureShop,
   parseTemplateSettings,
   templateSettingsFromForm,
+  updateLibraryTemplate,
   withCustomTemplate,
   withDesignTheme,
 } from "../lib/settings.server";
+import {
+  DOCUMENT_LABELS,
+  MAX_LIBRARY_TEMPLATES,
+  activeLibraryTemplate,
+  addLibraryTemplate,
+  applyLibraryTemplate,
+  blankTemplateHtml,
+  deactivateCustomTemplate,
+  deleteLibraryTemplate,
+  duplicateLibraryTemplate,
+  updateLibraryTemplate,
+} from "../lib/template-library";
 import {
   TEMPLATE_THEMES,
   applyTemplateTheme,
@@ -41,10 +54,11 @@ import type {
   DocumentType,
   PaperSize,
   PrintOrder,
+  SavedTemplateSource,
   TemplateSettings,
 } from "../lib/types";
 import { eventChecked, eventValue } from "../lib/events";
-import { PaperOptions, checkedProp } from "../components/ui";
+import { PaperOptions, checkedProp, disabledProp } from "../components/ui";
 
 // Sample order for the live preview. Fixed date so server and client render
 // the same preview HTML (no hydration drift).
@@ -159,7 +173,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       where: { id: shop.id },
       data: { templateSettingsJson: JSON.stringify(settings) },
     });
-    return { previewHtml: null, saved: true, intent };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
   }
 
   if (intent === "save-custom" || intent === "reset-custom") {
@@ -183,7 +197,85 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       where: { id: shop.id },
       data: { templateSettingsJson: JSON.stringify(settings) },
     });
-    return { previewHtml: null, saved: true, intent };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
+  }
+
+  // Named template library (many per document, one applied). All
+  // read-modify-write of templateSettingsJson — the client sends one
+  // library action at a time and updates optimistically.
+  if (intent.startsWith("library-")) {
+    const doc = String(form.get("customDocumentType") ?? "invoice");
+    const documentType: DocumentType = (
+      ["invoice", "packing_slip", "pick_list", "credit_note"].includes(doc)
+        ? doc
+        : "invoice"
+    ) as DocumentType;
+    const templateId = String(form.get("templateId") ?? "");
+    let settings = existing;
+    let resultId: string | null = templateId || null;
+    let libraryFull = false;
+
+    if (intent === "library-create") {
+      // Default-template chooser also applies its gallery design in
+      // the same write, so the two never race over the JSON blob.
+      const themeId = String(form.get("designTheme") ?? "");
+      if (themeId) settings = withDesignTheme(settings, themeId);
+      const sourceRaw = String(form.get("source") ?? "custom");
+      const source: SavedTemplateSource = (
+        ["blank", "default", "duplicate"].includes(sourceRaw)
+          ? sourceRaw
+          : "custom"
+      ) as SavedTemplateSource;
+      const created = addLibraryTemplate(settings, {
+        id: templateId || crypto.randomUUID(),
+        name: String(form.get("templateName") ?? ""),
+        documentType,
+        html: String(form.get("customHtml") ?? ""),
+        source,
+        apply: form.get("apply") !== "false",
+      });
+      settings = created.settings;
+      resultId = created.template?.id ?? null;
+      libraryFull = created.template === null;
+    } else if (intent === "library-save") {
+      settings = updateLibraryTemplate(settings, templateId, {
+        name: String(form.get("templateName") ?? ""),
+        html: String(form.get("customHtml") ?? ""),
+      });
+      if (form.get("apply") === "true") {
+        settings = applyLibraryTemplate(settings, templateId);
+      }
+    } else if (intent === "library-apply") {
+      settings = applyLibraryTemplate(settings, templateId);
+    } else if (intent === "library-delete") {
+      settings = deleteLibraryTemplate(settings, templateId);
+    } else if (intent === "library-duplicate") {
+      const duplicated = duplicateLibraryTemplate(
+        settings,
+        templateId,
+        String(form.get("newTemplateId") ?? "") || crypto.randomUUID(),
+      );
+      settings = duplicated.settings;
+      resultId = duplicated.template?.id ?? null;
+      libraryFull = duplicated.template === null;
+    } else if (intent === "library-deactivate") {
+      settings = deactivateCustomTemplate(settings, documentType);
+      resultId = null;
+    }
+
+    if (!libraryFull) {
+      await db.shop.update({
+        where: { id: shop.id },
+        data: { templateSettingsJson: JSON.stringify(settings) },
+      });
+    }
+    return {
+      previewHtml: null,
+      saved: !libraryFull,
+      intent,
+      templateId: resultId,
+      libraryFull,
+    };
   }
 
   if (intent === "preview") {
@@ -212,7 +304,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       settings,
       "Template preview",
     );
-    return { previewHtml: html, saved: false, intent };
+    return { previewHtml: html, saved: false, intent, templateId: null, libraryFull: false };
   }
 
   if (intent === "save-preset") {
@@ -227,14 +319,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         },
       });
     }
-    return { previewHtml: null, saved: true, intent };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
   }
 
   if (intent === "delete-preset") {
     await db.templatePreset.deleteMany({
       where: { id: String(form.get("presetId") ?? ""), shopId: shop.id },
     });
-    return { previewHtml: null, saved: true, intent };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
   }
 
   const settings = templateSettingsFromForm(form, existing);
@@ -242,7 +334,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     where: { id: shop.id },
     data: { templateSettingsJson: JSON.stringify(settings) },
   });
-  return { previewHtml: null, saved: true, intent };
+  return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
@@ -290,10 +382,60 @@ function savedMessage(intent: string | undefined): string {
       return "Custom template saved — new prints will use it when enabled.";
     case "reset-custom":
       return "Custom template reset to the built-in design.";
+    case "library-create":
+      return "Template added to your library and applied.";
+    case "library-save":
+      return "Template saved.";
+    case "library-apply":
+      return "Template applied — new prints will use it.";
+    case "library-delete":
+      return "Template deleted.";
+    case "library-duplicate":
+      return "Template duplicated.";
+    case "library-deactivate":
+      return "Back to the built-in design for this document.";
     default:
       return "Template saved — new prints will use these settings.";
   }
 }
+
+/** One-click inserts for the code editor (cursor-aware). */
+const INSERT_SNIPPETS: Array<{ label: string; code: string }> = [
+  { label: "Order number", code: "{{ order.name }}" },
+  { label: "Order date", code: "{{ order.created_at | date }}" },
+  { label: "Grand total", code: "{{ order.total | money }}" },
+  { label: "Store name", code: "{{ shop.name }}" },
+  { label: "Ship-to address", code: "{{ shipping_address_html }}" },
+  { label: "Customer", code: "{{ customer.name }}" },
+  {
+    label: "Items loop",
+    code: "{% for item in order.line_items %}\n  {{ item.title }} × {{ item.quantity }} — {{ item.line_total | money }}\n{% endfor %}",
+  },
+  {
+    label: "COD banner",
+    code: "{% if order.cod %}<p><strong>COD — collect {{ order.cod_amount | money }}</strong></p>{% endif %}",
+  },
+  { label: "Barcode", code: "{{ barcode }}" },
+  { label: "QR code", code: "{{ qr_code }}" },
+  {
+    label: "Logo",
+    code: '{% if shop.logo_url %}<img src="{{ shop.logo_url }}" style="max-height:52px" />{% endif %}',
+  },
+  {
+    label: "Style block",
+    code: "<style>\n  .my-doc { font-family: Arial, sans-serif; }\n</style>",
+  },
+];
+
+const cardStyle: React.CSSProperties = {
+  border: "1px solid #dfe3e8",
+  borderRadius: 14,
+  padding: 16,
+  background: "#fff",
+  boxSizing: "border-box",
+  minWidth: 0,
+  boxShadow: "0 1px 2px rgba(16,24,40,.05)",
+};
 
 export default function TemplatesPage() {
   const data = useLoaderData<typeof loader>();
@@ -307,13 +449,269 @@ export default function TemplatesPage() {
   const [previewPayment, setPreviewPayment] = useState<"cod" | "prepaid">("cod");
   const [previewPaper, setPreviewPaper] = useState<PaperSize>("a4");
 
-  // Advanced custom HTML/Liquid editor (per document type).
+  // Advanced custom HTML/Liquid editor + named template library.
   const [customDoc, setCustomDoc] = useState<DocumentType>("invoice");
   const [customDrafts, setCustomDrafts] = useState<CustomTemplates>(
     data.settings.customTemplates,
   );
-  const customIntentRef = useRef<HTMLInputElement>(null);
+  const initialActive = activeLibraryTemplate(data.settings, "invoice");
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
+    initialActive?.id ?? null,
+  );
+  const [editorName, setEditorName] = useState(
+    initialActive?.name ?? "My invoice template",
+  );
+  const [chooserOpen, setChooserOpen] = useState(false);
+  const [chooserDoc, setChooserDoc] = useState<DocumentType>("invoice");
+  const [chooserKind, setChooserKind] = useState<
+    "blank" | "default" | "duplicate"
+  >("blank");
+  const [chooserTheme, setChooserTheme] =
+    useState<(typeof TEMPLATE_THEMES)[number]["id"]>("classic");
+  const [chooserName, setChooserName] = useState("");
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const editorSectionRef = useRef<HTMLDivElement>(null);
   const themeFetcher = useFetcher<typeof action>();
+  const libraryFetcher = useFetcher<typeof action>();
+
+  const newTemplateId = () =>
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+  const submitLibrary = (fields: Record<string, string>) => {
+    const formData = new FormData();
+    for (const [key, value] of Object.entries(fields)) {
+      formData.set(key, value);
+    }
+    libraryFetcher.submit(formData, { method: "post" });
+  };
+
+  const scrollToEditor = () =>
+    editorSectionRef.current?.scrollIntoView({
+      behavior: "smooth",
+      block: "start",
+    });
+
+  /** Load a library template into the editor (does not apply it). */
+  const editLibraryTemplate = (id: string) => {
+    const template = settings.templateLibrary.find((t) => t.id === id);
+    if (!template) return;
+    setCustomDoc(template.documentType);
+    setSelectedTemplateId(template.id);
+    setEditorName(template.name);
+    setCustomDrafts((prev) => ({
+      ...prev,
+      [template.documentType]: {
+        enabled:
+          settings.activeTemplateIds[template.documentType] === template.id,
+        html: template.html,
+      },
+    }));
+    scrollToEditor();
+  };
+
+  const applyLibrary = (id: string) => {
+    const template = settings.templateLibrary.find((t) => t.id === id);
+    if (!template) return;
+    setSettings((prev) => applyLibraryTemplate(prev, id));
+    setCustomDoc(template.documentType);
+    setSelectedTemplateId(template.id);
+    setEditorName(template.name);
+    setCustomDrafts((prev) => ({
+      ...prev,
+      [template.documentType]: { enabled: true, html: template.html },
+    }));
+    submitLibrary({ intent: "library-apply", templateId: id });
+  };
+
+  const deleteLibrary = (id: string) => {
+    const template = settings.templateLibrary.find((t) => t.id === id);
+    if (!template) return;
+    if (
+      !window.confirm(
+        `Delete “${template.name}”? This cannot be undone.` +
+          (settings.activeTemplateIds[template.documentType] === id
+            ? " It is currently applied, so printing will return to the built-in design."
+            : ""),
+      )
+    ) {
+      return;
+    }
+    setSettings((prev) => deleteLibraryTemplate(prev, id));
+    if (selectedTemplateId === id) {
+      setSelectedTemplateId(null);
+      setCustomDrafts((prev) => ({
+        ...prev,
+        [template.documentType]: { enabled: false, html: "" },
+      }));
+    }
+    submitLibrary({ intent: "library-delete", templateId: id });
+  };
+
+  const duplicateLibrary = (id: string) => {
+    const copyId = newTemplateId();
+    setSettings(
+      (prev) => duplicateLibraryTemplate(prev, id, copyId).settings,
+    );
+    submitLibrary({
+      intent: "library-duplicate",
+      templateId: id,
+      newTemplateId: copyId,
+    });
+  };
+
+  /** "Add template" chooser: blank code, a default design's starter
+   *  code, or a duplicate of what's in the editor now. Creates the
+   *  library entry, applies it, and opens it in the editor. */
+  const createFromChooser = () => {
+    const doc = chooserDoc;
+    const theme = themeById(chooserTheme);
+    const html =
+      chooserKind === "blank"
+        ? blankTemplateHtml(doc)
+        : chooserKind === "default"
+          ? DEFAULT_CUSTOM_TEMPLATE_HTML[doc]
+          : customDrafts[customDoc].html.trim() ||
+            DEFAULT_CUSTOM_TEMPLATE_HTML[doc];
+    const fallbackName =
+      chooserKind === "blank"
+        ? `My ${DOCUMENT_LABELS[doc].toLowerCase()} template`
+        : chooserKind === "default"
+          ? `${theme.name} ${DOCUMENT_LABELS[doc].toLowerCase()}`
+          : `${editorName || DOCUMENT_LABELS[doc]} copy`;
+    const id = newTemplateId();
+    setSettings((prev) => {
+      const base =
+        chooserKind === "default"
+          ? applyTemplateTheme(prev, chooserTheme)
+          : prev;
+      return addLibraryTemplate(base, {
+        id,
+        name: chooserName.trim() || fallbackName,
+        documentType: doc,
+        html,
+        source: chooserKind,
+      }).settings;
+    });
+    setCustomDoc(doc);
+    setSelectedTemplateId(id);
+    setEditorName(chooserName.trim() || fallbackName);
+    setCustomDrafts((prev) => ({
+      ...prev,
+      [doc]: { enabled: true, html },
+    }));
+    setChooserOpen(false);
+    setChooserName("");
+    submitLibrary({
+      intent: "library-create",
+      templateId: id,
+      templateName: chooserName.trim() || fallbackName,
+      customDocumentType: doc,
+      customHtml: html,
+      source: chooserKind,
+      apply: "true",
+      ...(chooserKind === "default" ? { designTheme: chooserTheme } : {}),
+    });
+    scrollToEditor();
+  };
+
+  /** Save the editor: update the selected library entry, or create a
+   *  new one. `apply` also makes it the printing template. */
+  const saveEditor = (apply: boolean) => {
+    const html = customDrafts[customDoc].html;
+    if (selectedTemplateId) {
+      setSettings((prev) => {
+        const updated = updateLibraryTemplate(prev, selectedTemplateId, {
+          name: editorName,
+          html,
+        });
+        return apply
+          ? applyLibraryTemplate(updated, selectedTemplateId)
+          : updated;
+      });
+      submitLibrary({
+        intent: "library-save",
+        templateId: selectedTemplateId,
+        templateName: editorName,
+        customDocumentType: customDoc,
+        customHtml: html,
+        apply: apply ? "true" : "false",
+      });
+    } else {
+      const id = newTemplateId();
+      setSettings(
+        (prev) =>
+          addLibraryTemplate(prev, {
+            id,
+            name: editorName,
+            documentType: customDoc,
+            html,
+            source: "custom",
+            apply,
+          }).settings,
+      );
+      setSelectedTemplateId(id);
+      submitLibrary({
+        intent: "library-create",
+        templateId: id,
+        templateName: editorName,
+        customDocumentType: customDoc,
+        customHtml: html,
+        source: "custom",
+        apply: apply ? "true" : "false",
+      });
+    }
+    if (apply) {
+      setCustomDrafts((prev) => ({
+        ...prev,
+        [customDoc]: { ...prev[customDoc], enabled: true },
+      }));
+    }
+  };
+
+  const deactivateEditor = () => {
+    setSettings((prev) => deactivateCustomTemplate(prev, customDoc));
+    setCustomDrafts((prev) => ({
+      ...prev,
+      [customDoc]: { ...prev[customDoc], enabled: false },
+    }));
+    submitLibrary({
+      intent: "library-deactivate",
+      customDocumentType: customDoc,
+    });
+  };
+
+  const switchCustomDoc = (doc: DocumentType) => {
+    setCustomDoc(doc);
+    const active = activeLibraryTemplate(settings, doc);
+    setSelectedTemplateId(active?.id ?? null);
+    setEditorName(
+      active?.name ?? `My ${DOCUMENT_LABELS[doc].toLowerCase()} template`,
+    );
+    setCustomDrafts((prev) => ({
+      ...prev,
+      [doc]: settings.customTemplates[doc],
+    }));
+  };
+
+  /** Insert a snippet at the editor cursor (or append). */
+  const insertSnippet = (code: string) => {
+    const textarea = editorRef.current;
+    const current = customDrafts[customDoc].html;
+    const start = textarea?.selectionStart ?? current.length;
+    const end = textarea?.selectionEnd ?? current.length;
+    const next = current.slice(0, start) + code + current.slice(end);
+    setCustomDrafts((prev) => ({
+      ...prev,
+      [customDoc]: { ...prev[customDoc], html: next },
+    }));
+    requestAnimationFrame(() => {
+      textarea?.focus();
+      const pos = start + code.length;
+      textarea?.setSelectionRange(pos, pos);
+    });
+  };
 
   // One-click gallery apply: preview updates instantly from local
   // state, save happens in the background via fetcher.
@@ -339,6 +737,22 @@ export default function TemplatesPage() {
     ).shopify;
     shopify?.toast?.show(savedMessage(actionData.intent));
   }, [actionData]);
+
+  useEffect(() => {
+    const result = libraryFetcher.data;
+    if (!result || libraryFetcher.state !== "idle") return;
+    const shopify = (
+      window as unknown as {
+        shopify?: { toast?: { show: (message: string) => void } };
+      }
+    ).shopify;
+    shopify?.toast?.show(
+      result.libraryFull
+        ? `Template library is full (${MAX_LIBRARY_TEMPLATES}) — delete one first.`
+        : savedMessage(result.intent),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [libraryFetcher.data]);
 
   // Capture the value synchronously: a setState updater may run after
   // dispatch, when the event's currentTarget is already null (the
@@ -451,19 +865,180 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
   return (
     <s-page heading="Templates" inlineSize="large">
       <s-section heading="Make your documents yours — in 3 easy steps">
-        <s-stack direction="block" gap="small-200">
-          <s-paragraph>
-            <strong>1.</strong> Pick a free design below.{" "}
-            <strong>2.</strong> Add your store name and tax number.{" "}
-            <strong>3.</strong> Choose your paper, check the preview, and
-            save. The defaults already work — most stores finish in a
-            minute, no code needed.
-          </s-paragraph>
-          <s-text color="subdued">
-            Currently using: <strong>{themeById(settings.designTheme).name}</strong>
-            {themeFetcher.state !== "idle" ? " · saving design…" : ""}
-          </s-text>
-        </s-stack>
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            gap: 16,
+            alignItems: "flex-start",
+            justifyContent: "space-between",
+          }}
+        >
+          <div style={{ flex: "1 1 420px", minWidth: 0 }}>
+            <s-stack direction="block" gap="small-200">
+              <s-paragraph>
+                <strong>1.</strong> Pick a free design below.{" "}
+                <strong>2.</strong> Add your store name and tax number.{" "}
+                <strong>3.</strong> Choose your paper, check the preview,
+                and save. The defaults already work — most stores finish
+                in a minute, no code needed.
+              </s-paragraph>
+              <s-text color="subdued">
+                Currently using:{" "}
+                <strong>{themeById(settings.designTheme).name}</strong>
+                {themeFetcher.state !== "idle" ? " · saving design…" : ""}
+                {" · "}
+                {settings.templateLibrary.length} saved template
+                {settings.templateLibrary.length === 1 ? "" : "s"} in your
+                library
+              </s-text>
+            </s-stack>
+          </div>
+          <s-button
+            type="button"
+            variant="primary"
+            onClick={() => {
+              setChooserDoc(customDoc);
+              setChooserOpen((open) => !open);
+            }}
+          >
+            ＋ Add template
+          </s-button>
+        </div>
+
+        {chooserOpen ? (
+          <div style={{ ...cardStyle, marginTop: 16, background: "#fbfcfe" }}>
+            <s-stack direction="block" gap="base">
+              <s-stack
+                direction="inline"
+                gap="small-200"
+                alignItems="center"
+                justifyContent="space-between"
+              >
+                <s-heading>Add a template</s-heading>
+                <s-badge tone="info">
+                  {settings.templateLibrary.length} / {MAX_LIBRARY_TEMPLATES}{" "}
+                  saved
+                </s-badge>
+              </s-stack>
+              <s-grid
+                gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 220px), 1fr))"
+                gap="small-200"
+              >
+                <s-select
+                  label="Document"
+                  value={chooserDoc}
+                  onChange={(e) =>
+                    setChooserDoc(eventValue(e) as DocumentType)
+                  }
+                >
+                  <s-option value="invoice">Invoice</s-option>
+                  <s-option value="packing_slip">Packing slip</s-option>
+                  <s-option value="pick_list">Pick list</s-option>
+                  <s-option value="credit_note">Credit note</s-option>
+                </s-select>
+                <s-text-field
+                  label="Template name"
+                  value={chooserName}
+                  placeholder={`e.g. Festive ${DOCUMENT_LABELS[chooserDoc].toLowerCase()}`}
+                  onInput={(e) => setChooserName(eventValue(e))}
+                  onChange={(e) => setChooserName(eventValue(e))}
+                />
+              </s-grid>
+
+              <s-grid
+                gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 230px), 1fr))"
+                gap="small-200"
+                alignItems="start"
+              >
+                {(
+                  [
+                    {
+                      kind: "blank" as const,
+                      title: "Blank template",
+                      text: "Code from scratch with a commented HTML/CSS/Liquid skeleton.",
+                    },
+                    {
+                      kind: "default" as const,
+                      title: "Default template",
+                      text: "Start from one of the 5 free designs, then edit its code.",
+                    },
+                    {
+                      kind: "duplicate" as const,
+                      title: "Duplicate current",
+                      text: "Copy the template in the editor now and tweak the copy.",
+                    },
+                  ]
+                ).map((option) => (
+                  <button
+                    key={option.kind}
+                    type="button"
+                    onClick={() => setChooserKind(option.kind)}
+                    aria-pressed={chooserKind === option.kind}
+                    style={{
+                      ...cardStyle,
+                      textAlign: "left",
+                      cursor: "pointer",
+                      font: "inherit",
+                      border:
+                        chooserKind === option.kind
+                          ? "2px solid #008060"
+                          : "1px solid #dfe3e8",
+                      background:
+                        chooserKind === option.kind ? "#f2f8f5" : "#fff",
+                    }}
+                  >
+                    <strong>{option.title}</strong>
+                    <div style={{ color: "#5c6270", fontSize: 13, marginTop: 4 }}>
+                      {option.text}
+                    </div>
+                  </button>
+                ))}
+              </s-grid>
+
+              {chooserKind === "default" ? (
+                <s-stack direction="block" gap="small-200">
+                  <s-text type="strong">Choose a default design</s-text>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    {TEMPLATE_THEMES.map((theme) => (
+                      <s-button
+                        key={theme.id}
+                        type="button"
+                        variant={
+                          chooserTheme === theme.id ? "primary" : "secondary"
+                        }
+                        onClick={() => setChooserTheme(theme.id)}
+                      >
+                        {theme.name} · Free
+                      </s-button>
+                    ))}
+                  </div>
+                  <s-text color="subdued">
+                    {themeById(chooserTheme).tagline}{" "}
+                    {themeById(chooserTheme).bestFor}. Its starter code
+                    opens in the editor so you can customise every line.
+                  </s-text>
+                </s-stack>
+              ) : null}
+
+              <s-stack direction="inline" gap="small-200">
+                <s-button
+                  type="button"
+                  variant="primary"
+                  {...disabledProp(
+                    settings.templateLibrary.length >= MAX_LIBRARY_TEMPLATES,
+                  )}
+                  onClick={createFromChooser}
+                >
+                  Create &amp; edit template
+                </s-button>
+                <s-button type="button" onClick={() => setChooserOpen(false)}>
+                  Cancel
+                </s-button>
+              </s-stack>
+            </s-stack>
+          </div>
+        ) : null}
       </s-section>
 
       <s-section
@@ -481,12 +1056,10 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
               <div
                 key={theme.id}
                 style={{
-                  border: isActive ? "2px solid #008060" : "1px solid #d4d7dd",
-                  borderRadius: 12,
+                  ...cardStyle,
                   padding: 12,
+                  border: isActive ? "2px solid #008060" : "1px solid #dfe3e8",
                   background: isActive ? "#f2f8f5" : "#fff",
-                  boxSizing: "border-box",
-                  minWidth: 0,
                 }}
               >
                 <s-stack direction="block" gap="small-200">
@@ -518,6 +1091,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                   <s-button
                     type="button"
                     variant={isActive ? "secondary" : "primary"}
+                    {...disabledProp(libraryFetcher.state !== "idle")}
                     onClick={() => applyTheme(theme.id)}
                   >
                     {isActive ? "Applied ✓" : `Use ${theme.name}`}
@@ -815,162 +1389,409 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
         </s-section>
       </s-grid>
 
-      <s-section heading="Advanced — custom HTML / Liquid templates">
+      <s-section heading="Your template library">
         <s-stack direction="block" gap="base">
-          <s-paragraph>
-            Like Shopify Order Printer: write your own HTML/CSS with
-            Liquid-style variables per document. When enabled, prints use
-            your template instead of the built-in design. Scripts and
-            unsafe code are stripped automatically. If a template breaks,
-            printing falls back to the built-in design.
-          </s-paragraph>
-          <s-grid
-            gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 200px), 1fr))"
-            gap="small-200"
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 12,
+              alignItems: "center",
+              justifyContent: "space-between",
+            }}
           >
-            <s-select
-              label="Document"
-              value={customDoc}
-              onChange={(e) => setCustomDoc(eventValue(e) as DocumentType)}
-            >
-              <s-option value="invoice">Invoice</s-option>
-              <s-option value="packing_slip">Packing slip</s-option>
-              <s-option value="pick_list">Pick list</s-option>
-              <s-option value="credit_note">Credit note</s-option>
-            </s-select>
-            <s-switch
-              label="Use custom template for this document"
-              details="Off = built-in design above."
-              {...checkedProp(customDrafts[customDoc].enabled)}
-              onChange={(e) => {
-                const enabled = eventChecked(e);
-                setCustomDrafts((prev) => ({
-                  ...prev,
-                  [customDoc]: { ...prev[customDoc], enabled },
-                }));
+            <s-paragraph>
+              Save as many named templates as you like — festive, B2B,
+              thermal, warehouse — and apply one per document whenever
+              you need it.
+            </s-paragraph>
+            <s-button
+              type="button"
+              variant="primary"
+              onClick={() => {
+                setChooserDoc(customDoc);
+                setChooserOpen(true);
+                window.scrollTo({ top: 0, behavior: "smooth" });
               }}
-            />
-          </s-grid>
+            >
+              ＋ Add template
+            </s-button>
+          </div>
 
-          <Form method="post">
-            <input ref={customIntentRef} type="hidden" name="intent" value="save-custom" />
-            <input type="hidden" name="customDocumentType" value={customDoc} />
-            <input
-              type="hidden"
-              name="customEnabled"
-              value={customDrafts[customDoc].enabled ? "true" : "false"}
-            />
-            <s-stack direction="block" gap="base">
-              <div>
-                <s-text>
-                  <strong>{PRESET_LABELS[customDoc]} template HTML</strong>
-                </s-text>
-                <textarea
-                  id="custom-template-html"
-                  aria-label="Custom template HTML"
-                  name="customHtml"
-                  value={customDrafts[customDoc].html}
-                  placeholder="Load the starter template below, then edit — or paste your own HTML with {{ order.name }} variables."
-                  rows={22}
-                  spellCheck={false}
-                  onChange={(e) => {
-                    const html = e.target.value;
-                    setCustomDrafts((prev) => ({
-                      ...prev,
-                      [customDoc]: { ...prev[customDoc], html },
-                    }));
-                  }}
-                  style={{
-                    width: "100%",
-                    marginTop: 6,
-                    padding: 12,
-                    border: "1px solid #b9bec9",
-                    borderRadius: 8,
-                    fontFamily:
-                      "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-                    fontSize: 13,
-                    lineHeight: 1.5,
-                    boxSizing: "border-box",
-                  }}
-                />
-              </div>
-              <s-stack direction="inline" gap="small-200">
-                <s-button
-                  type="submit"
-                  variant="primary"
-                  onClick={() => { if (customIntentRef.current) customIntentRef.current.value = "save-custom"; }}
-                >
-                  Save custom template
-                </s-button>
-                <s-button
-                  type="button"
-                  onClick={() =>
-                    setCustomDrafts((prev) => ({
-                      ...prev,
-                      [customDoc]: {
-                        enabled: true,
-                        html: DEFAULT_CUSTOM_TEMPLATE_HTML[customDoc],
-                      },
-                    }))
-                  }
-                >
-                  Load starter template
-                </s-button>
-                <s-button
-                  type="submit"
-                  tone="critical"
-                  variant="tertiary"
-                  onClick={() => {
-                    if (customIntentRef.current) customIntentRef.current.value = "reset-custom";
-                    setCustomDrafts((prev) => ({
-                      ...prev,
-                      [customDoc]: { enabled: false, html: "" },
-                    }));
-                  }}
-                >
-                  Reset to built-in design
-                </s-button>
-              </s-stack>
-            </s-stack>
-          </Form>
-
-          <s-grid
-            gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 380px), 1fr))"
-            gap="base"
-            alignItems="start"
-          >
-            <s-stack direction="block" gap="small-200">
-              <s-heading>Variable reference</s-heading>
-              {CUSTOM_TEMPLATE_VARIABLES.map((v) => (
-                <s-paragraph key={v.token}>
-                  <code>{v.token}</code>
-                  <br />
-                  <s-text color="subdued">{v.description}</s-text>
+          {settings.templateLibrary.length === 0 ? (
+            <div
+              style={{
+                ...cardStyle,
+                textAlign: "center",
+                padding: "28px 16px",
+                background: "#fbfcfe",
+                borderStyle: "dashed",
+              }}
+            >
+              <s-stack direction="block" gap="small-200">
+                <s-heading>No saved templates yet</s-heading>
+                <s-paragraph color="subdued">
+                  Add a blank template to code your own, start from a
+                  free default design, or duplicate the current one.
+                  Your built-in design keeps printing until you apply a
+                  template.
                 </s-paragraph>
-              ))}
-              <s-paragraph color="subdued">
-                Conditionals: {"{% if order.cod %}…{% else %}…{% endif %}"}{" "}
-                and {"{% unless order.cod %}…{% endunless %}"}. Filters:{" "}
-                {"| money"}, {"| date"}, {"| upcase"}, {"| default: \"text\""}.
-              </s-paragraph>
-            </s-stack>
-            <s-stack direction="block" gap="small-200">
-              <s-heading>Custom preview — {PRESET_LABELS[customDoc]}</s-heading>
-              <iframe
-                title="Custom template live preview"
-                srcDoc={customPreviewHtml}
-                style={{
-                  width: "100%",
-                  height: 640,
-                  border: "1px solid #d4d7dd",
-                  borderRadius: 12,
-                  background: "#e8eaee",
-                }}
-              />
-            </s-stack>
-          </s-grid>
+                <div>
+                  <s-button
+                    type="button"
+                    variant="primary"
+                    onClick={() => {
+                      setChooserOpen(true);
+                      window.scrollTo({ top: 0, behavior: "smooth" });
+                    }}
+                  >
+                    ＋ Add your first template
+                  </s-button>
+                </div>
+              </s-stack>
+            </div>
+          ) : (
+            <s-grid
+              gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 260px), 1fr))"
+              gap="base"
+              alignItems="start"
+            >
+              {settings.templateLibrary.map((template) => {
+                const isApplied =
+                  settings.activeTemplateIds[template.documentType] ===
+                  template.id;
+                const isEditing = selectedTemplateId === template.id;
+                return (
+                  <div
+                    key={template.id}
+                    style={{
+                      ...cardStyle,
+                      border: isApplied
+                        ? "2px solid #008060"
+                        : isEditing
+                          ? "2px solid #2c6ecb"
+                          : "1px solid #dfe3e8",
+                      background: isApplied ? "#f2f8f5" : "#fff",
+                    }}
+                  >
+                    <s-stack direction="block" gap="small-200">
+                      <s-stack
+                        direction="inline"
+                        gap="small-100"
+                        alignItems="center"
+                        justifyContent="space-between"
+                      >
+                        <s-text type="strong">{template.name}</s-text>
+                        {isApplied ? (
+                          <s-badge tone="success">Applied</s-badge>
+                        ) : isEditing ? (
+                          <s-badge tone="info">Editing</s-badge>
+                        ) : null}
+                      </s-stack>
+                      <s-stack direction="inline" gap="small-100">
+                        <s-badge tone="neutral">
+                          {DOCUMENT_LABELS[template.documentType]}
+                        </s-badge>
+                        <s-badge tone="neutral">
+                          {template.source === "blank"
+                            ? "Blank start"
+                            : template.source === "default"
+                              ? "Default design"
+                              : template.source === "duplicate"
+                                ? "Duplicate"
+                                : "Custom code"}
+                        </s-badge>
+                      </s-stack>
+                      <s-text color="subdued">
+                        Updated {template.updatedAt.slice(0, 10)} ·{" "}
+                        {Math.max(1, Math.round(template.html.length / 102.4) / 10)} KB of code
+                      </s-text>
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: 6,
+                        }}
+                      >
+                        <s-button
+                          type="button"
+                          variant={isApplied ? "secondary" : "primary"}
+                          onClick={() => applyLibrary(template.id)}
+                        >
+                          {isApplied ? "Applied ✓" : "Apply"}
+                        </s-button>
+                        <s-button
+                          type="button"
+                          onClick={() => editLibraryTemplate(template.id)}
+                        >
+                          Edit code
+                        </s-button>
+                        <s-button
+                          type="button"
+                          variant="tertiary"
+                          onClick={() => duplicateLibrary(template.id)}
+                        >
+                          Duplicate
+                        </s-button>
+                        <s-button
+                          type="button"
+                          tone="critical"
+                          variant="tertiary"
+                          onClick={() => deleteLibrary(template.id)}
+                        >
+                          Delete
+                        </s-button>
+                      </div>
+                    </s-stack>
+                  </div>
+                );
+              })}
+            </s-grid>
+          )}
         </s-stack>
       </s-section>
+
+      <div ref={editorSectionRef}>
+        <s-section heading="Code editor — HTML, CSS & Liquid">
+          <s-stack direction="block" gap="base">
+            <s-paragraph>
+              Like Shopify Order Printer: write your own{" "}
+              <strong>HTML</strong> for structure, <strong>CSS</strong>{" "}
+              in a <code>&lt;style&gt;</code> block for design, and{" "}
+              <strong>Liquid</strong> variables like{" "}
+              <code>{"{{ order.name }}"}</code> for order data. When
+              applied, prints use your template instead of the built-in
+              design. If a template breaks, printing safely falls back
+              to the built-in design.
+            </s-paragraph>
+            <s-banner tone="info" heading="What languages can I use?">
+              HTML, CSS and Liquid (variables, {"{% for %}"} loops,{" "}
+              {"{% if %}"} conditions and filters) are fully supported.
+              JavaScript and other executable code are removed
+              automatically for security — printed documents never run
+              code, so anything interactive belongs in Liquid
+              conditions instead.
+            </s-banner>
+
+            <s-grid
+              gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 220px), 1fr))"
+              gap="small-200"
+              alignItems="end"
+            >
+              <s-text-field
+                label="Template name"
+                value={editorName}
+                placeholder="e.g. Festive invoice"
+                onInput={(e) => setEditorName(eventValue(e))}
+                onChange={(e) => setEditorName(eventValue(e))}
+              />
+              <s-select
+                label="Document"
+                value={customDoc}
+                onChange={(e) =>
+                  switchCustomDoc(eventValue(e) as DocumentType)
+                }
+              >
+                <s-option value="invoice">Invoice</s-option>
+                <s-option value="packing_slip">Packing slip</s-option>
+                <s-option value="pick_list">Pick list</s-option>
+                <s-option value="credit_note">Credit note</s-option>
+              </s-select>
+              <s-switch
+                label="Use for printing"
+                details="On = this template prints. Off = built-in design."
+                {...checkedProp(customDrafts[customDoc].enabled)}
+                onChange={(e) => {
+                  const enabled = eventChecked(e);
+                  setCustomDrafts((prev) => ({
+                    ...prev,
+                    [customDoc]: { ...prev[customDoc], enabled },
+                  }));
+                }}
+              />
+            </s-grid>
+
+            <s-stack direction="block" gap="small-100">
+              <s-text type="strong">Insert at cursor</s-text>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {INSERT_SNIPPETS.map((snippet) => (
+                  <button
+                    key={snippet.label}
+                    type="button"
+                    title={snippet.code}
+                    onClick={() => insertSnippet(snippet.code)}
+                    style={{
+                      border: "1px solid #c9ced8",
+                      background: "#f6f7f9",
+                      borderRadius: 999,
+                      padding: "5px 11px",
+                      fontSize: 13,
+                      cursor: "pointer",
+                      font: "inherit",
+                    }}
+                  >
+                    ＋ {snippet.label}
+                  </button>
+                ))}
+              </div>
+            </s-stack>
+
+            <div>
+              <s-text>
+                <strong>
+                  {DOCUMENT_LABELS[customDoc]} template code
+                </strong>{" "}
+                <s-text color="subdued">
+                  (HTML / CSS / Liquid — preview updates as you type)
+                </s-text>
+              </s-text>
+              <textarea
+                ref={editorRef}
+                id="custom-template-html"
+                aria-label="Custom template HTML, CSS and Liquid code"
+                value={customDrafts[customDoc].html}
+                placeholder="Use ＋ Add template (top right) for a blank or default template — or paste your own HTML with {{ order.name }} variables here."
+                rows={24}
+                spellCheck={false}
+                onChange={(e) => {
+                  const html = e.target.value;
+                  setCustomDrafts((prev) => ({
+                    ...prev,
+                    [customDoc]: { ...prev[customDoc], html },
+                  }));
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Tab") {
+                    e.preventDefault();
+                    insertSnippet("  ");
+                  }
+                }}
+                style={{
+                  width: "100%",
+                  marginTop: 6,
+                  padding: 14,
+                  border: "1px solid #b9bec9",
+                  borderRadius: 10,
+                  background: "#101216",
+                  color: "#e8eaf0",
+                  caretColor: "#fff",
+                  fontFamily:
+                    "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+                  fontSize: 13,
+                  lineHeight: 1.55,
+                  boxSizing: "border-box",
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                gap: 8,
+                alignItems: "center",
+              }}
+            >
+              <s-button
+                type="button"
+                variant="primary"
+                onClick={() => saveEditor(true)}
+              >
+                Save &amp; use for printing
+              </s-button>
+              <s-button type="button" onClick={() => saveEditor(false)}>
+                Save to library
+              </s-button>
+              <s-button
+                type="button"
+                onClick={() =>
+                  setCustomDrafts((prev) => ({
+                    ...prev,
+                    [customDoc]: {
+                      enabled: true,
+                      html: DEFAULT_CUSTOM_TEMPLATE_HTML[customDoc],
+                    },
+                  }))
+                }
+              >
+                Load starter code
+              </s-button>
+              <s-button
+                type="button"
+                onClick={() =>
+                  setCustomDrafts((prev) => ({
+                    ...prev,
+                    [customDoc]: {
+                      enabled: true,
+                      html: blankTemplateHtml(customDoc),
+                    },
+                  }))
+                }
+              >
+                Start blank
+              </s-button>
+              <s-button
+                type="button"
+                tone="critical"
+                variant="tertiary"
+                onClick={deactivateEditor}
+              >
+                Use built-in design instead
+              </s-button>
+              {libraryFetcher.state !== "idle" ? (
+                <s-text color="subdued">Saving…</s-text>
+              ) : null}
+            </div>
+
+            <s-grid
+              gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 380px), 1fr))"
+              gap="base"
+              alignItems="start"
+            >
+              <s-stack direction="block" gap="small-200">
+                <s-heading>Syntax help &amp; variables</s-heading>
+                <s-paragraph>
+                  <code>{"{{ order.total | money }}"}</code> prints a
+                  value (filters: <code>money</code>, <code>date</code>,{" "}
+                  <code>upcase</code>, <code>downcase</code>,{" "}
+                  <code>{'default: "text"'}</code>).{" "}
+                  <code>{"{% for item in order.line_items %}…{% endfor %}"}</code>{" "}
+                  loops items.{" "}
+                  <code>{"{% if order.cod %}…{% else %}…{% endif %}"}</code>{" "}
+                  and <code>{"{% unless %}"}</code> show/hide blocks.
+                  Unknown variables print empty, values are escaped, and{" "}
+                  <code>&lt;script&gt;</code> / event handlers are
+                  stripped on save.
+                </s-paragraph>
+                {CUSTOM_TEMPLATE_VARIABLES.map((v) => (
+                  <s-paragraph key={v.token}>
+                    <code>{v.token}</code>
+                    <br />
+                    <s-text color="subdued">{v.description}</s-text>
+                  </s-paragraph>
+                ))}
+              </s-stack>
+              <s-stack direction="block" gap="small-200">
+                <s-heading>
+                  Live preview — {DOCUMENT_LABELS[customDoc]}
+                </s-heading>
+                <iframe
+                  title="Custom template live preview"
+                  srcDoc={customPreviewHtml}
+                  style={{
+                    width: "100%",
+                    height: 640,
+                    border: "1px solid #dfe3e8",
+                    borderRadius: 14,
+                    background: "#e8eaee",
+                    boxShadow: "0 1px 3px rgba(16,24,40,.08)",
+                  }}
+                />
+              </s-stack>
+            </s-grid>
+          </s-stack>
+        </s-section>
+      </div>
     </s-page>
   );
 }
