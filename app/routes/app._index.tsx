@@ -142,7 +142,7 @@ export default function Index() {
                     </s-text>
                   </s-stack>
                   <s-button
-                    variant={step.done ? "tertiary" : "secondary"}
+                    variant="secondary"
                     href={step.href}
                   >
                     {step.cta}
@@ -185,7 +185,7 @@ export default function Index() {
             Batches up to 500 orders. No surprise charges — the free plan
             hard-stops at its limit.
           </s-text>
-          <s-button variant="tertiary" href="/app/settings">
+          <s-button variant="tertiary" href="/app/plans">
             View plans &amp; settings
           </s-button>
         </s-stack>

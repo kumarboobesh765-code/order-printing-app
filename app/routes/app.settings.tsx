@@ -33,6 +33,10 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       pickListMode: shop.pickListMode,
       byFulfilment: shop.printByFulfilment,
       autoEmailInvoice: shop.autoEmailInvoice,
+      autoPrintEnabled: shop.autoPrintEnabled,
+      autoPrintDocuments: shop.autoPrintDocuments.split(","),
+      autoPrintPaperSize: shop.autoPrintPaperSize,
+      autoPrintPayment: shop.autoPrintPayment,
     },
   };
 };
@@ -41,20 +45,30 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const form = await request.formData();
-  const documents = form.getAll("documents").map(String);
-  await db.shop.update({
-    where: { id: shop.id },
-    data: {
-      defaultDocuments: documents.length
-        ? documents.join(",")
-        : "packing_slip,invoice",
-      defaultPaperSize: String(form.get("paperSize") ?? "a4"),
-      defaultSort: String(form.get("sortBy") ?? "age"),
-      pickListMode: String(form.get("pickListMode") ?? "consolidated"),
-      printByFulfilment: form.get("byFulfilment") === "on",
-      autoEmailInvoice: form.get("autoEmailInvoice") === "on",
-    },
-  });
+  // Two forms on this page (defaults + auto-print): only update the
+  // fields the submitted form actually carries.
+  const data: Record<string, unknown> = {};
+  if (form.has("paperSize")) {
+    const documents = form.getAll("documents").map(String);
+    data.defaultDocuments = documents.length
+      ? documents.join(",")
+      : "packing_slip,invoice";
+    data.defaultPaperSize = String(form.get("paperSize") ?? "a4");
+    data.defaultSort = String(form.get("sortBy") ?? "age");
+    data.pickListMode = String(form.get("pickListMode") ?? "consolidated");
+    data.printByFulfilment = form.get("byFulfilment") === "on";
+    data.autoEmailInvoice = form.get("autoEmailInvoice") === "on";
+  }
+  if (form.has("autoPrintPaperSize")) {
+    const autoPrintDocuments = form.getAll("autoPrintDocuments").map(String);
+    data.autoPrintEnabled = form.get("autoPrintEnabled") === "on";
+    data.autoPrintDocuments = autoPrintDocuments.length
+      ? autoPrintDocuments.join(",")
+      : "packing_slip,invoice";
+    data.autoPrintPaperSize = String(form.get("autoPrintPaperSize") ?? "a4");
+    data.autoPrintPayment = String(form.get("autoPrintPayment") ?? "any");
+  }
+  await db.shop.update({ where: { id: shop.id }, data });
   return { saved: true };
 };
 
@@ -70,6 +84,18 @@ export default function SettingsPage() {
   const [pickListMode, setPickListMode] = useState(d.pickListMode);
   const [byFulfilment, setByFulfilment] = useState(d.byFulfilment);
   const [autoEmailInvoice, setAutoEmailInvoice] = useState(d.autoEmailInvoice);
+  const [autoPrintEnabled, setAutoPrintEnabled] = useState(d.autoPrintEnabled);
+  const [autoPrintDocuments, setAutoPrintDocuments] = useState<string[]>(
+    d.autoPrintDocuments,
+  );
+  const [autoPrintPaperSize, setAutoPrintPaperSize] = useState(
+    d.autoPrintPaperSize,
+  );
+  const [autoPrintPayment, setAutoPrintPayment] = useState(d.autoPrintPayment);
+  const toggleAutoPrintDocument = (doc: string, checked: boolean) =>
+    setAutoPrintDocuments((prev) =>
+      checked ? [...prev.filter((x) => x !== doc), doc] : prev.filter((x) => x !== doc),
+    );
 
   const toggleDocument = (doc: string, checked: boolean) =>
     setDocuments((prev) =>
@@ -160,7 +186,7 @@ export default function SettingsPage() {
                 onChange={(e) => setByFulfilment(eventChecked(e))}
               />
               <s-switch
-                label="Auto-email PDF invoice to customer (coming in Phase 2 — toggle saved now)"
+                label="Auto-email invoice to customer on new orders (needs email service configured)"
                 name="autoEmailInvoice"
                 value="on"
                 {...checkedProp(autoEmailInvoice)}
@@ -178,6 +204,77 @@ export default function SettingsPage() {
             </s-stack>
           </Form>
         </s-stack>
+      </s-section>
+
+      <s-section
+        heading="Auto-print (Growth)"
+        subheading="New orders queue to the Print station page and print automatically while it stays open."
+      >
+        <Form method="post">
+          <s-stack gap="base">
+            <s-switch
+              label="Enable auto-print for new orders"
+              name="autoPrintEnabled"
+              value="on"
+              {...checkedProp(autoPrintEnabled)}
+              onChange={(e) => setAutoPrintEnabled(eventChecked(e))}
+            />
+            <s-stack gap="small-100">
+              <s-text type="strong">Auto-print documents</s-text>
+              {(
+                [
+                  ["pick_list", "Pick list"],
+                  ["packing_slip", "Packing slip"],
+                  ["invoice", "Invoice"],
+                ] as const
+              ).map(([doc, label]) => (
+                <s-checkbox
+                  key={doc}
+                  label={label}
+                  name="autoPrintDocuments"
+                  value={doc}
+                  {...checkedProp(autoPrintDocuments.includes(doc))}
+                  onChange={(e) =>
+                    toggleAutoPrintDocument(doc, eventChecked(e))
+                  }
+                />
+              ))}
+            </s-stack>
+            <s-grid
+              gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))"
+              gap="base"
+            >
+              <s-select
+                label="Auto-print paper"
+                name="autoPrintPaperSize"
+                value={autoPrintPaperSize}
+                onChange={(e) => setAutoPrintPaperSize(eventValue(e))}
+              >
+                <s-option value="a4">A4</s-option>
+                <s-option value="letter">Letter</s-option>
+                <s-option value="thermal_4x6">4×6 thermal</s-option>
+              </s-select>
+              <s-select
+                label="Auto-print orders"
+                name="autoPrintPayment"
+                value={autoPrintPayment}
+                onChange={(e) => setAutoPrintPayment(eventValue(e))}
+              >
+                <s-option value="any">COD + prepaid</s-option>
+                <s-option value="cod">COD only</s-option>
+                <s-option value="prepaid">Prepaid only</s-option>
+              </s-select>
+            </s-grid>
+            <s-stack direction="inline" gap="small-100">
+              <s-button type="submit" variant="primary">
+                Save auto-print
+              </s-button>
+              <s-button variant="secondary" href="/app/station">
+                Open print station
+              </s-button>
+            </s-stack>
+          </s-stack>
+        </Form>
       </s-section>
 
       <s-section slot="aside" heading="Plan & usage">
@@ -216,7 +313,7 @@ export default function SettingsPage() {
                     </s-text>
                     {plan.autoPrint ? (
                       <s-stack direction="inline" gap="small-100">
-                        <s-badge tone="info">Auto-print (Phase 2)</s-badge>
+                        <s-badge tone="info">Auto-print</s-badge>
                       </s-stack>
                     ) : null}
                   </s-stack>
@@ -226,8 +323,8 @@ export default function SettingsPage() {
           </s-stack>
 
           <s-text color="subdued">
-            Billing arrives in Phase 2. The free plan hard-stops at its limit —
-            never a surprise charge. Template setup help:{" "}
+            The free plan hard-stops at its limit — never a surprise charge.
+            Template setup help:{" "}
             {branding.supportEmail}
           </s-text>
         </s-stack>

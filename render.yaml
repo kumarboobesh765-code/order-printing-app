@@ -26,3 +26,9 @@ services:
       # then redeploy (see DEPLOY.md step 4):
       - key: SHOPIFY_APP_URL
         sync: false
+      - key: BILLING_TEST
+        value: "true"
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false

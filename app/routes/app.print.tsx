@@ -1,10 +1,11 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { MAX_BATCH_SIZE } from "../config/plans";
 import db from "../db.server";
 import { renderBatchDocuments, renderPrintDocument } from "../lib/documents";
 import { fetchOrdersByIds } from "../lib/orders.server";
-import { ensureShop, parseTemplateSettings } from "../lib/settings.server";
+import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
+import { MAX_BATCH_SIZE } from "../config/plans";
+import { syncPlanFromBilling } from "../lib/billing.server";
 import type { DocumentType, PaperSize, PickListMode, PrintOptions, SortBy } from "../lib/types";
 
 // Print route: receives the batch setup from the orders queue (or a single
@@ -37,7 +38,7 @@ function parseOptions(form: FormData): PrintOptions {
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
+  const { admin, session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const form = await request.formData();
   const options = parseOptions(form);
@@ -50,6 +51,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   );
   if (orderIds.length === 0) {
     return new Response("No orders selected.", { status: 400 });
+  }
+
+  // Plan limit hard stop (reprints are always free). Never auto-charge:
+  // the merchant upgrades explicitly on the Plans page.
+  if (!isReprint) {
+    const plan = await syncPlanFromBilling(billing, shop);
+    if (plan.monthlyOrderLimit !== null) {
+      const usage = await getMonthlyUsage(shop.id);
+      if (usage + orderIds.length > plan.monthlyOrderLimit) {
+        return new Response(
+          `${plan.name} plan limit reached: ${usage} of ${plan.monthlyOrderLimit} printed orders used this month. Upgrade on the Plans page to print more — reprints stay free.`,
+          { status: 403 },
+        );
+      }
+    }
   }
 
   const orders = await fetchOrdersByIds(admin, orderIds);

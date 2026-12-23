@@ -20,6 +20,8 @@ export default function App() {
         <s-link href="/app/orders">Orders queue</s-link>
         <s-link href="/app/templates">Templates</s-link>
         <s-link href="/app/history">Print history</s-link>
+        <s-link href="/app/station">Print station</s-link>
+        <s-link href="/app/plans">Plans</s-link>
         <s-link href="/app/settings">Settings</s-link>
       </s-app-nav>
       <Outlet />

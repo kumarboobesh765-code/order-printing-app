@@ -90,18 +90,29 @@ npm run typecheck
 - `app/routes/app.history.tsx` — print jobs, single-document reprint
 - `app/routes/app.settings.tsx` — print defaults, plan/usage
 - `app/lib/documents.ts` — invoice / packing slip / pick list rendering,
-  print CSS (A4 / Letter / 4×6), barcode + QR placeholders
+  print CSS (A4 / Letter / 4×6), real Code128 barcode + QR
 - `app/lib/orders.server.ts` — GraphQL order fetching, COD detection
 - `app/config/branding.ts` / `app/config/plans.ts` — brand + pricing config
 - `prisma/schema.prisma` — Shop, PrintJob, PrintJobItem, TemplatePreset,
   SavedPreset (+ Session). Print history stores order IDs/names only, no
   customer PII.
 
-## Known Phase 1 limits
+## Phase 2 (billing, auto-print, auto-email)
 
-- Barcode/QR are deterministic visual placeholders, not scannable codes yet.
+- Plans: Free 50 printed orders/mo hard stop, Starter $12.99 (1,000/mo),
+  Growth $24.99 (unlimited + auto-print), 14-day trial, Shopify Billing.
+  `BILLING_TEST` env: test charges unless set to `false` (launch only).
+- Auto-print (Growth): `orders/create` webhook queues jobs; the Print
+  station page (`/app/station`) polls and prints while left open.
+  Registering the webhook needs a new app version release in the Dev
+  Dashboard (see `shopify.app.toml.example`).
+- Auto-email invoice: optional Resend. Set `RESEND_API_KEY` (+ optional
+  `EMAIL_FROM`) in Render env; without it jobs queue as pending.
+- Barcode (Code128, order name) + QR are real/scannable.
+
+## Known limits
+
 - Print output is browser print (HTML + print CSS), not generated PDF.
 - Orders queue loads the 250 most recent matching orders per view;
   selection/print batches support up to 500 orders.
 - COD detection is heuristic (gateway names, tags, outstanding amount).
-- No billing/plan gating yet (Phase 2); usage is counted from PrintJob.
