@@ -12,6 +12,10 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      # NOTE: read_draft_orders is in shopify.app.toml.example but not
+      # here yet — add it here AND release a new Dev Dashboard app
+      # version with the scope, then re-approve on the store (see
+      # DEPLOY.md). Until then the draft-orders section shows a banner.
       - key: SCOPES
         value: read_orders,read_products,read_locations,read_fulfillments
       # Fill these in the Render dashboard (never commit real values):
@@ -31,4 +35,11 @@ services:
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM
+        sync: false
+      # Real support inbox shown on landing/privacy/settings.
+      # No placeholder is shown when unset (dev shows a setup warning):
+      - key: SUPPORT_EMAIL
+        sync: false
+      # Bearer secret for GET /cron/email-retry (optional):
+      - key: CRON_SECRET
         sync: false

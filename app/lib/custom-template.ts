@@ -11,6 +11,10 @@
 //   {% if order.financial_status == "PAID" %} ... {% endif %}
 // Unknown variables render empty. Values are HTML-escaped except
 // *_html variables and {{ barcode }} / {{ qr_code }} (app-generated SVG).
+// The template is tokenized and parsed into an AST once, then rendered
+// in a single pass: if/unless/else/for nest arbitrarily, and order
+// data is only ever inserted as escaped text — a product title that
+// contains "{{ shop.name }}" prints literally, never evaluated.
 // Templates are sanitized before rendering AND before saving: script /
 // iframe / object / embed / form tags, on* handlers, javascript: /
 // vbscript: / data:text/html URLs, and dangerous CSS are stripped.
@@ -183,85 +187,330 @@ function applyFilter(
   }
 }
 
-function renderVariables(template: string, context: TemplateContext): string {
-  return template.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_m, rawExpr) => {
-    const [pathPart, ...filters] = String(rawExpr).split("|");
-    const path = pathPart.trim();
-    let value: unknown = lookup(context, path);
-    let rendered =
-      value === undefined || value === null
-        ? ""
-        : Array.isArray(value)
-          ? value.join(", ")
-          : String(value);
-    for (const filter of filters) {
-      rendered = applyFilter(rendered === "" ? value : rendered, filter, context);
-      value = rendered;
+// --- Tokenizer + parser -------------------------------------------------
+// Nodes are built only from the merchant's template text. Rendered
+// values are concatenated into the output and never re-tokenized, so
+// tags inside order data cannot execute.
+
+type TemplateNode =
+  | { kind: "text"; text: string }
+  | { kind: "variable"; path: string; filters: string[] }
+  | {
+      kind: "if";
+      negate: boolean; // unless
+      expr: string;
+      thenNodes: TemplateNode[];
+      elseNodes: TemplateNode[];
     }
-    const isRaw =
-      path.endsWith("_html") || path === "barcode" || path === "qr_code";
-    return isRaw ? rendered : escapeHtml(rendered);
-  });
+  | { kind: "for"; varName: string; path: string; body: TemplateNode[] };
+
+const PATH_RE = /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
+const KNOWN_FILTERS = new Set(["money", "date", "upcase", "downcase", "default"]);
+const MAX_NESTING_DEPTH = 50;
+const MAX_RENDER_STEPS = 100_000;
+
+/** Split "path | filter: \"a|b\" | upcase" on unquoted pipes. */
+function splitFilters(expr: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let quote: string | null = null;
+  for (const ch of expr) {
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+    } else if (ch === "|") {
+      parts.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(current);
+  return parts;
+}
+
+function parseVariable(rawExpr: string): TemplateNode {
+  const [pathPart, ...filters] = splitFilters(rawExpr);
+  const path = pathPart.trim();
+  if (!PATH_RE.test(path)) {
+    throw new Error(`Invalid variable "{{ ${rawExpr.trim()} }}" in custom template`);
+  }
+  for (const filter of filters) {
+    const name = filter.split(":")[0].trim();
+    if (!KNOWN_FILTERS.has(name)) {
+      throw new Error(
+        `Unknown filter "${name}" in custom template (supported: money, date, upcase, downcase, default)`,
+      );
+    }
+  }
+  return { kind: "variable", path, filters };
+}
+
+function validateCondition(expr: string): void {
+  const trimmed = expr.trim();
+  const compare = trimmed.match(
+    /^([\w.]+)\s*(==|!=|>=|<=|>|<)\s*(?:"([^"]*)"|'([^']*)'|(-?[\d.]+)|([\w.]+))$/,
+  );
+  if (compare) {
+    if (!PATH_RE.test(compare[1])) {
+      throw new Error(`Invalid condition "${trimmed}" in custom template`);
+    }
+    return;
+  }
+  const bare = trimmed.replace(/^not\s+/, "");
+  if (!PATH_RE.test(bare)) {
+    throw new Error(`Invalid condition "${trimmed}" in custom template`);
+  }
+}
+
+interface ParseFrame {
+  node: Extract<TemplateNode, { kind: "if" | "for" }> | null; // null = root
+  inElse: boolean;
+}
+
+function parseCustomTemplate(template: string): TemplateNode[] {
+  const root: TemplateNode[] = [];
+  const stack: ParseFrame[] = [{ node: null, inElse: false }];
+  const currentList = (): TemplateNode[] => {
+    const frame = stack[stack.length - 1];
+    if (!frame.node) return root;
+    if (frame.node.kind === "for") return frame.node.body;
+    return frame.inElse ? frame.node.elseNodes : frame.node.thenNodes;
+  };
+
+  let pos = 0;
+  while (pos < template.length) {
+    const varAt = template.indexOf("{{", pos);
+    const tagAt = template.indexOf("{%", pos);
+    const next =
+      varAt === -1 ? tagAt : tagAt === -1 ? varAt : Math.min(varAt, tagAt);
+    if (next === -1) {
+      currentList().push({ kind: "text", text: template.slice(pos) });
+      break;
+    }
+    if (next > pos) {
+      currentList().push({ kind: "text", text: template.slice(pos, next) });
+    }
+    const isVariable = template.startsWith("{{", next);
+    const close = isVariable ? "}}" : "%}";
+    const end = template.indexOf(close, next + 2);
+    if (end === -1) {
+      throw new Error(
+        isVariable
+          ? 'Unclosed "{{" variable in custom template'
+          : 'Unclosed "{%" tag in custom template',
+      );
+    }
+    const inner = template.slice(next + 2, end).trim();
+    pos = end + 2;
+
+    if (isVariable) {
+      currentList().push(parseVariable(inner));
+      continue;
+    }
+
+    const keyword = inner.split(/\s+/, 1)[0] ?? "";
+    const arg = inner.slice(keyword.length).trim();
+    switch (keyword) {
+      case "if":
+      case "unless": {
+        if (stack.length > MAX_NESTING_DEPTH) {
+          throw new Error("Custom template is nested too deeply");
+        }
+        validateCondition(arg);
+        const node: TemplateNode = {
+          kind: "if",
+          negate: keyword === "unless",
+          expr: arg,
+          thenNodes: [],
+          elseNodes: [],
+        };
+        currentList().push(node);
+        stack.push({ node, inElse: false });
+        break;
+      }
+      case "for": {
+        if (stack.length > MAX_NESTING_DEPTH) {
+          throw new Error("Custom template is nested too deeply");
+        }
+        const match = arg.match(/^([A-Za-z_]\w*)\s+in\s+([\w.]+)$/);
+        if (!match || !PATH_RE.test(match[2])) {
+          throw new Error(
+            `Invalid loop "{% ${inner} %}" in custom template (expected {% for item in order.line_items %})`,
+          );
+        }
+        const node: TemplateNode = {
+          kind: "for",
+          varName: match[1],
+          path: match[2],
+          body: [],
+        };
+        currentList().push(node);
+        stack.push({ node, inElse: false });
+        break;
+      }
+      case "else": {
+        const frame = stack[stack.length - 1];
+        if (!frame.node || frame.node.kind !== "if" || frame.inElse) {
+          throw new Error("Unexpected {% else %} in custom template");
+        }
+        if (arg) {
+          throw new Error("{% else %} takes no condition in custom template");
+        }
+        frame.inElse = true;
+        break;
+      }
+      case "endif":
+      case "endunless":
+      case "endfor": {
+        const frame = stack[stack.length - 1];
+        const expected =
+          keyword === "endfor"
+            ? "for"
+            : keyword === "endif"
+              ? "if"
+              : "unless";
+        const openKind = !frame.node
+          ? null
+          : frame.node.kind === "for"
+            ? "for"
+            : frame.node.negate
+              ? "unless"
+              : "if";
+        if (openKind !== expected) {
+          throw new Error(
+            openKind
+              ? `{% ${keyword} %} does not match the open {% ${openKind} %} in custom template`
+              : `Unexpected {% ${keyword} %} in custom template`,
+          );
+        }
+        stack.pop();
+        break;
+      }
+      default:
+        throw new Error(
+          `Unsupported tag "{% ${inner} %}" in custom template (supported: if, unless, else, for)`,
+        );
+    }
+  }
+
+  if (stack.length > 1) {
+    const frame = stack[stack.length - 1];
+    const node = frame.node;
+    if (node?.kind === "for") {
+      throw new Error(
+        `Missing {% endfor %} for {% for ${node.varName} in ${node.path} %} in custom template`,
+      );
+    }
+    const keyword = node?.negate ? "unless" : "if";
+    throw new Error(
+      `Missing {% end${keyword} %} for {% ${keyword} ${node?.expr ?? ""} %} in custom template`,
+    );
+  }
+  return root;
+}
+
+/** Validate a template without rendering (editor save). Returns a
+ *  merchant-readable error message, or null when the template is
+ *  valid. Empty templates are valid (they print the built-in design). */
+export function validateCustomTemplate(html: string): string | null {
+  if (!String(html ?? "").trim()) return null;
+  try {
+    parseCustomTemplate(sanitizeCustomHtml(html));
+    return null;
+  } catch (e) {
+    return e instanceof Error ? e.message : "Invalid custom template";
+  }
+}
+
+function renderNodes(
+  nodes: TemplateNode[],
+  context: TemplateContext,
+  budget: { steps: number },
+): string {
+  let out = "";
+  for (const node of nodes) {
+    if (++budget.steps > MAX_RENDER_STEPS) {
+      throw new Error("Custom template is too large to render");
+    }
+    switch (node.kind) {
+      case "text":
+        out += node.text;
+        break;
+      case "variable": {
+        let value: unknown = lookup(context, node.path);
+        let rendered =
+          value === undefined || value === null
+            ? ""
+            : Array.isArray(value)
+              ? value.join(", ")
+              : String(value);
+        for (const filter of node.filters) {
+          rendered = applyFilter(
+            rendered === "" ? value : rendered,
+            filter,
+            context,
+          );
+          value = rendered;
+        }
+        const isRaw =
+          node.path.endsWith("_html") ||
+          node.path === "barcode" ||
+          node.path === "qr_code";
+        out += isRaw ? rendered : escapeHtml(rendered);
+        break;
+      }
+      case "if": {
+        let result = evalCondition(node.expr, context);
+        if (node.negate) result = !result;
+        out += renderNodes(
+          result ? node.thenNodes : node.elseNodes,
+          context,
+          budget,
+        );
+        break;
+      }
+      case "for": {
+        const list = lookup(context, node.path);
+        if (!Array.isArray(list)) break;
+        for (let index = 0; index < list.length; index++) {
+          out += renderNodes(
+            node.body,
+            {
+              ...context,
+              [node.varName]: list[index],
+              forloop: {
+                index: index + 1,
+                index0: index,
+                first: index === 0,
+                last: index === list.length - 1,
+              },
+            },
+            budget,
+          );
+        }
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /**
- * Render a custom template. Throws on unbalanced for/if tags so callers
- * can fall back to the built-in design instead of printing garbage.
+ * Render a custom template. Throws on unbalanced/malformed tags so
+ * callers can fall back to the built-in design instead of printing
+ * garbage. Sanitized before parsing; inserted values are escaped and
+ * never re-parsed as template code.
  */
 export function renderCustomTemplate(
   template: string,
   context: TemplateContext,
 ): string {
-  let out = sanitizeCustomHtml(template);
-
-  // Loops (repeat until none left; inner loops resolve on later passes
-  // because the regex is non-greedy to the first {% endfor %} — nested
-  // loops over different variables still work via recursion per item).
-  const forRe =
-    /\{%\s*for\s+(\w+)\s+in\s+([\w.]+)\s*%\}([\s\S]*?)\{%\s*endfor\s*%\}/;
-  let guard = 0;
-  while (forRe.test(out)) {
-    if (++guard > 50) throw new Error("Too many template loops");
-    out = out.replace(forRe, (_m, varName, path, body) => {
-      const list = lookup(context, path);
-      if (!Array.isArray(list)) return "";
-      return list
-        .map((item, index) =>
-          renderCustomTemplate(body, {
-            ...context,
-            [varName]: item,
-            forloop: {
-              index: index + 1,
-              index0: index,
-              first: index === 0,
-              last: index === list.length - 1,
-            },
-          }),
-        )
-        .join("");
-    });
-  }
-  if (/\{%\s*(for|endfor)\b/.test(out)) {
-    throw new Error("Unbalanced {% for %} in custom template");
-  }
-
-  // Conditionals.
-  const ifRe =
-    /\{%\s*(if|unless)\s+([^%]+?)\s*%\}([\s\S]*?)(?:\{%\s*else\s*%\}([\s\S]*?))?\{%\s*end(?:if|unless)\s*%\}/;
-  guard = 0;
-  while (ifRe.test(out)) {
-    if (++guard > 50) throw new Error("Too many template conditionals");
-    out = out.replace(ifRe, (_m, kind, expr, whenTrue, whenFalse) => {
-      let result = evalCondition(expr, context);
-      if (kind === "unless") result = !result;
-      return renderCustomTemplate(result ? whenTrue : (whenFalse ?? ""), context);
-    });
-  }
-  if (/\{%\s*(if|unless|else|endif|endunless)\b/.test(out)) {
-    throw new Error("Unbalanced {% if %} in custom template");
-  }
-
-  return renderVariables(out, context);
+  const nodes = parseCustomTemplate(sanitizeCustomHtml(template));
+  return renderNodes(nodes, context, { steps: 0 });
 }
 
 /** Variable reference shown in the editor. */
@@ -271,7 +520,7 @@ export const CUSTOM_TEMPLATE_VARIABLES: Array<{
 }> = [
   { token: "{{ shop.name }}", description: "Store name (Templates settings)" },
   { token: "{{ shop.address }} / {{ shop.tax_number }}", description: "Store address / GST-VAT number" },
-  { token: "{% if shop.logo_url %}<img src=\"{{ shop.logo_url }}\">{% endif %}", description: "Logo (Basic/Pro plans)" },
+  { token: "{% if shop.logo_url %}<img src=\"{{ shop.logo_url }}\">{% endif %}", description: "Logo (paid plans)" },
   { token: "{{ order.name }}", description: "Order number, e.g. #1001" },
   { token: "{{ order.created_at | date }}", description: "Order date" },
   { token: "{{ order.total | money }}", description: "Grand total, formatted" },
@@ -286,7 +535,8 @@ export const CUSTOM_TEMPLATE_VARIABLES: Array<{
   { token: "{{ item.quantity }} / {{ item.price | money }} / {{ item.line_total | money }}", description: "Inside the loop: qty + prices" },
   { token: "{{ barcode }} / {{ qr_code }}", description: "Scannable order barcode / QR (SVG)" },
   { token: "{{ shop.footer_text }}", description: "Footer text from settings" },
-  { token: "{{ order.invoice_number }}", description: "Custom invoice number (Templates settings)" },
+  { token: "{{ order.invoice_number }}", description: "Custom invoice number (Templates settings; empty for draft orders)" },
+  { token: "{% if order.is_draft %}Draft invoice{% endif %}", description: "True for draft orders (no invoice number)" },
   { token: "{{ shop.bank_details }}", description: "Bank transfer details (Templates settings)" },
   { token: "{{ refund.total_refunded | money }} / {{ refund.date }} / {{ refund.note }}", description: "Credit note only: refund amount, date, note" },
   { token: "{% for line in pick_lines %}…{% endfor %}", description: "Pick list only: consolidated lines (line.sku/title/quantity/order_count)" },
@@ -321,7 +571,7 @@ export const DEFAULT_CUSTOM_TEMPLATE_HTML: Record<DocumentType, string> = {
       {% if shop.tax_number %}<div>Tax / GST No: <strong>{{ shop.tax_number }}</strong></div>{% endif %}
     </div>
     <div class="ct-title">
-      <h1>{% if shop.tax_number %}Tax Invoice{% else %}Invoice{% endif %}</h1>
+      <h1>{% if order.is_draft %}Draft invoice{% else %}{% if shop.tax_number %}Tax Invoice{% else %}Invoice{% endif %}{% endif %}</h1>
       <div><strong>{{ order.name }}</strong></div>
       <div>{{ order.created_at | date }}</div>
     </div>

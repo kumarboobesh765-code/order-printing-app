@@ -168,7 +168,7 @@ export function UsageMeter({
   );
 }
 
-/** Gradient hero banner (Home / Station). Styles: app-shell ui-* CSS. */
+/** Hero banner (Home / Station). Styles: components/ui-styles ui-* CSS. */
 export function Hero({
   eyebrow,
   title,

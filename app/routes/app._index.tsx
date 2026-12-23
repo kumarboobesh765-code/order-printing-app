@@ -173,7 +173,7 @@ export default function Index() {
       <s-section>
         <Hero
           eyebrow="Print station"
-          title="New order in, packing slip out. No clicks."
+          title="New order in, packing slip out."
           sub={branding.tagline}
         >
           <div className="ui-stats">
@@ -194,7 +194,7 @@ export default function Index() {
         </Hero>
       </s-section>
 
-      <s-section heading="Get set up" subheading="Four quick steps and your warehouse prints itself.">
+      <s-section heading="Get set up" subheading="Four quick steps to a calmer packing bench.">
         <s-stack gap="base">
           <s-stack gap="small-100">
             <s-stack
@@ -262,7 +262,7 @@ export default function Index() {
           <ActionCard href="/app/orders" icon="🖨️" title="Print orders"
             text="Bulk-print up to 500 orders, collated in parcel order." />
           <ActionCard href="/app/station" icon="⚡" title="Print station"
-            text="Leave it open — new orders print automatically." />
+            text="Leave it open — new orders queue here for printing; confirm each batch, or set up silent printing." />
           <ActionCard href="/app/templates" icon="🎨" title="Templates"
             text="5 free designs, every paper size, custom Liquid code." />
           <ActionCard href="/app/history" icon="↩️" title="Print history"
@@ -278,11 +278,11 @@ export default function Index() {
             planName={data.planName}
           />
           <s-text color="subdued">
-            Auto-print is included on every plan, including Free (50
-            orders/mo, small app branding). Basic removes branding and
-            the limit; Pro adds unlimited printers, print rules, and
-            reprint history. No surprise charges — Free hard-stops at
-            its limit.
+            Auto-print and print-history reprints are included on every
+            plan, including Free (50 orders/mo, small app branding;
+            reprints never count against usage). Basic removes branding
+            and the limit. No surprise charges — Free hard-stops at its
+            limit.
           </s-text>
           <s-button variant="tertiary" href="/app/plans">
             View plans &amp; settings

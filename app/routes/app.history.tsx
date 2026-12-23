@@ -4,7 +4,6 @@ import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { ensureShop } from "../lib/settings.server";
-import { effectivePlan } from "../lib/billing.server";
 import { PrintForm } from "../components/print-form";
 import {
   PageIntro,
@@ -27,7 +26,6 @@ function parseOrderIds(json: string): string[] {
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
-  const plan = effectivePlan(shop);
   const jobs = await db.printJob.findMany({
     where: { shopId: shop.id },
     orderBy: { createdAt: "desc" },
@@ -35,8 +33,6 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     include: { items: { orderBy: { position: "asc" } } },
   });
   return {
-    planName: plan.name,
-    reprintHistory: plan.reprintHistory,
     jobs: jobs.map((job) => ({
       id: job.id,
       createdAt: job.createdAt.toISOString(),
@@ -79,21 +75,7 @@ export default function HistoryPage() {
         <PageIntro title="Every batch, one click to reprint" text="Printer jammed or a slip got damaged? Reprint just that one document instead of the whole batch." />
       </s-section>
 
-      {!data.reprintHistory ? (
-        <s-section heading="Reprint history is a Pro feature">
-          <s-stack gap="base">
-            <s-text>
-              Your {data.planName} plan prints and auto-prints new orders.
-              Upgrade to Pro ($14.99/mo) for print history with
-              single-document reprints, unlimited printers, and print
-              rules.
-            </s-text>
-            <s-button variant="primary" href="/app/plans">
-              View plans
-            </s-button>
-          </s-stack>
-        </s-section>
-      ) : data.jobs.length === 0 ? (
+      {data.jobs.length === 0 ? (
         <s-section heading="Print jobs">
           <s-empty-state heading="No print jobs yet">
             <s-text slot="subheading">
@@ -114,7 +96,7 @@ export default function HistoryPage() {
         <>
           <s-section
             heading="Print jobs"
-            subheading="Printer jammed? Reprint any single document below — no need to reprint the whole batch. Reprints do not count against plan usage (Pro)."
+            subheading="Printer jammed? Reprint any single document below — no need to reprint the whole batch. Reprints are included on every plan and do not count against plan usage."
           >
             <s-stack direction="inline" gap="small-100" alignItems="center">
               <s-badge tone="info">
@@ -188,6 +170,7 @@ export default function HistoryPage() {
                       <input type="hidden" name="byFulfilment" value="on" />
                     ) : null}
                     <input type="hidden" name="isReprint" value="true" />
+                    <input type="hidden" name="historyJobId" value={job.id} />
                     <s-button type="submit" variant="secondary" icon="print">
                       Reprint whole batch ({job.orderCount} orders)
                     </s-button>
@@ -236,6 +219,11 @@ export default function HistoryPage() {
                               type="hidden"
                               name="isReprint"
                               value="true"
+                            />
+                            <input
+                              type="hidden"
+                              name="historyJobId"
+                              value={job.id}
                             />
                             <s-button type="submit" variant="tertiary">
                               {item.orderName} ·{" "}

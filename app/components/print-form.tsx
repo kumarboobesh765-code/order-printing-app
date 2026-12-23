@@ -1,13 +1,31 @@
-import { useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 
 // Embedded-app print submission.
 //
 // A plain <form target="_blank"> opens /app/print in a new tab WITHOUT the
 // App Bridge session token, so authenticate.admin fails there and the tab
-// renders blank. Instead: open a blank tab synchronously on submit (popup
-// blockers allow it during the user gesture), fetch the print HTML with the
-// session token in the Authorization header, then navigate the tab to a
-// Blob URL holding that HTML (its inline script triggers window.print()).
+// renders blank. Instead the print HTML is fetched with the session token
+// in the Authorization header, then printed from a Blob URL.
+//
+// Two modes:
+// - "tab" (default, manual prints): open a blank tab synchronously on
+//   submit (popup blockers allow it during the user gesture), then
+//   navigate it to the Blob URL; its inline script triggers
+//   window.print(). onSuccess fires once the tab is open.
+// - "iframe" (Print station auto-print): print from a hidden iframe on
+//   this page — no popup for the browser to block, and the parent can
+//   hear the dialog close. onAfterPrint fires when the print dialog
+//   closes (Print OR Cancel — afterprint is not proof of printing).
+//   If iframe printing is blocked (no content window, load failure,
+//   print() throws), it falls back to a print tab; if that is blocked
+//   too, onError fires so the station can fail the batch with Retry.
 
 declare global {
   interface Window {
@@ -20,27 +38,174 @@ declare global {
 interface PrintFormProps {
   children: ReactNode | ((printing: boolean) => ReactNode);
   style?: CSSProperties;
-  // Fired after the print tab opens successfully / on failure, so the
-  // Print Station can mark claimed jobs done only on real success.
+  mode?: "tab" | "iframe";
+  // Tab mode: print tab opened. Iframe mode: print handed to browser.
   onSuccess?: () => void;
+  // The print HTML was fetched and recorded server-side (a PrintJob
+  // exists), even if the dialog is then cancelled or blocked.
+  onPrepared?: () => void;
+  // Iframe mode: the print dialog closed (afterprint). Not proof the
+  // documents printed — callers confirm with the merchant unless
+  // silent/kiosk printing is on.
+  onAfterPrint?: () => void;
   onError?: (message: string) => void;
 }
 
-export function PrintForm({ children, style, onSuccess, onError }: PrintFormProps) {
+const IFRAME_LOAD_TIMEOUT_MS = 15_000;
+// Grace period after print() returns for afterprint to arrive before
+// treating the dialog as closed (some browsers return from print()
+// before firing it; Chrome blocks in print() until the dialog closes).
+const AFTERPRINT_GRACE_MS = 1_500;
+
+export function PrintForm({
+  children,
+  style,
+  mode = "tab",
+  onSuccess,
+  onPrepared,
+  onAfterPrint,
+  onError,
+}: PrintFormProps) {
   const [printing, setPrinting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const busyRef = useRef(false);
+
+  useEffect(
+    () => () => {
+      cleanupRef.current?.();
+    },
+    [],
+  );
+
+  const fail = (message: string) => {
+    setError(message);
+    onError?.(message);
+  };
+
+  /** Fallback when iframe printing is blocked: a print tab. Resolves
+   *  true once its dialog closes / the tab is closed (onAfterPrint
+   *  fired), false if the tab itself was popup-blocked. */
+  const printInTab = (url: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      const printWindow = window.open(url, "_blank");
+      if (!printWindow) {
+        resolve(false);
+        return;
+      }
+      onSuccess?.();
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        window.clearInterval(poll);
+        onAfterPrint?.();
+        resolve(true);
+      };
+      let attached = false;
+      const poll = window.setInterval(() => {
+        if (printWindow.closed) {
+          settle();
+          return;
+        }
+        try {
+          if (!attached && printWindow.document.readyState === "complete") {
+            attached = true;
+            printWindow.addEventListener("afterprint", settle);
+            printWindow.focus();
+            printWindow.print();
+          }
+        } catch {
+          // Cross-origin while navigating; keep polling.
+        }
+      }, 250);
+      cleanupRef.current = () => window.clearInterval(poll);
+    });
+
+  /** Print the fetched HTML from the hidden iframe. */
+  const printInIframe = (url: string): Promise<void> =>
+    new Promise((resolve, reject) => {
+      const iframe = iframeRef.current;
+      if (!iframe) {
+        reject(new Error("Print frame unavailable."));
+        return;
+      }
+      let settled = false;
+      let graceTimer: number | undefined;
+      const cleanup = () => {
+        window.clearTimeout(loadTimer);
+        if (graceTimer) window.clearTimeout(graceTimer);
+        iframe.removeEventListener("load", onLoad);
+        try {
+          iframe.contentWindow?.removeEventListener("afterprint", onAfter);
+        } catch {
+          // Frame already gone; nothing to detach.
+        }
+      };
+      const settle = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        fn();
+      };
+      const onAfter = () =>
+        settle(() => {
+          onAfterPrint?.();
+          resolve();
+        });
+      const onLoad = () => {
+        window.clearTimeout(loadTimer);
+        // Match the tab flow's settle delay so layout/fonts are ready.
+        window.setTimeout(() => {
+          if (settled) return;
+          try {
+            const win = iframe.contentWindow;
+            if (!win) throw new Error("Print frame was blocked.");
+            win.addEventListener("afterprint", onAfter);
+            win.focus();
+            onSuccess?.();
+            win.print();
+            // print() returned: the dialog has closed (Chrome) or is
+            // closing. Give afterprint a grace period, then treat the
+            // dialog as closed so the batch is not stuck "printing".
+            graceTimer = window.setTimeout(onAfter, AFTERPRINT_GRACE_MS);
+          } catch (e) {
+            settle(() =>
+              reject(
+                e instanceof Error ? e : new Error("Iframe printing blocked."),
+              ),
+            );
+          }
+        }, 350);
+      };
+      const loadTimer = window.setTimeout(() => {
+        settle(() => reject(new Error("Print frame did not load.")));
+      }, IFRAME_LOAD_TIMEOUT_MS);
+      cleanupRef.current = cleanup;
+      iframe.addEventListener("load", onLoad);
+      iframe.src = url;
+    });
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (printing) return;
+    if (busyRef.current) return;
+    busyRef.current = true;
     const formData = new FormData(event.currentTarget);
-    // Open the tab now, while we still have the click gesture.
-    const printWindow = window.open("", "_blank");
-    if (printWindow) {
-      printWindow.document.write(
-        "<!doctype html><title>Preparing print…</title><p style=\"font-family:sans-serif;padding:24px\">Preparing your print documents…</p>",
-      );
-      printWindow.document.close();
+    // Open the tab now, while we still have the click gesture (tab mode).
+    let printWindow: Window | null = null;
+    if (mode === "tab") {
+      printWindow = window.open("", "_blank");
+      if (printWindow) {
+        printWindow.document.write(
+          "<!doctype html><title>Preparing print…</title><p style=\"font-family:sans-serif;padding:24px\">Preparing your print documents…</p>",
+        );
+        printWindow.document.close();
+      }
+    } else {
+      // Iframe mode drives window.print() itself; ask the server for
+      // HTML without the auto-print script so it cannot double-print.
+      formData.set("embeddedPrint", "true");
     }
     setPrinting(true);
     setError(null);
@@ -60,32 +225,64 @@ export function PrintForm({ children, style, onSuccess, onError }: PrintFormProp
       if (!response.ok) {
         throw new Error(html || `Print failed (HTTP ${response.status}).`);
       }
+      onPrepared?.();
       const url = URL.createObjectURL(
         new Blob([html], { type: "text/html; charset=utf-8" }),
       );
-      if (printWindow && !printWindow.closed) {
+      // Give the frame/tab time to load before releasing the blob.
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      if (mode === "iframe") {
+        try {
+          await printInIframe(url);
+        } catch {
+          // Iframe printing blocked — fall back to a print tab.
+          if (!(await printInTab(url))) {
+            throw new Error(
+              "Your browser blocked printing on this page and blocked the fallback print tab. Allow popups for this app, check the printer, then Retry.",
+            );
+          }
+        }
+      } else if (printWindow && !printWindow.closed) {
         printWindow.location.href = url;
+        onSuccess?.();
       } else if (!window.open(url, "_blank")) {
         throw new Error(
           "Your browser blocked the print tab. Allow popups for this app and try again.",
         );
+      } else {
+        onSuccess?.();
       }
-      // Give the tab time to load before releasing the blob.
-      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      onSuccess?.();
     } catch (e) {
       printWindow?.close();
-      const message = e instanceof Error ? e.message : "Print failed. Try again.";
-      setError(message);
-      onError?.(message);
+      fail(e instanceof Error ? e.message : "Print failed. Try again.");
     } finally {
+      busyRef.current = false;
       setPrinting(false);
+      if (iframeRef.current) iframeRef.current.src = "about:blank";
     }
   };
 
   return (
     <form method="post" action="/app/print" onSubmit={handleSubmit} style={style}>
       {error ? <s-banner tone="critical">{error}</s-banner> : null}
+      {mode === "iframe" ? (
+        <iframe
+          ref={iframeRef}
+          title="Print documents"
+          aria-hidden="true"
+          tabIndex={-1}
+          style={{
+            position: "fixed",
+            left: "-10000px",
+            top: 0,
+            width: "800px",
+            height: "600px",
+            border: 0,
+            opacity: 0,
+            pointerEvents: "none",
+          }}
+        />
+      ) : null}
       {typeof children === "function" ? children(printing) : children}
     </form>
   );

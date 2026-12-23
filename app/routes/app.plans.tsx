@@ -8,10 +8,10 @@ import { authenticate, billingIsTest } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import {
   BILLING_PLAN_NAMES,
-  PLANS,
   TRIAL_DAYS,
   normalizePlanHandle,
   planByHandle,
+  visiblePlansFor,
 } from "../config/plans";
 import {
   billingErrorMessage,
@@ -68,8 +68,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { cancelled: true, error: null };
     }
 
-    // Legacy intents (starter/growth) normalise to basic/pro.
+    // Legacy intents (starter/growth) normalise to basic/pro. Pro is
+    // hidden from new customers: only a shop already on Pro may
+    // (re)subscribe to it.
     const handle = normalizePlanHandle(intent) === "pro" ? "pro" : "basic";
+    if (handle === "pro") {
+      const current = await syncPlanFromBilling(billing, shop);
+      if (current.handle !== "pro") {
+        return {
+          cancelled: false,
+          error: "That plan is not available for new subscriptions.",
+        };
+      }
+    }
     // Throws a redirect to Shopify's subscription approval page.
     await billing.request({
       plan: BILLING_PLAN_NAMES[handle],
@@ -102,7 +113,7 @@ export default function PlansPage() {
         <s-stack gap="base">
           <PageIntro
             title="Flat pricing, no per-order surprises"
-            text="Auto-print is included even on Free. Upgrade only for unlimited orders, your logo, more printers and print rules."
+            text="Auto-print is included even on Free. Upgrade only for unlimited orders, your logo and no app branding."
           />
           {actionData?.error ? (
             <s-banner tone="critical" heading="Billing unavailable">
@@ -130,7 +141,7 @@ export default function PlansPage() {
             gridTemplateColumns="repeat(auto-fit, minmax(220px, 1fr))"
             gap="base"
           >
-            {PLANS.map((plan) => {
+            {visiblePlansFor(data.currentHandle).map((plan) => {
               const isCurrent = plan.handle === data.currentHandle;
               return (
                 <div

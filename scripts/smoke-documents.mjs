@@ -25,11 +25,19 @@ import {
   sanitizeCustomHtml,
 } from "../app/lib/custom-template.ts";
 import {
+  fetchQueueDraftOrders,
+  fetchQueueOrders,
+  graphqlJson,
   isCodOrder,
+  isThrottledResponse,
   mapDraftOrder,
   mapLineItem,
+  mapQueueDraftOrder,
+  mapQueueOrder,
   mapRefund,
+  throttleRetryDelayMs,
 } from "../app/lib/orders.server.ts";
+import { resolveSupportContact } from "../app/lib/support.ts";
 import { buildZip, crc32, zipSafeName } from "../app/lib/zip.ts";
 
 const settings = {
@@ -378,25 +386,48 @@ import {
   planByHandle,
   planHandleForBillingName,
   checkPrintLimit,
+  visiblePlansFor,
 } from "../app/config/plans.ts";
 import { brandingOptionsForPlan } from "../app/lib/documents.ts";
 
 assert.deepEqual(
-  PLANS.map((p) => [p.handle, p.name, p.priceUsd, p.monthlyOrderLimit, p.autoPrint, p.printerLimit]),
+  PLANS.map((p) => [p.handle, p.name, p.priceUsd, p.monthlyOrderLimit, p.autoPrint]),
   [
-    ["free", "Free", 0, 50, true, 1],
-    ["basic", "Basic", 6.99, null, true, 1],
-    ["pro", "Pro", 14.99, null, true, null],
+    ["free", "Free", 0, 50, true],
+    ["basic", "Basic", 6.99, null, true],
+    ["pro", "Pro", 14.99, null, true],
   ],
-  "new pricing tiers",
+  "pricing tiers (Pro kept for existing subscribers)",
 );
+// Phase 3: no print-rules / printer-limit plan features anywhere.
+for (const plan of PLANS) {
+  assert.ok(!("printRules" in plan), `${plan.handle} has no printRules`);
+  assert.ok(!("printerLimit" in plan), `${plan.handle} has no printerLimit`);
+  assert.ok(
+    !plan.features.some((f) => /print rules|unlimited printers|\d+ printer/i.test(f)),
+    `${plan.handle} features mention no printers/rules`,
+  );
+}
+// Pro hidden from new customers; existing Pro (incl. legacy growth)
+// still sees it as the current plan.
+assert.deepEqual(visiblePlansFor("free").map((p) => p.handle), ["free", "basic"]);
+assert.deepEqual(visiblePlansFor("basic").map((p) => p.handle), ["free", "basic"]);
+assert.deepEqual(visiblePlansFor(null).map((p) => p.handle), ["free", "basic"]);
+assert.deepEqual(visiblePlansFor("pro").map((p) => p.handle), ["free", "basic", "pro"]);
+assert.deepEqual(visiblePlansFor("growth").map((p) => p.handle), ["free", "basic", "pro"]);
 assert.equal(planByHandle("free").appBranding, true);
 assert.equal(planByHandle("free").merchantLogo, false);
 assert.equal(planByHandle("basic").appBranding, false);
 assert.equal(planByHandle("basic").merchantLogo, true);
-assert.equal(planByHandle("pro").printRules, true);
-assert.equal(planByHandle("pro").reprintHistory, true);
-assert.equal(planByHandle("basic").reprintHistory, false);
+assert.equal(planByHandle("growth").handle, "pro", "legacy growth maps to pro");
+// Reprints on every plan, never count against usage.
+for (const handle of ["free", "basic", "pro"]) {
+  assert.equal(planByHandle(handle).reprintHistory, true, `${handle} reprints`);
+  assert.ok(
+    planByHandle(handle).features.some((f) => f.includes("reprints")),
+    `${handle} plan card lists reprints`,
+  );
+}
 // Legacy DB handles / override values / billing names keep working.
 assert.equal(normalizePlanHandle("starter"), "basic");
 assert.equal(normalizePlanHandle("growth"), "pro");
@@ -646,6 +677,7 @@ assert.equal(draft.items[0].title, "T-Shirt");
 assert.equal(draft.items[0].lineTotal, "1398.00");
 assert.deepEqual(draft.tags, ["wholesale", "cod"]);
 const draftInvoice = renderInvoice(draft, settings);
+assert.ok(draftInvoice.includes("<h1>Draft invoice</h1>"), "draft invoice title");
 assert.ok(draftInvoice.includes("Draft order"), "draft invoice subtitle");
 assert.ok(draftInvoice.includes("#D14"), "draft name on invoice");
 // Custom numbering + bank details on invoice
@@ -821,37 +853,53 @@ const recoloured = { ...applied, accentColour: "#0f766e" };
 assert.ok(printCss("a4", recoloured.accentColour, recoloured.designTheme).includes("#0f766e"));
 console.log("template gallery/theme assertions passed");
 
-// --- Sidebar navigation + named template library ---
-const {
-  APP_NAV_ITEMS,
-  activeNavItem,
-  isNavActive,
-} = await import("../app/lib/navigation.ts");
-assert.deepEqual(
-  APP_NAV_ITEMS.map((i) => i.label),
-  ["Home", "Orders queue", "Templates", "Print history", "Print station", "Plans", "Settings"],
-  "sidebar has all 7 sections in order",
-);
-assert.deepEqual(
-  APP_NAV_ITEMS.map((i) => i.href),
-  ["/app", "/app/orders", "/app/templates", "/app/history", "/app/station", "/app/plans", "/app/settings"],
-  "sidebar routes match app routes",
-);
-assert.ok(APP_NAV_ITEMS.every((i) => i.iconPath && i.hint), "sidebar icons + hints");
-assert.equal(isNavActive("/app", "/app"), true);
-assert.equal(isNavActive("/app/orders", "/app"), false, "Home exact-only");
-assert.equal(isNavActive("/app/templates", "/app/templates"), true);
-assert.equal(isNavActive("/app/templates/extra", "/app/templates"), true, "nested route active");
-assert.equal(isNavActive("/app/orders", "/app/templates"), false);
-assert.equal(activeNavItem("/app/station")?.label, "Print station");
-assert.equal(activeNavItem("/elsewhere"), null);
-// Single sidebar: no App Bridge s-app-nav duplicating the in-app menu,
-// in-app links preserve embedded host/shop search params, premium blue.
+// --- Shopify admin nav (s-app-nav) + named template library ---
+// Phase 3: custom in-app sidebar removed; navigation is Shopify's
+// s-app-nav with rel="home" for /app. Shared ui-* styles live in
+// components/ui-styles.tsx on an admin-like background.
+import { existsSync } from "node:fs";
 const appRoute = readFileSync(new URL("../app/routes/app.tsx", import.meta.url), "utf8");
-assert.ok(!appRoute.includes("<s-app-nav>"), "no duplicate App Bridge nav");
-const shell = readFileSync(new URL("../app/components/app-shell.tsx", import.meta.url), "utf8");
-assert.ok(shell.includes("search: location.search"), "sidebar links preserve host/shop");
-assert.ok(shell.includes("#0f3d8f") && !shell.includes("#006b52"), "premium blue theme, no green");
+assert.ok(appRoute.includes("<s-app-nav>"), "s-app-nav restored");
+assert.ok(
+  appRoute.includes('<s-link href="/app" rel="home">'),
+  "rel=home for /app",
+);
+for (const [href, label] of [
+  ["/app/orders", "Orders queue"],
+  ["/app/templates", "Templates"],
+  ["/app/history", "Print history"],
+  ["/app/station", "Print station"],
+  ["/app/plans", "Plans"],
+  ["/app/settings", "Settings"],
+]) {
+  assert.ok(
+    appRoute.includes(`<s-link href="${href}">${label}</s-link>`),
+    `s-app-nav has ${label}`,
+  );
+}
+assert.ok(!appRoute.includes("AppShell"), "no custom sidebar shell");
+assert.equal(
+  existsSync(new URL("../app/components/app-shell.tsx", import.meta.url)),
+  false,
+  "app-shell component removed",
+);
+assert.equal(
+  existsSync(new URL("../app/lib/navigation.ts", import.meta.url)),
+  false,
+  "sidebar navigation module removed",
+);
+const globals = readFileSync(new URL("../app/globals.d.ts", import.meta.url), "utf8");
+assert.ok(globals.includes('"s-app-nav"'), "s-app-nav JSX type restored");
+const uiStyles = readFileSync(
+  new URL("../app/components/ui-styles.tsx", import.meta.url),
+  "utf8",
+);
+for (const cls of [".ui-hero", ".ui-plan-card", ".ui-action-card", ".ui-intro", ".ui-skeleton"]) {
+  assert.ok(uiStyles.includes(cls), `shared ${cls} styles kept`);
+}
+assert.ok(uiStyles.includes("background: #f1f1f1"), "Shopify-admin-like page background");
+assert.ok(uiStyles.includes("color: #303030"), "admin text colour (AA on #f1f1f1)");
+assert.ok(!uiStyles.includes("#0f3d8f") && !uiStyles.includes("#06142e"), "blue sidebar theme gone");
 
 const {
   MAX_LIBRARY_TEMPLATES,
@@ -976,4 +1024,810 @@ assert.ok(
   normalized.templateLibrary.some((t) => t.name === "My packing slip template" && t.html.includes("LEGACY")),
   "legacy entry named + kept",
 );
-console.log("sidebar + template library assertions passed");
+console.log("s-app-nav + template library assertions passed");
+
+// --- Phase 2: awaiting confirmation, station claims, silent printing,
+// --- verified reprints on all plans ---
+import {
+  blocksStationClaim,
+  claimTokenStationId,
+  groupAwaitingConfirmation,
+  isOwnClaim,
+  isValidStationId,
+  parseRecordedPrintJobs,
+  parseSilentPrinting,
+  serializeSilentPrinting,
+  shouldSubmitAsReprint,
+  stationClaimToken,
+  statusAfterPrintDialog,
+} from "../app/lib/autoprint.ts";
+import { verifyReprintRequest } from "../app/lib/reprint.ts";
+
+const stationA = "11111111-1111-4111-8111-111111111111";
+const stationB = "22222222-2222-4222-8222-222222222222";
+assert.equal(isValidStationId(stationA), true);
+assert.equal(isValidStationId("not-a-station"), false);
+assert.equal(isValidStationId(null), false);
+const tokenA = stationClaimToken(stationA, "batch-uuid");
+assert.equal(claimTokenStationId(tokenA), stationA);
+assert.equal(claimTokenStationId("legacy-plain-uuid"), null);
+assert.equal(claimTokenStationId(null), null);
+assert.equal(isOwnClaim(tokenA, stationA), true);
+assert.equal(isOwnClaim(tokenA, stationB), false, "other station's batch is not ours");
+assert.equal(isOwnClaim("legacy-plain-uuid", stationA), false);
+
+// Only this station's own printing batch blocks claiming newer orders:
+// awaiting confirmation, failed, queued and other stations never block.
+assert.equal(blocksStationClaim({ status: "printing", claimToken: tokenA }, stationA), true);
+assert.equal(blocksStationClaim({ status: "printing", claimToken: tokenA }, stationB), false, "other station printing does not block");
+assert.equal(blocksStationClaim({ status: "awaiting_confirmation", claimToken: tokenA }, stationA), false, "awaiting does not block newer");
+assert.equal(blocksStationClaim({ status: "failed", claimToken: null }, stationA), false);
+assert.equal(blocksStationClaim({ status: "queued", claimToken: null }, stationA), false);
+
+// afterprint is not proof: dialog close asks, unless silent printing.
+assert.equal(statusAfterPrintDialog(false), "awaiting_confirmation");
+assert.equal(statusAfterPrintDialog(true), "done");
+// Silent printing per-device, off by default.
+assert.equal(parseSilentPrinting(null), false);
+assert.equal(parseSilentPrinting(undefined), false);
+assert.equal(parseSilentPrinting("false"), false);
+assert.equal(parseSilentPrinting("anything"), false);
+assert.equal(parseSilentPrinting(serializeSilentPrinting(true)), true);
+assert.equal(parseSilentPrinting(serializeSilentPrinting(false)), false);
+
+// Awaiting batches group by claim token for one "Did these print?" ask
+// per batch (visible after reload, never auto-reprinted).
+const awaitingGroups = groupAwaitingConfirmation([
+  { id: "1", status: "awaiting_confirmation", claimToken: tokenA },
+  { id: "2", status: "awaiting_confirmation", claimToken: tokenA },
+  { id: "3", status: "printing", claimToken: tokenA },
+  { id: "4", status: "awaiting_confirmation", claimToken: stationClaimToken(stationB, "b2") },
+]);
+assert.equal(awaitingGroups.length, 2);
+assert.deepEqual(awaitingGroups[0].jobs.map((j) => j.id), ["1", "2"]);
+assert.deepEqual(awaitingGroups[1].jobs.map((j) => j.id), ["4"]);
+
+// Already-recorded batches resubmit as reprints only when fully recorded.
+assert.deepEqual(parseRecordedPrintJobs('["a","b",3]'), ["a", "b"]);
+assert.deepEqual(parseRecordedPrintJobs("garbage"), []);
+assert.equal(shouldSubmitAsReprint(["a", "b"], ["a", "b", "c"]), true);
+assert.equal(shouldSubmitAsReprint(["a", "new"], ["a", "b"]), false, "merged newer orders print normally");
+assert.equal(shouldSubmitAsReprint([], ["a"]), false);
+
+// Hidden-iframe printing: no auto-print script when the parent drives it.
+const embedded = renderPrintDocument(docs, options, settings, "Embedded", { autoPrint: false });
+assert.ok(!embedded.includes("setTimeout(function () { window.print(); }"), "iframe HTML has no auto-print script");
+assert.ok(html.includes("setTimeout(function () { window.print(); }"), "tab HTML still auto-prints");
+
+// Verified reprints: every requested document must match shop history.
+const history = [
+  {
+    orderIds: ["gid://shopify/Order/1", "gid://shopify/Order/2"],
+    items: [
+      { orderId: "", documentType: "pick_list", fulfilmentId: null },
+      { orderId: "gid://shopify/Order/1", documentType: "packing_slip", fulfilmentId: null },
+      { orderId: "gid://shopify/Order/1", documentType: "invoice", fulfilmentId: null },
+      { orderId: "gid://shopify/Order/2", documentType: "packing_slip", fulfilmentId: "gid://shopify/Fulfillment/9" },
+      { orderId: "gid://shopify/Order/2", documentType: "invoice", fulfilmentId: null },
+    ],
+  },
+];
+const reprint = (overrides) => ({
+  orderIds: ["gid://shopify/Order/1"],
+  documents: ["invoice"],
+  pickListMode: "consolidated",
+  fulfilmentId: null,
+  ...overrides,
+});
+assert.equal(verifyReprintRequest(history, reprint({})), true, "single document reprint");
+assert.equal(
+  verifyReprintRequest(history, reprint({
+    orderIds: ["gid://shopify/Order/1", "gid://shopify/Order/2"],
+    documents: ["pick_list", "packing_slip", "invoice"],
+  })),
+  true,
+  "whole batch reprint incl. consolidated pick list",
+);
+assert.equal(
+  verifyReprintRequest(history, reprint({ orderIds: ["gid://shopify/Order/3"] })),
+  false,
+  "never-printed order cannot bypass the Free limit as a reprint",
+);
+assert.equal(
+  verifyReprintRequest(history, reprint({ documents: ["credit_note"] })),
+  false,
+  "document type never printed for the order is refused",
+);
+assert.equal(
+  verifyReprintRequest(history, reprint({
+    orderIds: ["gid://shopify/Order/1", "gid://shopify/Order/3"],
+    documents: ["pick_list"],
+  })),
+  false,
+  "consolidated pick list cannot smuggle in a never-printed order",
+);
+assert.equal(
+  verifyReprintRequest(history, reprint({
+    orderIds: ["gid://shopify/Order/2"],
+    documents: ["packing_slip"],
+    fulfilmentId: "gid://shopify/Fulfillment/9",
+  })),
+  true,
+  "fulfilment document reprint",
+);
+assert.equal(
+  verifyReprintRequest(history, reprint({
+    orderIds: ["gid://shopify/Order/2"],
+    documents: ["packing_slip"],
+    fulfilmentId: "gid://shopify/Fulfillment/404",
+  })),
+  false,
+  "unknown fulfilment is refused",
+);
+assert.equal(
+  verifyReprintRequest(history, reprint({
+    orderIds: ["gid://shopify/Order/1", "gid://shopify/Order/2"],
+    documents: ["packing_slip"],
+    fulfilmentId: "gid://shopify/Fulfillment/9",
+  })),
+  false,
+  "fulfilment reprint must be a single document",
+);
+assert.equal(verifyReprintRequest([], reprint({})), false, "no history, no reprint");
+assert.equal(verifyReprintRequest(history, reprint({ orderIds: [] })), false);
+console.log("phase 2 station/reprint assertions passed");
+
+// --- Phase 3: nested template parser, draft numbering, email recovery ---
+import { validateCustomTemplate } from "../app/lib/custom-template.ts";
+
+const nestedCtx = {
+  shop: { name: "Test Store", tax_number: "29ABCDE1234F1Z5" },
+  order: {
+    name: "#1001",
+    cod: true,
+    currency: "INR",
+    line_items: [
+      { title: "Tee", quantity: 2, sku: "TEE", tags: ["a", "b"] },
+      { title: "Tote", quantity: 1, sku: "", tags: ["c"] },
+    ],
+  },
+  groups: [
+    { name: "G1", items: [{ title: "x" }, { title: "y" }] },
+    { name: "G2", items: [{ title: "z" }] },
+  ],
+};
+// Nested if
+assert.equal(
+  renderCustomTemplate(
+    "{% if order.cod %}COD{% if shop.tax_number %}+TAX{% else %}+NOTAX{% endif %}{% else %}PREPAID{% endif %}",
+    nestedCtx,
+  ),
+  "COD+TAX",
+  "nested if true/true",
+);
+assert.equal(
+  renderCustomTemplate(
+    "{% if order.cod %}COD{% if shop.missing %}+X{% else %}+NOTAX{% endif %}{% else %}PREPAID{% endif %}",
+    nestedCtx,
+  ),
+  "COD+NOTAX",
+  "nested if else binds to inner if",
+);
+// Nested unless + else nested inside unless
+assert.equal(
+  renderCustomTemplate(
+    "{% unless order.prepaid %}U{% if order.cod %}1{% else %}2{% endif %}{% else %}P{% endunless %}",
+    nestedCtx,
+  ),
+  "U1",
+  "if nested in unless, else on unless",
+);
+// Nested for (inner loop variable shadows/scopes per group)
+assert.equal(
+  renderCustomTemplate(
+    "{% for g in groups %}{{ g.name }}:{% for item in g.items %}{{ item.title }},{% endfor %};{% endfor %}",
+    nestedCtx,
+  ),
+  "G1:x,y,;G2:z,;",
+  "nested for",
+);
+// Same variable name nested: inner wins inside, outer restored after
+assert.equal(
+  renderCustomTemplate(
+    "{% for item in groups %}[{{ item.name }}{% for item in item.items %}{{ item.title }}{% endfor %}{{ item.name }}]{% endfor %}",
+    nestedCtx,
+  ),
+  "[G1xyG1][G2zG2]",
+  "nested for same variable name",
+);
+// If inside for, with else per item
+assert.equal(
+  renderCustomTemplate(
+    "{% for item in order.line_items %}{{ item.title }}{% if item.sku %}({{ item.sku }}){% else %}(no sku){% endif %};{% endfor %}",
+    nestedCtx,
+  ),
+  "Tee(TEE);Tote(no sku);",
+  "if/else inside for",
+);
+// For inside if/else branches
+assert.equal(
+  renderCustomTemplate(
+    "{% if order.cod %}{% for item in order.line_items %}{{ item.title }} {% endfor %}{% else %}none{% endif %}",
+    nestedCtx,
+  ),
+  "Tee Tote ",
+  "for inside if",
+);
+// Order data is never evaluated as template code
+const evilTitle = renderCustomTemplate(
+  "{% for item in order.line_items %}{{ item.title }};{% endfor %}",
+  {
+    ...nestedCtx,
+    order: {
+      ...nestedCtx.order,
+      line_items: [{ title: "{{ shop.name }}", quantity: 1 }],
+    },
+  },
+);
+assert.equal(evilTitle, "{{ shop.name }};", "product title tag prints literally");
+assert.ok(!evilTitle.includes("Test Store"), "title tag not evaluated");
+assert.equal(
+  renderCustomTemplate("{{ order.note }}", {
+    order: { note: "{% if shop.name %}x{% endif %}" },
+    shop: { name: "Test Store" },
+  }),
+  "{% if shop.name %}x{% endif %}",
+  "note tag prints literally",
+);
+// Escaping still applies to values with HTML + tags
+assert.equal(
+  renderCustomTemplate("{{ order.note }}", {
+    order: { note: "<b>{{ shop.name }}</b>" },
+  }),
+  "&lt;b&gt;{{ shop.name }}&lt;/b&gt;",
+  "value escaped, tag literal",
+);
+// Invalid templates: validation error, render throws (built-in fallback)
+assert.match(
+  validateCustomTemplate("{% if order.cod %}oops"),
+  /Missing \{% endif %\}/,
+  "missing endif reported",
+);
+assert.throws(
+  () => renderCustomTemplate("{% if order.cod %}oops", nestedCtx),
+  /Missing \{% endif %\}/,
+);
+assert.match(
+  validateCustomTemplate("{% for item in order.line_items %}x"),
+  /Missing \{% endfor %\}/,
+  "missing endfor reported",
+);
+assert.match(
+  validateCustomTemplate("{% if order.cod %}{% endfor %}"),
+  /does not match/,
+  "mismatched end tag reported",
+);
+assert.match(
+  validateCustomTemplate("hello {% else %}"),
+  /Unexpected \{% else %\}/,
+  "stray else reported",
+);
+assert.match(
+  validateCustomTemplate("{{ order.name }"),
+  /Unclosed/,
+  "unclosed variable reported",
+);
+assert.match(
+  validateCustomTemplate("{% assign x = 1 %}"),
+  /Unsupported tag/,
+  "unsupported tag reported",
+);
+assert.equal(validateCustomTemplate(""), null, "empty template valid");
+assert.equal(
+  validateCustomTemplate(DEFAULT_CUSTOM_TEMPLATE_HTML.invoice),
+  null,
+  "starter invoice valid (nested draft/tax if)",
+);
+for (const doc of ["invoice", "packing_slip", "pick_list", "credit_note"]) {
+  assert.equal(
+    validateCustomTemplate(DEFAULT_CUSTOM_TEMPLATE_HTML[doc]),
+    null,
+    `starter ${doc} valid`,
+  );
+}
+// Editor wiring: invalid save shows error, server refuses to apply
+const templatesRoute = readFileSync(
+  new URL("../app/routes/app.templates.tsx", import.meta.url),
+  "utf8",
+);
+assert.ok(templatesRoute.includes("validateCustomTemplate"), "editor validates");
+assert.ok(templatesRoute.includes("Template not saved"), "editor shows error banner");
+assert.ok(
+  templatesRoute.includes("nothing was"),
+  "editor says nothing was applied",
+);
+console.log("phase 3 nested template assertions passed");
+
+// Draft invoices: no invoice number even with numbering configured or
+// a stale assigned number; issued invoices unchanged.
+const draftNumbered = renderInvoice(
+  { ...draft, invoiceNumber: "INV-1042" },
+  numberedSettings,
+);
+assert.ok(draftNumbered.includes("<h1>Draft invoice</h1>"), "draft title with numbering on");
+assert.ok(draftNumbered.includes("#D14"), "draft name shown");
+assert.ok(!draftNumbered.includes("INV-"), "no invoice number on draft");
+assert.ok(!draftNumbered.includes("Tax Invoice"), "draft is not a tax invoice");
+assert.equal(
+  invoiceNumberFor({ ...draft, invoiceNumber: "INV-1042" }, numberedSettings),
+  "",
+  "invoiceNumberFor hides numbers for drafts",
+);
+assert.equal(
+  invoiceNumberFor(codOrder, numberedSettings),
+  "INV-1001",
+  "issued order numbering unchanged",
+);
+const numberingSource = readFileSync(
+  new URL("../app/lib/numbering.server.ts", import.meta.url),
+  "utf8",
+);
+assert.ok(
+  numberingSource.includes("eligible = orders.filter((o) => !o.isDraft)"),
+  "numbering allocation skips drafts",
+);
+// Custom starter invoice is draft-aware too
+const draftCustom = renderInvoice(draft, {
+  ...numberedSettings,
+  customTemplates: {
+    ...settings.customTemplates,
+    invoice: { enabled: true, html: DEFAULT_CUSTOM_TEMPLATE_HTML.invoice },
+  },
+});
+assert.ok(draftCustom.includes("Draft invoice"), "custom starter draft title");
+assert.ok(!draftCustom.includes("INV-"), "custom starter no draft number");
+console.log("phase 3 draft invoice assertions passed");
+
+// Email stuck-send recovery policy + Resend idempotency
+import {
+  MAX_EMAIL_ATTEMPTS,
+  STUCK_SENDING_MS,
+  emailBackoffMinutes,
+  isStuckSending,
+  stuckSendingRecovery,
+} from "../app/lib/email-retry.ts";
+assert.equal(MAX_EMAIL_ATTEMPTS, 5);
+assert.equal(STUCK_SENDING_MS, 10 * 60_000);
+const now = new Date("2026-12-23T12:00:00Z");
+assert.equal(
+  isStuckSending("sending", new Date(now.getTime() - STUCK_SENDING_MS - 1), now),
+  true,
+  "sending >10min is stuck",
+);
+assert.equal(
+  isStuckSending("sending", new Date(now.getTime() - STUCK_SENDING_MS), now),
+  false,
+  "sending exactly 10min not yet stuck",
+);
+assert.equal(isStuckSending("failed", new Date(0), now), false);
+assert.equal(isStuckSending("sent", new Date(0), now), false);
+assert.deepEqual(
+  [1, 2, 3, 4].map(emailBackoffMinutes),
+  [1, 5, 15, 60],
+  "retry backoff schedule",
+);
+const recovered1 = stuckSendingRecovery(1, now);
+assert.equal(recovered1.status, "failed");
+assert.equal(recovered1.exhausted, false);
+assert.equal(recovered1.clearRecipientEmail, false, "recipient kept for retry");
+assert.equal(
+  recovered1.nextAttemptAt.getTime(),
+  now.getTime() + 60_000,
+  "retry after 1m backoff",
+);
+const recovered4 = stuckSendingRecovery(4, now);
+assert.equal(
+  recovered4.nextAttemptAt.getTime(),
+  now.getTime() + 60 * 60_000,
+  "4th attempt retries after 1h",
+);
+const recovered5 = stuckSendingRecovery(5, now);
+assert.equal(recovered5.status, "failed");
+assert.equal(recovered5.exhausted, true, "5 attempts exhausted");
+assert.equal(recovered5.clearRecipientEmail, true, "exhausted clears recipient");
+assert.equal(recovered5.nextAttemptAt, null, "exhausted never retries");
+const emailSource = readFileSync(
+  new URL("../app/lib/email.server.ts", import.meta.url),
+  "utf8",
+);
+assert.ok(
+  emailSource.includes('"Idempotency-Key": job.id'),
+  "Resend Idempotency-Key header is the job id",
+);
+assert.ok(!emailSource.includes("X-Entity-Ref-ID"), "no X-Entity-Ref-ID");
+assert.ok(emailSource.includes("recoverStuckInvoiceEmails"), "stuck recovery wired");
+assert.ok(
+  emailSource.includes("updatedAt: { lt: cutoff }"),
+  "recovery keyed on stale updatedAt",
+);
+console.log("phase 3 email recovery assertions passed");
+
+// Merchant-facing text: no print rules / unlimited printers anywhere
+for (const rel of [
+  "../app/routes/app.plans.tsx",
+  "../app/routes/app.settings.tsx",
+  "../app/routes/app.history.tsx",
+  "../app/routes/app._index.tsx",
+  "../app/config/plans.ts",
+  "../README.md",
+]) {
+  const text = readFileSync(new URL(rel, import.meta.url), "utf8");
+  assert.ok(
+    !/print rules|unlimited printers/i.test(text),
+    `${rel} has no print-rules/unlimited-printers copy`,
+  );
+}
+const plansRoute = readFileSync(
+  new URL("../app/routes/app.plans.tsx", import.meta.url),
+  "utf8",
+);
+assert.ok(
+  plansRoute.includes("visiblePlansFor(data.currentHandle)"),
+  "plans page hides Pro for non-Pro",
+);
+console.log("phase 3 merchant-text assertions passed");
+
+
+// ---- Phase 4: support email, landing/privacy, light queue query ----
+
+// SUPPORT_EMAIL resolution: real address passes through; missing /
+// placeholder / invalid never yields a fake address, and only
+// development gets the setup warning.
+assert.deepEqual(
+  resolveSupportContact(" help@shop.example.org ", "production"),
+  { email: null, setupWarning: null },
+  "example.* placeholder is treated as unset",
+);
+assert.deepEqual(resolveSupportContact("support@realshop.in", "production"), {
+  email: "support@realshop.in",
+  setupWarning: null,
+});
+const missingDev = resolveSupportContact(undefined, "development");
+assert.equal(missingDev.email, null);
+assert.match(missingDev.setupWarning, /SUPPORT_EMAIL is not set/);
+assert.deepEqual(resolveSupportContact("", "production"), {
+  email: null,
+  setupWarning: null,
+});
+assert.match(
+  resolveSupportContact("not-an-email", "development").setupWarning,
+  /not a usable support address/,
+);
+for (const rel of [
+  "../app/config/branding.ts",
+  "../app/routes/_index/route.tsx",
+  "../app/routes/privacy.tsx",
+  "../app/routes/app.settings.tsx",
+]) {
+  const text = readFileSync(new URL(rel, import.meta.url), "utf8");
+  assert.ok(!text.includes("support@example.com"), `${rel}: no placeholder support email`);
+  assert.ok(!text.includes("[your app]"), `${rel}: no template placeholder copy`);
+}
+const landingSource = readFileSync(
+  new URL("../app/routes/_index/route.tsx", import.meta.url),
+  "utf8",
+);
+assert.ok(
+  landingSource.includes("visiblePlansFor(null)"),
+  "landing pricing hides Pro (Free/Basic only)",
+);
+assert.match(landingSource, /Did these print\?/, "landing: confirmation wording");
+assert.match(landingSource, /silent printing \(off by default/, "landing: silent wording");
+assert.match(landingSource, /Reprints never count/, "landing: reprints all plans");
+const privacySource = readFileSync(
+  new URL("../app/routes/privacy.tsx", import.meta.url),
+  "utf8",
+);
+assert.match(privacySource, /Draft for review/, "privacy marked draft");
+assert.match(privacySource, /only until\s+sent/, "privacy: customer email until sent");
+assert.match(privacySource, /staff email/, "privacy: createdBy staff email");
+console.log("phase 4 support/landing/privacy assertions passed");
+
+// Light queue mapper: COD + refund badge + courier + item count from
+// light fields only.
+const queueCod = mapQueueOrder({
+  id: "gid://shopify/Order/7",
+  name: "#1007",
+  createdAt: "2026-12-23T10:00:00Z",
+  displayFulfillmentStatus: "PARTIALLY_FULFILLED",
+  displayFinancialStatus: "PARTIALLY_PAID",
+  tags: [],
+  paymentGatewayNames: ["Cash on Delivery (COD)"],
+  currencyCode: "INR",
+  totalPriceSet: { shopMoney: { amount: "2000.00" } },
+  totalOutstandingSet: { shopMoney: { amount: "1500.00" } },
+  shippingAddress: { name: "Asha" },
+  billingAddress: null,
+  shippingLines: { nodes: [{ title: "Standard" }] },
+  lineItems: { nodes: [{ quantity: 2 }, { quantity: 3 }] },
+  fulfillments: [
+    { id: "gid://shopify/Fulfillment/1", trackingInfo: [{ company: "Delhivery" }] },
+  ],
+  refunds: [
+    { id: "gid://shopify/Refund/1", totalRefundedSet: { shopMoney: { amount: "250.00" } } },
+    { id: "gid://shopify/Refund/2", totalRefundedSet: { shopMoney: { amount: "50.50" } } },
+  ],
+});
+assert.equal(queueCod.isCod, true);
+assert.equal(queueCod.codAmount, "1500.00", "COD amount = outstanding");
+assert.equal(queueCod.itemCount, 5);
+assert.equal(queueCod.courier, "Delhivery", "tracking company beats shipping title");
+assert.equal(queueCod.fulfilmentCount, 1);
+assert.equal(queueCod.refundCount, 2);
+assert.equal(queueCod.refundedTotal, "300.50", "refund badge total");
+assert.equal(queueCod.customerName, "Asha");
+const queuePaid = mapQueueOrder({
+  ...{
+    id: "gid://shopify/Order/8",
+    name: "#1008",
+    createdAt: "2026-12-23T11:00:00Z",
+    displayFulfillmentStatus: "UNFULFILLED",
+    displayFinancialStatus: "PAID",
+    tags: ["cod"],
+    paymentGatewayNames: ["manual"],
+    currencyCode: "INR",
+    totalPriceSet: { shopMoney: { amount: "999.00" } },
+    totalOutstandingSet: { shopMoney: { amount: "0.00" } },
+    shippingAddress: null,
+    billingAddress: { name: "Bala" },
+    shippingLines: { nodes: [{ title: "Express" }] },
+    lineItems: { nodes: [{ quantity: 1 }] },
+    fulfillments: [],
+  },
+});
+assert.equal(queuePaid.isCod, false, "paid order is never COD in queue");
+assert.equal(queuePaid.codAmount, null);
+assert.equal(queuePaid.courier, "Express");
+assert.equal(queuePaid.refundCount, 0);
+assert.equal(queuePaid.refundedTotal, "0.00");
+
+const queueDraft = mapQueueDraftOrder({
+  id: "gid://shopify/DraftOrder/3",
+  name: "#D3",
+  createdAt: "2026-12-23T09:00:00Z",
+  status: "INVOICE_SENT",
+  currencyCode: "INR",
+  totalPriceSet: { shopMoney: { amount: "1234.00" } },
+  shippingAddress: null,
+  billingAddress: { name: "Chitra" },
+  lineItems: { nodes: [{ quantity: 4 }] },
+});
+assert.equal(queueDraft.draftStatus, "INVOICE_SENT");
+assert.equal(queueDraft.itemCount, 4);
+assert.equal(queueDraft.customerName, "Chitra");
+
+// The queue queries must stay light: no addresses beyond name, no
+// line pricing, no fulfilment/refund line items. Full fields remain
+// for print/export/station by-ID fetches.
+const ordersSource = readFileSync(
+  new URL("../app/lib/orders.server.ts", import.meta.url),
+  "utf8",
+);
+const queueFields = ordersSource.slice(
+  ordersSource.indexOf("const QUEUE_ORDER_FIELDS"),
+  ordersSource.indexOf("type Money"),
+);
+for (const heavy of [
+  "address1",
+  "originalUnitPriceSet",
+  "fulfillmentLineItems",
+  "refundLineItems",
+  "email",
+  "note",
+]) {
+  assert.ok(!queueFields.includes(heavy), `queue fields exclude ${heavy}`);
+}
+const queueDraftFields = ordersSource.slice(
+  ordersSource.indexOf("const QUEUE_DRAFT_FIELDS"),
+  ordersSource.indexOf("/** One draft-orders queue row"),
+);
+for (const heavy of ["address1", "originalUnitPriceSet", "email", "note2"]) {
+  assert.ok(!queueDraftFields.includes(heavy), `draft queue fields exclude ${heavy}`);
+}
+assert.ok(
+  ordersSource.includes("fetchPrintableByIds"),
+  "full-detail by-ID fetch remains for print/export/station",
+);
+console.log("phase 4 light queue assertions passed");
+
+// THROTTLED detection + delay math.
+assert.equal(isThrottledResponse(429, undefined), true);
+assert.equal(
+  isThrottledResponse(200, [
+    { message: "Throttled", extensions: { code: "THROTTLED" } },
+  ]),
+  true,
+);
+assert.equal(
+  isThrottledResponse(200, [{ message: "Access denied for draftOrders field" }]),
+  false,
+);
+assert.equal(
+  throttleRetryDelayMs(
+    {
+      requestedQueryCost: 600,
+      throttleStatus: { currentlyAvailable: 100, restoreRate: 100 },
+    },
+    0,
+  ),
+  5000,
+  "wait until bucket refills to requested cost",
+);
+assert.equal(throttleRetryDelayMs(undefined, 0), 1000, "backoff without cost");
+assert.equal(throttleRetryDelayMs(undefined, 2), 4000);
+assert.equal(
+  throttleRetryDelayMs(
+    {
+      requestedQueryCost: 100000,
+      throttleStatus: { currentlyAvailable: 0, restoreRate: 50 },
+    },
+    0,
+  ),
+  10000,
+  "delay clamped to 10s",
+);
+
+// graphqlJson: logs requestedQueryCost, retries THROTTLED with the
+// computed delay, then returns data. Mock admin, injected sleep/log.
+function mockResponse(status, body) {
+  return { status, json: async () => body };
+}
+{
+  const logs = [];
+  const sleeps = [];
+  let calls = 0;
+  const admin = {
+    graphql: async () => {
+      calls++;
+      if (calls === 1) {
+        return mockResponse(200, {
+          errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }],
+          extensions: {
+            cost: {
+              requestedQueryCost: 300,
+              actualQueryCost: 0,
+              throttleStatus: { currentlyAvailable: 100, restoreRate: 100 },
+            },
+          },
+        });
+      }
+      return mockResponse(200, {
+        data: { ok: true },
+        extensions: {
+          cost: {
+            requestedQueryCost: 300,
+            actualQueryCost: 42,
+            throttleStatus: { currentlyAvailable: 958, restoreRate: 100 },
+          },
+        },
+      });
+    },
+  };
+  const data = await graphqlJson(admin, "query PrintQueueOrders { ok }", {}, {
+    sleep: async (ms) => sleeps.push(ms),
+    log: (m) => logs.push(m),
+  });
+  assert.deepEqual(data, { ok: true });
+  assert.equal(calls, 2, "throttled query retried once");
+  assert.deepEqual(sleeps, [2000], "delay from throttleStatus");
+  assert.ok(
+    logs.some((l) => l.includes("requestedQueryCost=300")),
+    "requested query cost logged",
+  );
+  assert.ok(logs.some((l) => l.includes("THROTTLED")), "throttle retry logged");
+}
+{
+  // Exhausted retries throw a clear throttled error (not a scope error).
+  let calls = 0;
+  const admin = {
+    graphql: async () => {
+      calls++;
+      return mockResponse(429, {
+        errors: [{ message: "Throttled", extensions: { code: "THROTTLED" } }],
+      });
+    },
+  };
+  await assert.rejects(
+    graphqlJson(admin, "query PrintQueueDraftOrders { ok }", {}, {
+      maxThrottleRetries: 2,
+      sleep: async () => {},
+      log: () => {},
+    }),
+    /throttled \(PrintQueueDraftOrders\) after 2 retries/,
+  );
+  assert.equal(calls, 3, "first attempt + 2 retries");
+}
+{
+  // Non-throttle errors are not retried.
+  let calls = 0;
+  const admin = {
+    graphql: async () => {
+      calls++;
+      return mockResponse(200, {
+        errors: [{ message: "Access denied for draftOrders field" }],
+      });
+    },
+  };
+  await assert.rejects(
+    graphqlJson(admin, "query PrintQueueDraftOrders { ok }", {}, {
+      sleep: async () => {},
+      log: () => {},
+    }),
+    /Access denied/,
+  );
+  assert.equal(calls, 1, "scope errors fail fast");
+}
+
+// fetchQueueOrders with a mock admin: COD filter works on light rows
+// and the query sent is the light one.
+{
+  const seenQueries = [];
+  const rawRow = (id, name, financial, gateways) => ({
+    id,
+    name,
+    createdAt: "2026-12-23T10:00:00Z",
+    displayFulfillmentStatus: "UNFULFILLED",
+    displayFinancialStatus: financial,
+    tags: [],
+    paymentGatewayNames: gateways,
+    currencyCode: "INR",
+    totalPriceSet: { shopMoney: { amount: "500.00" } },
+    totalOutstandingSet: { shopMoney: { amount: "500.00" } },
+    shippingAddress: { name: "Dev" },
+    billingAddress: null,
+    shippingLines: { nodes: [] },
+    lineItems: { nodes: [{ quantity: 1 }] },
+    fulfillments: [],
+    refunds: [],
+  });
+  const admin = {
+    graphql: async (query) => {
+      seenQueries.push(query);
+      return mockResponse(200, {
+        data: {
+          orders: {
+            nodes: [
+              rawRow("gid://shopify/Order/1", "#2001", "PENDING", ["Cash on Delivery (COD)"]),
+              rawRow("gid://shopify/Order/2", "#2002", "PAID", ["razorpay"]),
+            ],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+        extensions: { cost: { requestedQueryCost: 55 } },
+      });
+    },
+  };
+  const codOnly = await fetchQueueOrders(admin, { payment: "cod" }, 500);
+  assert.deepEqual(codOnly.map((o) => o.name), ["#2001"], "COD filter on light rows");
+  assert.ok(seenQueries[0].includes("PrintQueueOrders"));
+  assert.ok(!seenQueries[0].includes("fulfillmentLineItems"), "queue query is light");
+  const prepaidOnly = await fetchQueueOrders(admin, { payment: "prepaid" }, 500);
+  assert.deepEqual(prepaidOnly.map((o) => o.name), ["#2002"], "prepaid filter on light rows");
+}
+{
+  // Draft queue: light query + scope error stays a scope message.
+  const admin = {
+    graphql: async () =>
+      mockResponse(200, {
+        errors: [
+          { message: "Access denied for draftOrders field. Required access: read_draft_orders" },
+        ],
+      }),
+  };
+  await assert.rejects(
+    fetchQueueDraftOrders(admin, 100),
+    /read_draft_orders scope/,
+    "missing draft scope degrades with clear message",
+  );
+}
+console.log("phase 4 throttle/cost assertions passed");

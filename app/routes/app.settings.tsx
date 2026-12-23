@@ -7,8 +7,8 @@ import type {
 import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { branding } from "../config/branding";
-import { PLANS } from "../config/plans";
+import { visiblePlansFor } from "../config/plans";
+import { getSupportContact } from "../lib/support.server";
 import { effectivePlan } from "../lib/billing.server";
 import db from "../db.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
@@ -35,6 +35,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     shopDomain: session.shop,
     usage,
     plan: effectivePlan(shop),
+    support: getSupportContact(),
     defaults: {
       documents: shop.defaultDocuments.split(","),
       paperSize: shop.defaultPaperSize,
@@ -219,7 +220,7 @@ export default function SettingsPage() {
 
       <s-section
         heading="Auto-print"
-        subheading="Included on every plan, including Free (50 orders/mo). New orders queue to the Print station page and print automatically while it stays open."
+        subheading="Included on every plan, including Free (50 orders/mo). New orders queue to the Print station page while it stays open; each batch opens the print dialog there for confirmation, unless silent printing is set up on that device."
       >
         <Form method="post">
           <s-stack gap="base">
@@ -286,35 +287,6 @@ export default function SettingsPage() {
         </Form>
       </s-section>
 
-      <s-section
-        heading="Print rules (Pro)"
-        subheading="Route documents by location, order tag, or shipping method to different printers."
-      >
-        <s-stack gap="base">
-          {data.plan.printRules ? (
-            <s-text color="subdued">
-              Print rules are included in your Pro plan and are coming
-              soon — unlimited printers will be managed here. Auto-print
-              keeps using your single print station until then.
-            </s-text>
-          ) : (
-            <>
-              <s-text color="subdued">
-                Print rules and unlimited printers are Pro features.
-                Your {data.plan.name} plan includes auto-print to{" "}
-                {data.plan.printerLimit === 1
-                  ? "1 printer"
-                  : "unlimited printers"}
-                .
-              </s-text>
-              <s-button variant="secondary" href="/app/plans">
-                Upgrade to Pro
-              </s-button>
-            </>
-          )}
-        </s-stack>
-      </s-section>
-
       <s-section slot="aside" heading="Plan & usage">
         <s-stack gap="base">
           <UsageMeter
@@ -325,7 +297,7 @@ export default function SettingsPage() {
           <s-text color="subdued">Usage for {data.shopDomain}.</s-text>
 
           <s-stack gap="small-100">
-            {PLANS.map((plan, index) => {
+            {visiblePlansFor(data.plan.handle).map((plan, index) => {
               const isCurrent = plan.handle === data.plan.handle;
               return (
                 <s-stack key={plan.handle} gap="small-100">
@@ -356,9 +328,23 @@ export default function SettingsPage() {
 
           <s-text color="subdued">
             The free plan hard-stops at its limit — never a surprise charge.
-            Template setup help:{" "}
-            {branding.supportEmail}
           </s-text>
+          {data.support.setupWarning ? (
+            <s-banner tone="warning" heading="Support email not configured">
+              {data.support.setupWarning}
+            </s-banner>
+          ) : data.support.email ? (
+            <s-text color="subdued">
+              Template setup help:{" "}
+              <s-link href={`mailto:${data.support.email}`}>
+                {data.support.email}
+              </s-link>
+            </s-text>
+          ) : (
+            <s-text color="subdued">
+              Support contact is not configured yet.
+            </s-text>
+          )}
         </s-stack>
       </s-section>
     </s-page>

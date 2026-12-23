@@ -1,6 +1,19 @@
 // Order fetching via GraphQL Admin API (read_orders, read_fulfillments).
 // NOTE: live GraphQL could not be verified in the build VM (no dev store);
 // field names follow the 2026-10 Admin API. Verify on first dev run.
+//
+// Two query shapes (Phase 4):
+// - LIGHT queue queries (fetchQueueOrders / fetchQueueDraftOrders) for
+//   the orders list: only the fields the queue table, filters, COD and
+//   refund badges need. No addresses (name only), no line-item pricing,
+//   no fulfilment/refund line items — a 250-order page of full details
+//   was the app's biggest GraphQL cost.
+// - FULL detail queries (fetchPrintableByIds, used by printing, ZIP
+//   export, the print station via /app/print, history reprints and
+//   invoice email): ORDER_FIELDS / DRAFT_FIELDS, fetched by ID only
+//   for the orders actually being printed.
+// Every query logs Shopify's requestedQueryCost and THROTTLED
+// responses are retried after a delay (see graphqlJson).
 
 import type { PrintFulfilment, PrintLineItem, PrintOrder, PrintRefund } from "./types";
 
@@ -92,6 +105,37 @@ const ORDER_FIELDS = `
         taxAmountSet { shopMoney { amount } }
       }
     }
+  }
+`;
+
+// Light queue fields: exactly what the orders-queue table + filters
+// render (status, COD via gateway/tags/outstanding, refund badge via
+// refund count + total, courier, item count). Quantities only from
+// lineItems; fulfilments carry id + tracking company only (count +
+// courier), refunds id + total only (badge). Full details are fetched
+// by ID at print/export/station time — never for the list.
+const QUEUE_ORDER_FIELDS = `
+  id
+  name
+  createdAt
+  displayFulfillmentStatus
+  displayFinancialStatus
+  tags
+  paymentGatewayNames
+  currencyCode
+  totalPriceSet { shopMoney { amount } }
+  totalOutstandingSet { shopMoney { amount } }
+  shippingAddress { name }
+  billingAddress { name }
+  shippingLines(first: 1) { nodes { title } }
+  lineItems(first: 100) { nodes { quantity } }
+  fulfillments(first: 20) {
+    id
+    trackingInfo { company }
+  }
+  refunds(first: 20) {
+    id
+    totalRefundedSet { shopMoney { amount } }
   }
 `;
 
@@ -352,33 +396,232 @@ export function buildOrderSearchQuery(filters: OrderFilters): string {
   return parts.filter(Boolean).join(" ");
 }
 
-async function graphqlJson<T>(
+// ---- GraphQL transport: cost logging + THROTTLED retry ----
+// Shopify's calculated query cost: every response carries
+// extensions.cost { requestedQueryCost, actualQueryCost,
+// throttleStatus { maximumAvailable, currentlyAvailable,
+// restoreRate } }. We log the requested cost per operation (never
+// variables — search text can contain customer details) so expensive
+// queries are visible in server logs, and retry THROTTLED responses
+// after a delay instead of failing the page. All queries through
+// this helper are read-only, so retrying is safe.
+
+interface GraphqlCost {
+  requestedQueryCost?: number;
+  actualQueryCost?: number;
+  throttleStatus?: {
+    maximumAvailable?: number;
+    currentlyAvailable?: number;
+    restoreRate?: number;
+  };
+}
+
+interface GraphqlErrorEntry {
+  message: string;
+  extensions?: { code?: string };
+}
+
+export interface GraphqlJsonOptions {
+  /** Max THROTTLED retries after the first attempt (default 3). */
+  maxThrottleRetries?: number;
+  /** Injectable for smoke tests; defaults to a real timer. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Injectable for smoke tests; defaults to console.log. */
+  log?: (message: string) => void;
+}
+
+const defaultSleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+function operationName(query: string): string {
+  return query.match(/\b(?:query|mutation)\s+(\w+)/)?.[1] ?? "anonymous";
+}
+
+export function isThrottledResponse(
+  status: number,
+  errors: GraphqlErrorEntry[] | undefined,
+): boolean {
+  if (status === 429) return true;
+  return Boolean(
+    errors?.some(
+      (e) =>
+        e.extensions?.code === "THROTTLED" || /throttl/i.test(e.message),
+    ),
+  );
+}
+
+/** How long to wait before retrying a throttled query. Prefer
+ *  Shopify's throttleStatus: the bucket refills at restoreRate
+ *  points/second, so wait until the requested cost fits again
+ *  (clamped 250ms–10s). Without cost data, exponential backoff. */
+export function throttleRetryDelayMs(
+  cost: GraphqlCost | undefined,
+  attempt: number,
+): number {
+  const requested = cost?.requestedQueryCost;
+  const available = cost?.throttleStatus?.currentlyAvailable;
+  const restoreRate = cost?.throttleStatus?.restoreRate;
+  if (
+    typeof requested === "number" &&
+    typeof available === "number" &&
+    typeof restoreRate === "number" &&
+    restoreRate > 0 &&
+    requested > available
+  ) {
+    const waitMs = Math.ceil(((requested - available) / restoreRate) * 1000);
+    return Math.min(10_000, Math.max(250, waitMs));
+  }
+  return Math.min(10_000, 1000 * 2 ** attempt);
+}
+
+/** Exported for smoke tests with a mock admin client. */
+export async function graphqlJson<T>(
   admin: AdminClient,
   query: string,
   variables?: Record<string, unknown>,
+  options: GraphqlJsonOptions = {},
 ): Promise<T> {
-  const response = await admin.graphql(query, { variables });
-  const json = (await response.json()) as {
-    data?: T;
-    errors?: Array<{ message: string }>;
-  };
-  if (json.errors?.length) {
-    throw new Error(`Shopify GraphQL error: ${json.errors.map((e) => e.message).join("; ")}`);
+  const maxRetries = options.maxThrottleRetries ?? 3;
+  const sleep = options.sleep ?? defaultSleep;
+  const log = options.log ?? ((message: string) => console.log(message));
+  const operation = operationName(query);
+
+  for (let attempt = 0; ; attempt++) {
+    const response = await admin.graphql(query, { variables });
+    const json = (await response.json().catch(() => ({}))) as {
+      data?: T;
+      errors?: GraphqlErrorEntry[];
+      extensions?: { cost?: GraphqlCost };
+    };
+    const cost = json.extensions?.cost;
+    if (typeof cost?.requestedQueryCost === "number") {
+      log(
+        `[graphql] ${operation} requestedQueryCost=${cost.requestedQueryCost}` +
+          (typeof cost.actualQueryCost === "number"
+            ? ` actualQueryCost=${cost.actualQueryCost}`
+            : "") +
+          (typeof cost.throttleStatus?.currentlyAvailable === "number"
+            ? ` currentlyAvailable=${cost.throttleStatus.currentlyAvailable}`
+            : "") +
+          (attempt > 0 ? ` attempt=${attempt + 1}` : ""),
+      );
+    }
+    if (isThrottledResponse(response.status, json.errors)) {
+      if (attempt < maxRetries) {
+        const delayMs = throttleRetryDelayMs(cost, attempt);
+        log(
+          `[graphql] ${operation} THROTTLED, retry ${attempt + 1}/${maxRetries} in ${delayMs}ms`,
+        );
+        await sleep(delayMs);
+        continue;
+      }
+      throw new Error(
+        `Shopify GraphQL throttled (${operation}) after ${maxRetries} retries — wait a moment and reload.`,
+      );
+    }
+    if (json.errors?.length) {
+      throw new Error(`Shopify GraphQL error: ${json.errors.map((e) => e.message).join("; ")}`);
+    }
+    if (!json.data) {
+      throw new Error(
+        `Shopify GraphQL returned no data (${operation}, HTTP ${response.status})`,
+      );
+    }
+    return json.data;
   }
-  if (!json.data) throw new Error("Shopify GraphQL returned no data");
-  return json.data;
 }
 
-/** Recent orders for the queue, cursor-paginated (250/page GraphQL max)
- *  up to `limit` matched orders (500 = max batch). COD/prepaid filtering
- *  is in-app (not a native search filter), so paging continues until
- *  enough matches are found, pages run out, or a fetch cap is hit. */
-export async function fetchOrders(
+// ---- Light queue rows (orders list) ----
+
+/** One orders-queue table row. Deliberately NOT a PrintOrder: the
+ *  list never carries addresses, line pricing or refund/fulfilment
+ *  line items. Printing fetches full details by ID. */
+export interface QueueOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  fulfilmentStatus: string;
+  financialStatus: string;
+  isCod: boolean;
+  codAmount: string | null;
+  currency: string;
+  customerName: string | null;
+  courier: string | null;
+  itemCount: number;
+  total: string;
+  fulfilmentCount: number;
+  refundCount: number;
+  refundedTotal: string;
+}
+
+interface RawQueueOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  displayFulfillmentStatus: string;
+  displayFinancialStatus: string;
+  tags: string[];
+  paymentGatewayNames: string[];
+  currencyCode: string;
+  totalPriceSet: Money;
+  totalOutstandingSet: Money;
+  shippingAddress: { name: string | null } | null;
+  billingAddress: { name: string | null } | null;
+  shippingLines: { nodes: Array<{ title: string }> };
+  lineItems: { nodes: Array<{ quantity: number }> };
+  fulfillments: Array<{
+    id: string;
+    trackingInfo: Array<{ company: string | null }>;
+  }>;
+  refunds?: Array<{ id: string; totalRefundedSet: Money }>;
+}
+
+export function mapQueueOrder(raw: RawQueueOrder): QueueOrder {
+  const isCod = isCodOrder(raw);
+  const outstanding = amount(raw.totalOutstandingSet);
+  const refunds = raw.refunds ?? [];
+  return {
+    id: raw.id,
+    name: raw.name,
+    createdAt: raw.createdAt,
+    fulfilmentStatus: raw.displayFulfillmentStatus,
+    financialStatus: raw.displayFinancialStatus,
+    isCod,
+    codAmount: isCod
+      ? Number(outstanding) > 0
+        ? outstanding
+        : amount(raw.totalPriceSet)
+      : null,
+    currency: raw.currencyCode,
+    customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
+    courier:
+      raw.fulfillments.find((f) => f.trackingInfo[0]?.company)
+        ?.trackingInfo[0]?.company ??
+      raw.shippingLines.nodes[0]?.title ??
+      null,
+    itemCount: raw.lineItems.nodes.reduce((sum, i) => sum + i.quantity, 0),
+    total: amount(raw.totalPriceSet),
+    fulfilmentCount: raw.fulfillments.length,
+    refundCount: refunds.length,
+    refundedTotal: refunds
+      .reduce((sum, r) => sum + Number(amount(r.totalRefundedSet)), 0)
+      .toFixed(2),
+  };
+}
+
+/** Recent orders for the queue (LIGHT fields only), cursor-paginated
+ *  (250/page GraphQL max) up to `limit` matched orders (500 = max
+ *  batch). Fulfilment/search/tag filters go in the Shopify search
+ *  query; COD/prepaid filtering is in-app (not a native search
+ *  filter, uses gateway/tags/financial status from the light row),
+ *  so paging continues until enough matches are found, pages run
+ *  out, or a fetch cap is hit. */
+export async function fetchQueueOrders(
   admin: AdminClient,
   filters: OrderFilters,
   limit = 500,
-): Promise<PrintOrder[]> {
-  const matched: PrintOrder[] = [];
+): Promise<QueueOrder[]> {
+  const matched: QueueOrder[] = [];
   let cursor: string | null = null;
   let fetched = 0;
   const FETCH_CAP = 1500; // bound work when a payment filter matches rarely
@@ -386,7 +629,7 @@ export async function fetchOrders(
     const pageSize = Math.min(250, FETCH_CAP - fetched);
     const data: {
       orders: {
-        nodes: RawOrder[];
+        nodes: RawQueueOrder[];
         pageInfo: { hasNextPage: boolean; endCursor: string | null };
       };
     } = await graphqlJson(
@@ -394,7 +637,7 @@ export async function fetchOrders(
       `#graphql
         query PrintQueueOrders($first: Int!, $query: String, $after: String) {
           orders(first: $first, query: $query, after: $after, sortKey: CREATED_AT, reverse: true) {
-            nodes { ${ORDER_FIELDS} }
+            nodes { ${QUEUE_ORDER_FIELDS} }
             pageInfo { hasNextPage endCursor }
           }
         }`,
@@ -406,7 +649,7 @@ export async function fetchOrders(
     );
     fetched += data.orders.nodes.length;
     for (const raw of data.orders.nodes) {
-      const order = mapOrder(raw);
+      const order = mapQueueOrder(raw);
       if (filters.payment === "cod" && !order.isCod) continue;
       if (filters.payment === "prepaid" && order.isCod) continue;
       matched.push(order);
@@ -418,7 +661,9 @@ export async function fetchOrders(
   return matched;
 }
 
-/** Fetch specific orders by GID for printing (chunked; nodes() lookup). */
+/** Fetch specific orders by GID with FULL details for printing /
+ *  export / station / email (chunked; nodes() lookup). The queue
+ *  list must use fetchQueueOrders instead. */
 export async function fetchOrdersByIds(
   admin: AdminClient,
   ids: string[],
@@ -448,7 +693,7 @@ export async function fetchOrdersByIds(
 // ---- Draft orders (needs read_draft_orders scope) ----
 // Drafts print as invoice / packing slip like orders (competitor parity:
 // EZ/EA print draft-order invoices). Missing scope must degrade
-// gracefully: fetchDraftOrders throws a clear message the queue page
+// gracefully: fetchQueueDraftOrders throws a clear message the queue page
 // shows as a banner; the rest of the app keeps working.
 
 const DRAFT_FIELDS = `
@@ -566,7 +811,10 @@ export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
 
 function draftScopeError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error);
-  if (/access|scope|permission|draft/i.test(message)) {
+  if (/throttl/i.test(message)) {
+    return error instanceof Error ? error : new Error(message);
+  }
+  if (/access|scope|permission/i.test(message)) {
     return new Error(
       "Draft orders need the read_draft_orders scope. Add it in a new app version in the Dev Dashboard (and SCOPES env), reinstall/approve, then reload. Orders, auto-print and printing keep working without it.",
     );
@@ -574,26 +822,79 @@ function draftScopeError(error: unknown): Error {
   return error instanceof Error ? error : new Error(message);
 }
 
-/** Open + invoice-sent draft orders, newest first. Throws a clear
- *  scope message when read_draft_orders is not granted yet. */
-export async function fetchDraftOrders(
+// Light draft fields for the queue's draft section (name/date/
+// customer/item count/total/status). Full draft details are fetched
+// by ID at print time via fetchDraftOrdersByIds.
+const QUEUE_DRAFT_FIELDS = `
+  id
+  name
+  createdAt
+  status
+  currencyCode
+  totalPriceSet { shopMoney { amount } }
+  shippingAddress { name }
+  billingAddress { name }
+  lineItems(first: 100) { nodes { quantity } }
+`;
+
+/** One draft-orders queue row (light; not a PrintOrder). */
+export interface QueueDraftOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  draftStatus: string;
+  currency: string;
+  customerName: string | null;
+  itemCount: number;
+  total: string;
+}
+
+interface RawQueueDraftOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  status: string;
+  currencyCode: string;
+  totalPriceSet: Money;
+  shippingAddress: { name: string | null } | null;
+  billingAddress: { name: string | null } | null;
+  lineItems: { nodes: Array<{ quantity: number }> };
+}
+
+export function mapQueueDraftOrder(raw: RawQueueDraftOrder): QueueDraftOrder {
+  return {
+    id: raw.id,
+    name: raw.name,
+    createdAt: raw.createdAt,
+    draftStatus: raw.status,
+    currency: raw.currencyCode,
+    customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
+    itemCount: raw.lineItems.nodes.reduce((sum, i) => sum + i.quantity, 0),
+    total: amount(raw.totalPriceSet),
+  };
+}
+
+/** Open + invoice-sent draft orders for the queue (LIGHT fields),
+ *  newest first. Throws a clear scope message when
+ *  read_draft_orders is not granted yet. */
+export async function fetchQueueDraftOrders(
   admin: AdminClient,
   limit = 100,
-): Promise<PrintOrder[]> {
+): Promise<QueueDraftOrder[]> {
   try {
     const data = await graphqlJson<{
-      draftOrders: { nodes: RawDraftOrder[] };
+      draftOrders: { nodes: RawQueueDraftOrder[] };
     }>(
       admin,
       `#graphql
-        query PrintDraftOrders($first: Int!) {
+        query PrintQueueDraftOrders($first: Int!) {
           draftOrders(first: $first, query: "status:open OR status:invoice_sent", sortKey: CREATED_AT, reverse: true) {
-            nodes { ${DRAFT_FIELDS} }
+            nodes { ${QUEUE_DRAFT_FIELDS} }
           }
         }`,
       { first: Math.min(limit, 250) },
     );
-    return data.draftOrders.nodes.map(mapDraftOrder);
+    return data.draftOrders.nodes.map(mapQueueDraftOrder);
   } catch (error) {
     throw draftScopeError(error);
   }

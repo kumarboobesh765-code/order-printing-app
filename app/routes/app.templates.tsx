@@ -21,13 +21,13 @@ import {
 import {
   CUSTOM_TEMPLATE_VARIABLES,
   DEFAULT_CUSTOM_TEMPLATE_HTML,
+  validateCustomTemplate,
 } from "../lib/custom-template";
 import { effectivePlan } from "../lib/billing.server";
 import {
   ensureShop,
   parseTemplateSettings,
   templateSettingsFromForm,
-  updateLibraryTemplate,
   withCustomTemplate,
   withDesignTheme,
 } from "../lib/settings.server";
@@ -173,7 +173,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       where: { id: shop.id },
       data: { templateSettingsJson: JSON.stringify(settings) },
     });
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
   }
 
   if (intent === "save-custom" || intent === "reset-custom") {
@@ -183,6 +183,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         ? doc
         : "invoice"
     ) as DocumentType;
+    if (intent === "save-custom") {
+      const templateError = validateCustomTemplate(
+        String(form.get("customHtml") ?? ""),
+      );
+      if (templateError) {
+        return {
+          previewHtml: null,
+          saved: false,
+          intent,
+          templateId: null,
+          libraryFull: false,
+          templateError,
+        };
+      }
+    }
     const settings =
       intent === "reset-custom"
         ? withCustomTemplate(existing, documentType, "", false)
@@ -197,7 +212,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       where: { id: shop.id },
       data: { templateSettingsJson: JSON.stringify(settings) },
     });
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
   }
 
   // Named template library (many per document, one applied). All
@@ -214,6 +229,29 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     let settings = existing;
     let resultId: string | null = templateId || null;
     let libraryFull = false;
+
+    // Invalid code is never saved or applied: the editor shows the
+    // error and the previously applied template keeps printing.
+    const submittedHtml =
+      intent === "library-create" || intent === "library-save"
+        ? String(form.get("customHtml") ?? "")
+        : intent === "library-apply" || intent === "library-duplicate"
+          ? (existing.templateLibrary.find((t) => t.id === templateId)
+              ?.html ?? "")
+          : null;
+    if (submittedHtml !== null) {
+      const templateError = validateCustomTemplate(submittedHtml);
+      if (templateError) {
+        return {
+          previewHtml: null,
+          saved: false,
+          intent,
+          templateId: templateId || null,
+          libraryFull: false,
+          templateError,
+        };
+      }
+    }
 
     if (intent === "library-create") {
       // Default-template chooser also applies its gallery design in
@@ -275,6 +313,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       intent,
       templateId: resultId,
       libraryFull,
+      templateError: null,
     };
   }
 
@@ -304,7 +343,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       settings,
       "Template preview",
     );
-    return { previewHtml: html, saved: false, intent, templateId: null, libraryFull: false };
+    return { previewHtml: html, saved: false, intent, templateId: null, libraryFull: false, templateError: null };
   }
 
   if (intent === "save-preset") {
@@ -319,14 +358,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         },
       });
     }
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
   }
 
   if (intent === "delete-preset") {
     await db.templatePreset.deleteMany({
       where: { id: String(form.get("presetId") ?? ""), shopId: shop.id },
     });
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
   }
 
   const settings = templateSettingsFromForm(form, existing);
@@ -334,7 +373,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     where: { id: shop.id },
     data: { templateSettingsJson: JSON.stringify(settings) },
   });
-  return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false };
+  return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
@@ -437,6 +476,12 @@ const cardStyle: React.CSSProperties = {
   boxShadow: "0 2px 6px rgba(16,24,40,.06), 0 14px 30px rgba(16,24,40,.05)",
 };
 
+function newTemplateId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID()
+    : `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function TemplatesPage() {
   const data = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
@@ -469,15 +514,14 @@ export default function TemplatesPage() {
   const [chooserTheme, setChooserTheme] =
     useState<(typeof TEMPLATE_THEMES)[number]["id"]>("classic");
   const [chooserName, setChooserName] = useState("");
+  const [templateError, setTemplateError] = useState<string | null>(null);
+  const [dismissedServerError, setDismissedServerError] = useState<
+    string | null
+  >(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const editorSectionRef = useRef<HTMLDivElement>(null);
   const themeFetcher = useFetcher<typeof action>();
   const libraryFetcher = useFetcher<typeof action>();
-
-  const newTemplateId = () =>
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `tpl-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
   const submitLibrary = (fields: Record<string, string>) => {
     const formData = new FormData();
@@ -514,6 +558,14 @@ export default function TemplatesPage() {
   const applyLibrary = (id: string) => {
     const template = settings.templateLibrary.find((t) => t.id === id);
     if (!template) return;
+    const error = validateCustomTemplate(template.html);
+    if (error) {
+      // Open it in the editor so the merchant can fix the code.
+      editLibraryTemplate(id);
+      setTemplateError(error);
+      return;
+    }
+    setTemplateError(null);
     setSettings((prev) => applyLibraryTemplate(prev, id));
     setCustomDoc(template.documentType);
     setSelectedTemplateId(template.id);
@@ -550,6 +602,13 @@ export default function TemplatesPage() {
   };
 
   const duplicateLibrary = (id: string) => {
+    const source = settings.templateLibrary.find((t) => t.id === id);
+    const error = source ? validateCustomTemplate(source.html) : null;
+    if (error) {
+      editLibraryTemplate(id);
+      setTemplateError(error);
+      return;
+    }
     const copyId = newTemplateId();
     setSettings(
       (prev) => duplicateLibraryTemplate(prev, id, copyId).settings,
@@ -574,6 +633,14 @@ export default function TemplatesPage() {
           ? DEFAULT_CUSTOM_TEMPLATE_HTML[doc]
           : customDrafts[customDoc].html.trim() ||
             DEFAULT_CUSTOM_TEMPLATE_HTML[doc];
+    const error = validateCustomTemplate(html);
+    if (error) {
+      setTemplateError(error);
+      setChooserOpen(false);
+      scrollToEditor();
+      return;
+    }
+    setTemplateError(null);
     const fallbackName =
       chooserKind === "blank"
         ? `My ${DOCUMENT_LABELS[doc].toLowerCase()} template`
@@ -620,6 +687,14 @@ export default function TemplatesPage() {
    *  new one. `apply` also makes it the printing template. */
   const saveEditor = (apply: boolean) => {
     const html = customDrafts[customDoc].html;
+    const error = validateCustomTemplate(html);
+    if (error) {
+      // Show the error and change nothing: no save, no apply, the
+      // previously applied template keeps printing.
+      setTemplateError(error);
+      return;
+    }
+    setTemplateError(null);
     if (selectedTemplateId) {
       setSettings((prev) => {
         const updated = updateLibraryTemplate(prev, selectedTemplateId, {
@@ -683,6 +758,7 @@ export default function TemplatesPage() {
   };
 
   const switchCustomDoc = (doc: DocumentType) => {
+    setTemplateError(null);
     setCustomDoc(doc);
     const active = activeLibraryTemplate(settings, doc);
     setSelectedTemplateId(active?.id ?? null);
@@ -746,6 +822,7 @@ export default function TemplatesPage() {
         shopify?: { toast?: { show: (message: string) => void } };
       }
     ).shopify;
+    if (result.templateError) return; // banner shows it (derived below)
     shopify?.toast?.show(
       result.libraryFull
         ? `Template library is full (${MAX_LIBRARY_TEMPLATES}) — delete one first.`
@@ -861,6 +938,13 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
       }),
     ) as Record<string, string>;
   }, [settings, previewPayment, data.appBranding, data.merchantLogo]);
+
+  const serverTemplateError = libraryFetcher.data?.templateError ?? null;
+  const displayedTemplateError =
+    templateError ??
+    (serverTemplateError && serverTemplateError !== dismissedServerError
+      ? serverTemplateError
+      : null);
 
   return (
     <s-page heading="Templates" inlineSize="large">
@@ -1643,6 +1727,14 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
               </div>
             </s-stack>
 
+            {displayedTemplateError ? (
+              <s-banner tone="critical" heading="Template not saved">
+                {displayedTemplateError} Fix the code and save again — nothing was
+                applied, and the previously applied template (or built-in
+                design) keeps printing.
+              </s-banner>
+            ) : null}
+
             <div>
               <s-text>
                 <strong>
@@ -1662,6 +1754,10 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                 spellCheck={false}
                 onChange={(e) => {
                   const html = e.target.value;
+                  setTemplateError(null);
+                  setDismissedServerError(
+                    libraryFetcher.data?.templateError ?? null,
+                  );
                   setCustomDrafts((prev) => ({
                     ...prev,
                     [customDoc]: { ...prev[customDoc], html },

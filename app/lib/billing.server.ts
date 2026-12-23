@@ -18,8 +18,7 @@ import { withTimeout } from "./timeout";
 export const BILLING_UNAVAILABLE_MESSAGE =
   "Billing isn't available yet — app distribution must be set to Public (Shopify App Store) in Dev Dashboard";
 
-/** Dev-only plan override for testing paid features (e.g. Pro
- *  print rules) before public distribution enables the Billing API.
+/** Dev-only plan override for testing paid features before public distribution enables the Billing API.
  *  Set DEV_PLAN_OVERRIDE=basic|pro (legacy starter|growth also
  *  accepted). Hard-disabled when
  *  BILLING_TEST=false (public launch), so it can never grant a paid
@@ -90,10 +89,11 @@ export function billingErrorMessage(error: unknown): string {
 }
 
 interface BillingContext {
-  check: (options: {
-    plans: string[];
-    isTest: boolean;
-  }) => Promise<{
+  // No `plans` filter: Shopify types it as only the configured plan
+  // names ("Basic" | "Pro"), so legacy Starter/Growth subscriptions
+  // could not be requested. Omitting it returns every active
+  // subscription, and the name mapping below picks the tier.
+  check: (options: { isTest: boolean }) => Promise<{
     hasActivePayment: boolean;
     appSubscriptions: Array<{
       id: string;
@@ -126,17 +126,10 @@ export async function syncPlanFromBilling(
     // Bounded: a hung Billing API must not blank the page; on timeout
     // we keep the stored plan (catch below).
     const { appSubscriptions } = await withTimeout(
-      billing.check({
-        plans: [
-          BILLING_PLAN_NAMES.basic,
-          BILLING_PLAN_NAMES.pro,
-          // Legacy subscriptions (pre-2026-12-23 pricing) still sync
-          // to the equivalent tier instead of dropping to Free.
-          LEGACY_BILLING_PLAN_NAMES.starter,
-          LEGACY_BILLING_PLAN_NAMES.growth,
-        ],
-        isTest: billingIsTest,
-      }),
+      // Unfiltered check (see BillingContext): legacy subscriptions
+      // (pre-2026-12-23 pricing) still sync to the equivalent tier
+      // instead of dropping to Free.
+      billing.check({ isTest: billingIsTest }),
       BILLING_TIMEOUT_MS,
       "billing check",
     );

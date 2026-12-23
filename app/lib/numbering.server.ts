@@ -19,19 +19,26 @@ export async function assignInvoiceNumbers(
   orders: PrintOrder[],
   settings: TemplateSettings,
 ): Promise<void> {
+  // Draft orders never get invoice numbers (they are not issued
+  // invoices) and must not consume sequence numbers.
+  for (const order of orders) {
+    if (order.isDraft) order.invoiceNumber = undefined;
+  }
+  const eligible = orders.filter((o) => !o.isDraft);
+
   const prefix = settings.invoiceNumberPrefix.trim();
-  if (!prefix || orders.length === 0) return;
+  if (!prefix || eligible.length === 0) return;
 
   const existing = await db.invoiceNumberAssignment.findMany({
-    where: { shopId, orderId: { in: orders.map((o) => o.id) } },
+    where: { shopId, orderId: { in: eligible.map((o) => o.id) } },
   });
   const byOrderId = new Map(existing.map((row) => [row.orderId, row]));
-  for (const order of orders) {
+  for (const order of eligible) {
     const row = byOrderId.get(order.id);
     if (row) order.invoiceNumber = formatInvoiceNumber(row.prefix, row.number);
   }
 
-  const pending = orders.filter((o) => !o.invoiceNumber);
+  const pending = eligible.filter((o) => !o.invoiceNumber);
   if (pending.length === 0) return;
 
   const max = await db.invoiceNumberAssignment.aggregate({

@@ -156,7 +156,7 @@ model SavedPreset {
   @@index([shopId])
 }
 
-// Auto-print queue: orders/create webhook enqueues (Growth + enabled);
+// Auto-print queue: orders/create webhook enqueues (all plans + enabled);
 // the Print Station page polls, prints, and marks done. Order ID/name only.
 model AutoPrintJob {
   id          String    @id @default(cuid())
@@ -164,12 +164,12 @@ model AutoPrintJob {
   shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
   orderId     String // gid://shopify/Order/...
   orderName   String // e.g. #1001 (not PII)
-  status      String    @default("queued") // queued|printing|done|failed|skipped
+  status      String    @default("queued") // queued|printing|awaiting_confirmation|done|failed|skipped
   documentTypes String  @default("packing_slip,invoice") // csv snapshot of settings
   paperSize   String    @default("a4")
   attempts    Int       @default(0) // claim count; capped, then failed
   claimedAt   DateTime? // set on atomic queued->printing claim
-  claimToken  String?   // identifies the claiming station batch
+  claimToken  String?   // "<stationId>:<uuid>" — claiming station + batch
   lastError   String?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

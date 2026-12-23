@@ -7,7 +7,9 @@
 // delivery. It is cleared on success, on terminal failure (attempts
 // exhausted), on skip, and deleted by customers/redact.
 // Reliability: atomic claim (pending|failed -> sending) prevents
-// duplicate sends; failures retry with backoff up to MAX_ATTEMPTS.
+// duplicate sends; failures retry with backoff up to 5 attempts; a
+// job stuck in "sending" for >10 minutes is recovered to "failed"
+// (see lib/email-retry.ts) so a crashed/hung send never wedges it.
 import db from "../db.server";
 import { unauthenticated } from "../shopify.server";
 import { brandingOptionsForPlan, renderInvoice, printCss } from "./documents";
@@ -15,13 +17,72 @@ import { effectivePlan } from "./billing.server";
 import { fetchOrdersByIds } from "./orders.server";
 import { parseTemplateSettings } from "./settings.server";
 import { assignInvoiceNumbers } from "./numbering.server";
+import {
+  MAX_EMAIL_ATTEMPTS,
+  STUCK_SENDING_MS,
+  emailBackoffMinutes,
+  isEmailExhausted,
+  stuckSendingRecovery,
+} from "./email-retry";
 
-export const MAX_EMAIL_ATTEMPTS = 5;
-// Delay before retry N (minutes): 1m, 5m, 15m, 1h, 4h.
-const BACKOFF_MINUTES = [1, 5, 15, 60, 240];
+export { MAX_EMAIL_ATTEMPTS };
 
 export function emailConfigured(): boolean {
   return Boolean(process.env.RESEND_API_KEY);
+}
+
+/**
+ * Recover jobs stuck in "sending" (updatedAt older than 10 minutes):
+ * flip them to "failed" with the normal retry backoff, or terminally
+ * fail them (clearing recipientEmail) when attempts are exhausted.
+ * Also clears recipientEmail on any already-exhausted failed job.
+ * Atomic per job: the update only lands while the job is still the
+ * stuck "sending" row we read. Returns how many jobs were recovered.
+ */
+export async function recoverStuckInvoiceEmails(
+  shopId?: string,
+  jobId?: string,
+): Promise<number> {
+  const cutoff = new Date(Date.now() - STUCK_SENDING_MS);
+  const stuck = await db.invoiceEmailJob.findMany({
+    where: {
+      ...(shopId ? { shopId } : {}),
+      ...(jobId ? { id: jobId } : {}),
+      status: "sending",
+      updatedAt: { lt: cutoff },
+    },
+    select: { id: true, attempts: true },
+    take: 50,
+  });
+  let recovered = 0;
+  for (const job of stuck) {
+    const recovery = stuckSendingRecovery(job.attempts);
+    const updated = await db.invoiceEmailJob.updateMany({
+      where: { id: job.id, status: "sending", updatedAt: { lt: cutoff } },
+      data: {
+        status: recovery.status,
+        nextAttemptAt: recovery.nextAttemptAt,
+        lastError: recovery.lastError,
+        ...(recovery.clearRecipientEmail ? { recipientEmail: null } : {}),
+      },
+    });
+    recovered += updated.count;
+  }
+  // Exhausted failures must not retain the customer's email.
+  await db.invoiceEmailJob.updateMany({
+    where: {
+      ...(shopId ? { shopId } : {}),
+      ...(jobId ? { id: jobId } : {}),
+      status: "failed",
+      attempts: { gte: MAX_EMAIL_ATTEMPTS },
+      recipientEmail: { not: null },
+    },
+    data: { recipientEmail: null, nextAttemptAt: null },
+  });
+  if (recovered) {
+    console.log(`invoice email recovery: ${recovered} stuck job(s) failed for retry`);
+  }
+  return recovered;
 }
 
 /** Attempt to send one queued invoice email. Returns final status. */
@@ -42,6 +103,12 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
       where: { id: jobId },
       select: { status: true },
     });
+    if (existing?.status === "sending") {
+      // Maybe wedged by a crashed send: recover if stuck >10 min.
+      // Backoff then applies — do not resend immediately here.
+      const recovered = await recoverStuckInvoiceEmails(undefined, jobId);
+      if (recovered > 0) return "failed";
+    }
     return existing?.status ?? "missing";
   }
 
@@ -76,15 +143,15 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
       headers: {
         Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
         "Content-Type": "application/json",
+        // Resend idempotency: a retried request after a network
+        // failure (or stuck-send recovery) cannot deliver twice.
+        "Idempotency-Key": job.id,
       },
       body: JSON.stringify({
         from: process.env.EMAIL_FROM || "Order Printing <onboarding@resend.dev>",
         to: [job.recipientEmail],
         subject: `Invoice for order ${order.name}`,
         html,
-        // Resend idempotency: a retried request after a network
-        // failure cannot deliver the same invoice twice.
-        headers: { "X-Entity-Ref-ID": job.id },
       }),
     });
     if (!response.ok) {
@@ -102,10 +169,8 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
     });
     return "sent";
   } catch (e) {
-    const terminal = job.attempts >= MAX_EMAIL_ATTEMPTS;
-    const delay =
-      BACKOFF_MINUTES[Math.min(job.attempts - 1, BACKOFF_MINUTES.length - 1)] ??
-      240;
+    const terminal = isEmailExhausted(job.attempts);
+    const delay = emailBackoffMinutes(job.attempts);
     await db.invoiceEmailJob.update({
       where: { id: job.id },
       data: {
@@ -134,9 +199,15 @@ export function retryDueInvoiceEmails(
   shopId?: string,
   limit = 20,
 ): Promise<number> {
-  if (!emailConfigured()) return Promise.resolve(0);
+  if (!emailConfigured()) {
+    // Still unwedge stuck jobs / clear exhausted recipients.
+    return recoverStuckInvoiceEmails(shopId)
+      .then(() => 0)
+      .catch(() => 0);
+  }
   if (retryInFlight) return retryInFlight;
   retryInFlight = (async () => {
+    await recoverStuckInvoiceEmails(shopId).catch(() => 0);
     const due = await db.invoiceEmailJob.findMany({
       where: {
         ...(shopId ? { shopId } : {}),

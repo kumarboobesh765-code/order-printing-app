@@ -26,7 +26,7 @@ import type {
 } from "./types.ts";
 
 /** Plan-driven document branding (2026-12-23 pricing): Free shows a
- *  small app-branding footer and no merchant logo; Basic/Pro show the
+ *  small app-branding footer and no merchant logo; paid plans show the
  *  merchant logo and no app branding. Defaults preserve the old
  *  behaviour for callers that don't pass plan options (previews/tests). */
 export interface DocumentBrandingOptions {
@@ -66,15 +66,23 @@ export function formatMoney(amount: string, currency: string): string {
   }
 }
 
+// code-128-encoder types `output` as a const enum
+// (OutputMode.BARS = "bars") that is not exported at runtime and
+// cannot be referenced under isolatedModules, so name the literal
+// once, typed with the package's own option type.
+const BARS_OUTPUT: Code128Encoder.StringOutputOptions = {
+  output: "bars" as Code128Encoder.OutputMode.BARS,
+};
+
 /** Real scannable Code 128 barcode (order name, e.g. #1001) as inline SVG.
  *  Quiet zones included so warehouse scanners can read it off paper. */
 export function barcodeSvg(value: string, height = 44): string {
   const clean = value.replace(/[^\x20-\x7E]/g, "") || "ORDER";
   let bits: string;
   try {
-    bits = new Code128Encoder().encode(clean, { output: "bars" });
+    bits = new Code128Encoder().encode(clean, BARS_OUTPUT);
   } catch {
-    bits = new Code128Encoder().encode("ORDER", { output: "bars" });
+    bits = new Code128Encoder().encode("ORDER", BARS_OUTPUT);
   }
   const quiet = 10;
   const width = bits.length + quiet * 2;
@@ -494,6 +502,8 @@ export function invoiceNumberFor(
   order: PrintOrder,
   settings: TemplateSettings,
 ): string {
+  // Drafts are not issued invoices: never show (or consume) a number.
+  if (order.isDraft) return "";
   if (order.invoiceNumber) return order.invoiceNumber;
   if (settings.invoiceNumberPrefix.trim()) {
     return formatInvoiceNumber(
@@ -610,7 +620,7 @@ export function renderInvoice(
   if (custom) return custom;
   const totals = invoiceTotals(order);
   return `<section class="doc doc-invoice theme-${settings.designTheme ?? "classic"}">
-    ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, settings) ? `Invoice ${invoiceNumberFor(order, settings)}` : "")}
+    ${docHeader(order.isDraft ? "Draft invoice" : settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, settings) ? `Invoice ${invoiceNumberFor(order, settings)}` : "")}
     ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">
       ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
@@ -958,6 +968,10 @@ export function renderPrintDocument(
   options: PrintOptions,
   settings: TemplateSettings,
   title: string,
+  // autoPrint=false for the Print station's hidden iframe, which calls
+  // print() itself so it can hear afterprint — the inline script would
+  // open a second dialog.
+  renderOptions: { autoPrint?: boolean } = {},
 ): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -972,7 +986,7 @@ export function renderPrintDocument(
   <span>Paper: ${paperOption(options.paperSize).label} — check printer paper size matches.</span>
 </div>
 ${docs.map((d) => d.html).join("\n")}
-<script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 350); });</script>
+${renderOptions.autoPrint === false ? "" : `<script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 350); });</script>`}
 </body>
 </html>`;
 }

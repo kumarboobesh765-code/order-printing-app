@@ -10,7 +10,10 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { MAX_BATCH_SIZE } from "../config/plans";
 import db from "../db.server";
 import { estimatePages } from "../lib/documents";
-import { fetchDraftOrders, fetchOrders } from "../lib/orders.server";
+import {
+  fetchQueueDraftOrders,
+  fetchQueueOrders,
+} from "../lib/orders.server";
 import { ensureShop } from "../lib/settings.server";
 import { PrintForm } from "../components/print-form";
 import { ExportButton } from "../components/export-button";
@@ -47,19 +50,21 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     search: url.searchParams.get("q") ?? "",
     tag: url.searchParams.get("tag") ?? "",
   };
-  let orders: Awaited<ReturnType<typeof fetchOrders>> = [];
+  // Light queue rows only — full order details are fetched by ID
+  // when printing/exporting (see lib/orders.server.ts).
+  let orders: Awaited<ReturnType<typeof fetchQueueOrders>> = [];
   let error: string | null = null;
   try {
-    orders = await fetchOrders(admin, filters, MAX_BATCH_SIZE);
+    orders = await fetchQueueOrders(admin, filters, MAX_BATCH_SIZE);
   } catch (e) {
     error = e instanceof Error ? e.message : "Could not load orders";
   }
   // Draft orders need read_draft_orders; missing scope degrades to a
   // banner in the draft section, never blocks the orders queue.
-  let drafts: Awaited<ReturnType<typeof fetchDraftOrders>> = [];
+  let drafts: Awaited<ReturnType<typeof fetchQueueDraftOrders>> = [];
   let draftError: string | null = null;
   try {
-    drafts = await fetchDraftOrders(admin, 100);
+    drafts = await fetchQueueDraftOrders(admin, 100);
   } catch (e) {
     draftError = e instanceof Error ? e.message : "Could not load draft orders";
   }
@@ -70,36 +75,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   return {
     filters,
     error,
-    orders: orders.map((o) => ({
-      id: o.id,
-      name: o.name,
-      createdAt: o.createdAt,
-      fulfilmentStatus: o.fulfilmentStatus,
-      financialStatus: o.financialStatus,
-      isCod: o.isCod,
-      codAmount: o.codAmount,
-      currency: o.currency,
-      customerName: o.customerName,
-      courier: o.courier,
-      itemCount: o.items.reduce((sum, i) => sum + i.quantity, 0),
-      total: o.total,
-      fulfilmentCount: o.fulfillments.length,
-      refundCount: o.refunds.length,
-      refundedTotal: o.refunds
-        .reduce((sum, r) => sum + Number(r.totalRefunded), 0)
-        .toFixed(2),
-    })),
+    orders,
     draftError,
-    drafts: drafts.map((o) => ({
-      id: o.id,
-      name: o.name,
-      createdAt: o.createdAt,
-      draftStatus: o.draftStatus,
-      currency: o.currency,
-      customerName: o.customerName,
-      itemCount: o.items.reduce((sum, i) => sum + i.quantity, 0),
-      total: o.total,
-    })),
+    drafts,
     defaults: {
       documents: shop.defaultDocuments.split(",") as DocumentType[],
       paperSize: (isPaperSize(shop.defaultPaperSize) ? shop.defaultPaperSize : "a4") as PaperSize,

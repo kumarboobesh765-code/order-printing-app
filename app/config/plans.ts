@@ -1,6 +1,8 @@
 // Plan config (pricing decided 2026-12-23: auto-print is the product,
-// so it is included on Free; paid tiers sell volume + branding +
-// printers/rules). Shopify Billing subscriptions for Basic/Pro.
+// so it is included on Free; Basic sells volume + branding). Pro is a
+// legacy tier kept only for existing subscribers (hidden from new
+// customers — see visiblePlansFor). Shopify Billing subscriptions for
+// Basic/Pro.
 // Free tier is a HARD STOP at the limit: never auto-charge (competitor
 // complaint theme — surprise charges after free limits).
 export type PlanHandle = "free" | "basic" | "pro";
@@ -12,11 +14,9 @@ export interface Plan {
   monthlyOrderLimit: number | null; // printed orders/month; null = unlimited
   maxBatchSize: number;
   autoPrint: boolean; // print-station auto-print queue (all plans)
-  printerLimit: number | null; // null = unlimited printers
   appBranding: boolean; // small "Printed with …" footer on documents
   merchantLogo: boolean; // merchant logo on documents
-  printRules: boolean; // Pro: rules by location/tag/shipping (placeholder)
-  reprintHistory: boolean; // Pro: print history + single-doc reprint
+  reprintHistory: boolean; // print history + single-doc reprint (all plans)
   features: string[]; // merchant-facing plan card copy
 }
 
@@ -28,15 +28,13 @@ export const PLANS: Plan[] = [
     monthlyOrderLimit: 50,
     maxBatchSize: 500,
     autoPrint: true,
-    printerLimit: 1,
     appBranding: true,
     merchantLogo: false,
-    printRules: false,
-    reprintHistory: false,
+    reprintHistory: true,
     features: [
       "50 printed orders/mo",
       "Auto-print new orders",
-      "1 printer",
+      "Print history + reprints (never count against usage)",
       "Small app branding on documents",
     ],
   },
@@ -47,16 +45,14 @@ export const PLANS: Plan[] = [
     monthlyOrderLimit: null,
     maxBatchSize: 500,
     autoPrint: true,
-    printerLimit: 1,
     appBranding: false,
     merchantLogo: true,
-    printRules: false,
-    reprintHistory: false,
+    reprintHistory: true,
     features: [
       "Unlimited printed orders",
       "Auto-print + bulk print (500-order batches)",
+      "Print history + reprints (never count against usage)",
       "Your logo, no app branding",
-      "1 printer",
     ],
   },
   {
@@ -66,16 +62,12 @@ export const PLANS: Plan[] = [
     monthlyOrderLimit: null,
     maxBatchSize: 500,
     autoPrint: true,
-    printerLimit: null,
     appBranding: false,
     merchantLogo: true,
-    printRules: true,
     reprintHistory: true,
     features: [
       "Everything in Basic",
-      "Unlimited printers",
-      "Print rules (location / tag / shipping)",
-      "Reprint history",
+      "Print history + reprints (never count against usage)",
     ],
   },
 ];
@@ -101,6 +93,17 @@ export function normalizePlanHandle(
 export function planByHandle(handle: string | null | undefined): Plan {
   const normalized = normalizePlanHandle(handle);
   return PLANS.find((p) => p.handle === normalized) ?? PLANS[0];
+}
+
+/** Plans shown to a shop: Pro is hidden from new customers, so only
+ *  Free/Basic are offered unless the shop is already on Pro (legacy
+ *  "growth" included), in which case Pro shows as its current plan. */
+export function visiblePlansFor(
+  currentHandle: string | null | undefined,
+): Plan[] {
+  return normalizePlanHandle(currentHandle) === "pro"
+    ? PLANS
+    : PLANS.filter((p) => p.handle !== "pro");
 }
 
 /** Shopify Billing plan names (subscription `name` in billing config).
