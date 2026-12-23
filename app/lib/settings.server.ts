@@ -13,6 +13,7 @@ import {
   type TemplateSettings,
 } from "./types";
 import { sanitizeCustomHtml } from "./custom-template";
+import { normalizeGstSettings } from "./gst.ts";
 import {
   addLibraryTemplate,
   applyLibraryTemplate,
@@ -106,6 +107,12 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
         Number(parsed.invoiceNumberStart) >= 1
           ? Math.floor(Number(parsed.invoiceNumberStart))
           : DEFAULT_TEMPLATE_SETTINGS.invoiceNumberStart,
+      gst: normalizeGstSettings(parsed.gst, {
+        taxNumber: typeof parsed.taxNumber === "string" ? parsed.taxNumber : "",
+        storeName: typeof parsed.storeName === "string" ? parsed.storeName : "",
+        storeAddress:
+          typeof parsed.storeAddress === "string" ? parsed.storeAddress : "",
+      }),
     };
     // Library + active ids validated/repaired; a pre-library enabled
     // custom template is adopted as a named entry (nothing lost).
@@ -179,6 +186,9 @@ export function templateSettingsFromForm(
         : str("pickListSort") === "sku"
           ? "sku"
           : (existing?.pickListSort ?? DEFAULT_TEMPLATE_SETTINGS.pickListSort),
+    // GST settings are saved from Settings → GST; the Templates form
+    // must never wipe them.
+    gst: existing?.gst ?? DEFAULT_TEMPLATE_SETTINGS.gst,
   };
 }
 

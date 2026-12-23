@@ -566,3 +566,67 @@ self-registered by the app.
   zero. The migration + snapshot DB paths still need a live run
   (Render/CI generate the client and `prisma migrate deploy` runs on
   deploy) — not yet live-verified.
+
+## Phase 4 GST (India) — built 2026-12-23, not pushed/live-verified
+
+Settings → **GST (India)** (off by default; non-GST shops render
+exactly as before): legal name, address, GSTIN (format + mod-36
+check-digit validated), supplier state, separate invoice and
+credit-note series, signature image (https URL), default tax rate +
+HSN/SAC, shipping rate/HSN-SAC, customer-GSTIN order attribute name,
+reverse-charge default, and the optional Rule 46(s) e-invoice
+declaration. **This app does not file GST returns or create
+government e-invoices (IRN)** — the disclaimer is shown in Settings
+and on every GST document.
+
+- **Tax rules** (`TaxRule`, migration
+  `20261223234500_phase4_gst`, idempotent): product (ID/SKU),
+  collection (ID) or tag rules with HSN/SAC + rate. A rule applies
+  only when the merchant confirms its HSN/SAC; unconfirmed rules are
+  never applied (the document flags Needs review instead) and the
+  app never guesses an HSN. Precedence: product > collection > tag >
+  shop default. Full order query now also fetches product
+  id/tags/collections, variant id, order custom attributes and
+  address province/country codes (light queue query unchanged).
+- **Customer GSTIN**: from the merchant-selected order custom
+  attribute, or manual per-order entry in Settings → GST
+  (`OrderGstOverride`, shop-scoped; deleted on customers/redact).
+  Format + checksum validated; state code read from the GSTIN.
+  Place of supply defaults to the shipping state; a merchant
+  correction requires a recorded reason shown on the document.
+- **Tax maths** (`app/lib/gst.ts`, pure): integer paise + basis-point
+  rates, no float totals. CGST+SGST same state, CGST+UTGST in UTs
+  without a legislature, IGST inter-state; taxable value after
+  discount; shipping taxed; tax-inclusive prices backed out exactly.
+  Calculated tax is compared with Shopify's order/refund tax — a
+  difference over ₹1 marks the document **Needs review** with both
+  figures shown.
+- **Documents**: GST invoice/credit note show supplier/recipient
+  GSTIN (B2B/B2C), place of supply, reverse charge, per-line
+  HSN/SAC + taxable value + rate + tax split, HSN/SAC summary,
+  amount in words (Indian numbering), signature and disclaimer.
+  Custom templates get `{{ gst.* }}` variables; a custom template
+  without them gets the GST block appended so particulars never
+  silently vanish. Issued snapshots carry the GST settings, rules,
+  override and numbers as issued; reprints never allocate numbers.
+- **Numbering** (`NumberSeries` + `NumberAssignment`): one
+  consecutive series per shop + document type + financial year
+  (Apr–Mar, IST), allocated transactionally (atomic series
+  increment + assignment in one transaction). Numbers are
+  letters/numbers/hyphens only, ≤16 characters; invoice and credit
+  series are separate. Already-issued legacy numbers (including
+  `CN-<refund id>` credit notes) never change, Settings warns when
+  the legacy prefix is too long/invalid for GST, and legacy
+  numbering keeps working for non-GST shops.
+- **Samples + references**: `docs/gst-samples/` — same-state,
+  other-state, UT, B2B, B2C, discount, shipping, mixed-rate and
+  refund documents with expected figures, plus CBIC Rule 46 /
+  Rule 53(1A) references checked 2026-12-23 and accountant caveats.
+  Regenerate: `node --experimental-strip-types scripts/generate-gst-samples.mjs`.
+- Checks in the build VM: smoke (incl. GSTIN checksum, CGST/SGST/
+  UTGST/IGST splits, mixed rates, discount/shipping, FY/format/
+  16-char numbering, amount in words, mismatch Needs review,
+  unconfirmed HSN not applied), lint, typecheck and build — see
+  `docs/PROGRESS.md`. Migration deploy, transactional allocation
+  under concurrency, GraphQL GST fields and the Settings UI still
+  need a live run on the dev store.

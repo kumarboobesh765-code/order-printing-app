@@ -69,7 +69,10 @@ export default function PrivacyPage() {
           auto-email settings, and template settings you enter — store
           name and address, logo URL, tax number, accent colour, footer
           text, bank details shown on invoices, invoice-number prefix
-          and sequence, custom template HTML, and saved print presets.
+          and sequence, custom template HTML, saved print presets, and
+          GST settings you enter (legal name and address, GSTIN, state,
+          invoice/credit-note series, signature image URL, default tax
+          rate and HSN/SAC, and HSN/SAC tax rules).
         </li>
         <li>
           <strong>Print history.</strong> For each print or ZIP export:
@@ -88,7 +91,16 @@ export default function PrivacyPage() {
         <li>
           <strong>Invoice numbering.</strong> The order ID and the
           custom invoice number assigned to it, so reprints keep the
-          same number.
+          same number. GST invoice and credit-note numbers are stored
+          the same way, per financial year, with the series counters
+          that keep them consecutive.
+        </li>
+        <li>
+          <strong>Per-order GST corrections.</strong> If you enter a
+          customer GSTIN for an order, or correct its place of supply
+          with a reason, that correction is stored against the order
+          ID/name so the next document uses it. It is deleted when
+          Shopify sends a customer-redaction request for that order.
         </li>
         <li>
           <strong>Issued invoices and credit notes.</strong> When an
@@ -164,8 +176,9 @@ export default function PrivacyPage() {
         <li>
           When Shopify sends its shop-redaction request after uninstall,
           the shop record and its settings, print history, queues,
-          presets, invoice numbers, issued documents and snapshots are
-          deleted.
+          presets, invoice numbers, GST settings, tax rules, number
+          series, per-order GST corrections, issued documents and
+          snapshots are deleted.
         </li>
         <li>
           When Shopify sends a customer-redaction request, that
@@ -174,7 +187,8 @@ export default function PrivacyPage() {
           the listed orders are deleted, and customer names, addresses,
           email and notes are removed from issued invoice/credit-note
           snapshots (amounts and items are kept as an accounting
-          record). Customer data-request webhooks are logged so the
+          record), and per-order GST corrections for those orders are
+          deleted. Customer data-request webhooks are logged so the
           request can be answered from our records.
         </li>
       </ul>

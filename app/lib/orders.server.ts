@@ -16,6 +16,7 @@
 // responses are retried after a delay (see graphqlJson).
 
 import type { PrintFulfilment, PrintLineItem, PrintOrder, PrintRefund } from "./types";
+import { gstStateFromProvince } from "./gst.ts";
 
 interface AdminClient {
   graphql: (
@@ -34,7 +35,8 @@ const LINE_ITEM_FIELDS = `
   sku
   quantity
   image { url altText }
-  variant { barcode image { url altText } }
+  product { id tags collections(first: 20) { nodes { id } } }
+  variant { id barcode image { url altText } }
   originalUnitPriceSet { shopMoney { amount } }
   discountedUnitPriceSet { shopMoney { amount } }
   discountedTotalSet { shopMoney { amount } }
@@ -60,8 +62,9 @@ const ORDER_FIELDS = `
   totalReceivedSet { shopMoney { amount } }
   taxesIncluded
   email
-  shippingAddress { name address1 address2 city province zip country phone }
-  billingAddress { name address1 address2 city province zip country phone }
+  customAttributes { key value }
+  shippingAddress { name address1 address2 city province provinceCode zip country countryCodeV2 phone }
+  billingAddress { name address1 address2 city province provinceCode zip country countryCodeV2 phone }
   shippingLines(first: 5) { nodes { title } }
   lineItems(first: 100) {
     nodes { ${LINE_ITEM_FIELDS} }
@@ -145,7 +148,13 @@ interface RawLineItem {
   sku: string | null;
   quantity: number;
   image?: { url: string; altText: string | null } | null;
+  product?: {
+    id: string;
+    tags?: string[];
+    collections?: { nodes: Array<{ id: string }> } | null;
+  } | null;
   variant?: {
+    id?: string;
     barcode: string | null;
     image: { url: string; altText: string | null } | null;
   } | null;
@@ -160,8 +169,10 @@ interface RawAddress {
   address2: string | null;
   city: string | null;
   province: string | null;
+  provinceCode?: string | null;
   zip: string | null;
   country: string | null;
+  countryCodeV2?: string | null;
   phone: string | null;
 }
 interface RawRefund {
@@ -200,6 +211,7 @@ interface RawOrder {
   totalReceivedSet?: Money;
   taxesIncluded?: boolean;
   email: string | null;
+  customAttributes?: Array<{ key: string; value: string | null }> | null;
   shippingAddress: RawAddress | null;
   billingAddress: RawAddress | null;
   shippingLines: { nodes: Array<{ title: string }> };
@@ -279,6 +291,10 @@ export function mapLineItem(
     imageAlt: image?.altText ?? null,
     barcode: item.variant?.barcode ?? null,
     locationName,
+    productId: item.product?.id ?? null,
+    variantId: item.variant?.id ?? null,
+    productTags: item.product?.tags ?? [],
+    collectionIds: item.product?.collections?.nodes.map((c) => c.id) ?? [],
   };
 }
 
@@ -373,6 +389,15 @@ export function locationByLineItemId(
   return map;
 }
 
+/** GST state from an Indian address; null for non-Indian/unknown. */
+function addressGstState(address: RawAddress | null) {
+  if (!address) return null;
+  const country = (address.countryCodeV2 ?? "").trim().toUpperCase();
+  if (country && country !== "IN") return null;
+  if (!country && address.country && !/india/i.test(address.country)) return null;
+  return gstStateFromProvince(address.provinceCode, address.province);
+}
+
 export function mapOrder(raw: RawOrder): PrintOrder {
   const locations = locationByLineItemId(raw);
   const locationFor = (item: RawLineItem) =>
@@ -405,6 +430,13 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     note: raw.note,
     customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
     email: raw.email ?? null,
+    customAttributes: (raw.customAttributes ?? [])
+      .filter((attr) => attr && typeof attr.key === "string")
+      .map((attr) => ({ key: attr.key, value: attr.value ?? "" })),
+    shippingStateCode: addressGstState(raw.shippingAddress)?.code ?? null,
+    shippingStateName: addressGstState(raw.shippingAddress)?.name ?? null,
+    billingStateCode: addressGstState(raw.billingAddress)?.code ?? null,
+    billingStateName: addressGstState(raw.billingAddress)?.name ?? null,
     shippingAddress: formatAddress(raw.shippingAddress),
     billingAddress: formatAddress(raw.billingAddress),
     courier:
@@ -789,8 +821,8 @@ const DRAFT_FIELDS = `
   totalShippingPriceSet { shopMoney { amount } }
   totalDiscountsSet { shopMoney { amount } }
   totalPriceSet { shopMoney { amount } }
-  shippingAddress { name address1 address2 city province zip country phone }
-  billingAddress { name address1 address2 city province zip country phone }
+  shippingAddress { name address1 address2 city province provinceCode zip country countryCodeV2 phone }
+  billingAddress { name address1 address2 city province provinceCode zip country countryCodeV2 phone }
   shippingLine { title }
   lineItems(first: 100) {
     nodes {
@@ -800,8 +832,8 @@ const DRAFT_FIELDS = `
       originalUnitPriceSet { shopMoney { amount } }
       discountedUnitPriceSet { shopMoney { amount } }
       discountedTotalSet { shopMoney { amount } }
-      variant { title sku barcode image { url altText } }
-      product { title featuredImage { url altText } }
+      variant { id title sku barcode image { url altText } }
+      product { id title tags collections(first: 20) { nodes { id } } featuredImage { url altText } }
     }
   }
 `;
@@ -814,13 +846,17 @@ interface RawDraftLineItem {
   discountedUnitPriceSet?: Money;
   discountedTotalSet?: Money;
   variant: {
+    id?: string;
     title: string;
     sku?: string | null;
     barcode?: string | null;
     image?: { url: string; altText: string | null } | null;
   } | null;
   product: {
+    id?: string;
     title: string;
+    tags?: string[];
+    collections?: { nodes: Array<{ id: string }> } | null;
     featuredImage?: { url: string; altText: string | null } | null;
   } | null;
 }
@@ -862,6 +898,10 @@ export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
     note: raw.note2,
     customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
     email: raw.email ?? null,
+    shippingStateCode: addressGstState(raw.shippingAddress)?.code ?? null,
+    shippingStateName: addressGstState(raw.shippingAddress)?.name ?? null,
+    billingStateCode: addressGstState(raw.billingAddress)?.code ?? null,
+    billingStateName: addressGstState(raw.billingAddress)?.name ?? null,
     shippingAddress: formatAddress(raw.shippingAddress),
     billingAddress: formatAddress(raw.billingAddress),
     courier: raw.shippingLine?.title ?? null,
@@ -876,8 +916,19 @@ export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
           sku: item.sku ?? item.variant?.sku ?? null,
           quantity: item.quantity,
           image: item.variant?.image ?? item.product?.featuredImage ?? null,
+          product: item.product?.id
+            ? {
+                id: item.product.id,
+                tags: item.product.tags ?? [],
+                collections: item.product.collections ?? null,
+              }
+            : null,
           variant: item.variant
-            ? { barcode: item.variant.barcode ?? null, image: item.variant.image ?? null }
+            ? {
+                id: item.variant.id,
+                barcode: item.variant.barcode ?? null,
+                image: item.variant.image ?? null,
+              }
             : null,
           originalUnitPriceSet: item.originalUnitPriceSet,
           discountedUnitPriceSet: item.discountedUnitPriceSet,

@@ -12,6 +12,15 @@ import {
   type TemplateContext,
 } from "./custom-template.ts";
 import { scopeStyleBlocks } from "./css-scope.ts";
+import {
+  GST_DISCLAIMER,
+  amountInWords,
+  calculateGst,
+  formatPaise,
+  formatRate,
+  formatSeriesNumber,
+  type GstCalculation,
+} from "./gst.ts";
 import { SAMPLE_ORDER } from "./sample-order.ts";
 import {  defaultTemplateForDocument,
   resolvePrintableTemplateForPreview,
@@ -330,7 +339,7 @@ function docHeader(
       ${settings.logoUrl && brandingOpts.showMerchantLogo !== false ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
       <div class="store">${escapeHtml(settings.storeName || "Store")}</div>
       ${addressLines.map((l) => `<div class="muted">${escapeHtml(l)}</div>`).join("")}
-      ${settings.taxNumber ? `<div class="muted tax-line">Tax / GST No: <span class="tax-number">${escapeHtml(settings.taxNumber)}</span></div>` : ""}
+      ${settings.taxNumber ? `<div class="muted tax-line">${settings.gst?.enabled ? "GSTIN" : "Tax / GST No"}: <span class="tax-number">${escapeHtml(settings.taxNumber)}</span></div>` : ""}
     </div>
     <div class="doc-title">
       <h1>${escapeHtml(title)}</h1>
@@ -465,7 +474,67 @@ export function customTemplateContext(
 ): TemplateContext {
   const addressHtml = (lines: string[]) =>
     lines.map((l) => escapeHtml(l)).join("<br />");
+  const gstRefundId = (extra.refund as { id?: string } | undefined)?.id;
+  const gstRefund = gstRefundId
+    ? (order.refunds.find((r) => r.id === gstRefundId) ?? null)
+    : null;
+  const gstCalc =
+    settings.gst?.enabled && (documentType === "invoice" || documentType === "credit_note")
+      ? calculateGst(order, settings, gstRefund)
+      : null;
   return {
+    gst: gstCalc
+      ? {
+          enabled: true,
+          legal_name: settings.gst.legalName,
+          address: settings.gst.address,
+          gstin: settings.gst.gstin,
+          state_code: settings.gst.stateCode,
+          customer_gstin: gstCalc.customer.gstin,
+          is_b2b: gstCalc.isB2b,
+          place_of_supply: gstCalc.placeOfSupply.state
+            ? `${gstCalc.placeOfSupply.state.name} (${gstCalc.placeOfSupply.state.code})`
+            : "",
+          reverse_charge: gstCalc.reverseCharge,
+          taxable_value: formatPaise(gstCalc.taxablePaise),
+          cgst: formatPaise(gstCalc.cgstPaise),
+          sgst: formatPaise(gstCalc.sgstPaise),
+          utgst: formatPaise(gstCalc.utgstPaise),
+          igst: formatPaise(gstCalc.igstPaise),
+          tax_total: formatPaise(gstCalc.taxPaise),
+          shopify_tax: formatPaise(gstCalc.shopifyTaxPaise),
+          needs_review: gstCalc.needsReview,
+          review_reasons: gstCalc.reviewReasons.join(" "),
+          amount_in_words: amountInWords(
+            gstRefund ? gstRefund.totalRefunded : order.total,
+          ),
+          signature_image_url: settings.gst.signatureImageUrl,
+          disclaimer: GST_DISCLAIMER,
+          lines: gstCalc.lines.map((line) => ({
+            description: line.description,
+            hsn_sac: line.hsnSac,
+            quantity: line.quantity,
+            taxable_value: formatPaise(line.taxablePaise),
+            rate: formatRate(line.rateBasisPoints),
+            cgst: formatPaise(line.cgstPaise),
+            sgst: formatPaise(line.sgstPaise),
+            utgst: formatPaise(line.utgstPaise),
+            igst: formatPaise(line.igstPaise),
+            tax: formatPaise(line.taxPaise),
+            total: formatPaise(line.totalPaise),
+          })),
+          hsn_summary: gstCalc.hsnSummary.map((row) => ({
+            hsn_sac: row.hsnSac,
+            rate: formatRate(row.rateBasisPoints),
+            taxable_value: formatPaise(row.taxablePaise),
+            cgst: formatPaise(row.cgstPaise),
+            sgst: formatPaise(row.sgstPaise),
+            utgst: formatPaise(row.utgstPaise),
+            igst: formatPaise(row.igstPaise),
+            tax: formatPaise(row.taxPaise),
+          })),
+        }
+      : { enabled: false },
     shop: {
       name: settings.storeName || "Store",
       address: settings.storeAddress,
@@ -691,11 +760,29 @@ export function renderCustomDocument(
     }
     const identity = documentIdentity(documentType, settings, template, true);
     const html = scopeStyleBlocks(rendered, identity.scopeClass);
+    // GST particulars must not silently vanish because a custom
+    // template predates GST: append the GST block unless the
+    // template uses {{ gst.* }} variables itself.
+    const gstAppend =
+      settings.gst?.enabled &&
+      !order.isDraft &&
+      (documentType === "invoice" || documentType === "credit_note") &&
+      !customHtml.includes("gst.")
+        ? gstDocumentBlock(
+            order,
+            settings,
+            documentType === "credit_note"
+              ? (order.refunds.find(
+                  (r) => r.id === (extra.refund as { id?: string } | undefined)?.id,
+                ) ?? null)
+              : null,
+          )
+        : "";
     const brandingFooter =
       brandingOpts.showAppBranding !== false
         ? `<div class="printed-with" style="text-align:center;color:#8a909c;font-size:0.8em;margin-top:12px">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>`
         : "";
-    return `<section ${docSectionAttrs(documentType, settings, template, true)}>${html}${brandingFooter}</section>`;
+    return `<section ${docSectionAttrs(documentType, settings, template, true)}>${html}${gstAppend}${brandingFooter}</section>`;
   } catch (error) {
     if (explicit) throw error;
     console.error(
@@ -722,6 +809,12 @@ export function invoiceNumberFor(
   // Drafts are not issued invoices: never show (or consume) a number.
   if (order.isDraft) return "";
   if (order.invoiceNumber) return order.invoiceNumber;
+  if (settings.gst?.enabled) {
+    return formatSeriesNumber(
+      settings.gst.invoiceSeriesPrefix,
+      settings.gst.invoiceSeriesStart,
+    );
+  }
   if (settings.invoiceNumberPrefix.trim()) {
     return formatInvoiceNumber(
       settings.invoiceNumberPrefix.trim(),
@@ -794,6 +887,97 @@ export function creditNoteNumber(refund: PrintRefund): string {
   return `CN-${clean || "REFUND"}`;
 }
 
+/** Credit-note number shown on the document: the allocated GST
+ *  series number when there is one, else the legacy CN-<refund id>. */
+export function creditNoteNumberFor(order: PrintOrder, refund: PrintRefund): string {
+  return order.creditNoteNumbers?.[refund.id] ?? creditNoteNumber(refund);
+}
+
+/** Settings as a GST document sees them: legal name/address/GSTIN
+ *  replace the store display details in the header. */
+function gstSettingsView(settings: TemplateSettings): TemplateSettings {
+  if (!settings.gst?.enabled) return settings;
+  return {
+    ...settings,
+    storeName: settings.gst.legalName || settings.storeName,
+    storeAddress: settings.gst.address || settings.storeAddress,
+    taxNumber: settings.gst.gstin || settings.taxNumber,
+  };
+}
+
+/**
+ * GST particulars block for invoice / credit note (Rule 46 style):
+ * supplier + recipient GSTIN, place of supply, reverse charge,
+ * per-line HSN/SAC + taxable value + rate + tax split, HSN summary,
+ * amount in words, signature and disclaimer. A tax mismatch or any
+ * other problem is shown as "Needs review" — never hidden.
+ */
+export function gstDocumentBlock(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  refund?: PrintRefund | null,
+  calc: GstCalculation = calculateGst(order, settings, refund),
+): string {
+  if (!calc.enabled) return "";
+  const gst = settings.gst;
+  const money = (paise: number) => formatMoney(formatPaise(paise), order.currency);
+  const pos = calc.placeOfSupply.state
+    ? `${calc.placeOfSupply.state.name} (${calc.placeOfSupply.state.code})`
+    : "Not determined";
+  const splitColumns =
+    calc.taxKind === "igst"
+      ? ["IGST"]
+      : calc.taxKind === "cgst_utgst"
+        ? ["CGST", "UTGST"]
+        : ["CGST", "SGST"];
+  const splitCells = (row: { cgstPaise: number; sgstPaise: number; utgstPaise: number; igstPaise: number }) =>
+    calc.taxKind === "igst"
+      ? `<td class="num">${money(row.igstPaise)}</td>`
+      : calc.taxKind === "cgst_utgst"
+        ? `<td class="num">${money(row.cgstPaise)}</td><td class="num">${money(row.utgstPaise)}</td>`
+        : `<td class="num">${money(row.cgstPaise)}</td><td class="num">${money(row.sgstPaise)}</td>`;
+  const grandTotal = refund ? refund.totalRefunded : order.total;
+  const issueDate = order.gstIssuedAt
+    ? formatDocDate(order.gstIssuedAt)
+    : formatDocDate(order.createdAt);
+  return `<div class="gst-block">
+    ${calc.needsReview ? `<div class="gst-review"><strong>Needs review</strong><ul>${calc.reviewReasons.map((reason) => `<li>${escapeHtml(reason)}</li>`).join("")}</ul></div>` : ""}
+    <div class="gst-meta">
+      <div><span class="gst-label">Supplier</span> ${escapeHtml(gst.legalName || settings.storeName)}${gst.address ? `<div class="muted">${escapeHtml(gst.address).replaceAll("\n", "<br />")}</div>` : ""}<div>GSTIN: <strong>${escapeHtml(gst.gstin)}</strong>${calc.supplierState ? ` · ${escapeHtml(calc.supplierState.name)} (${calc.supplierState.code})` : ""}</div></div>
+      <div><span class="gst-label">Recipient</span> ${calc.isB2b ? `B2B · GSTIN: <strong>${escapeHtml(calc.customer.gstin)}</strong>` : calc.customer.gstin ? `GSTIN entered: <strong>${escapeHtml(calc.customer.gstin)}</strong> (invalid — see Needs review)` : "B2C (no customer GSTIN)"}
+      <div>Place of supply: <strong>${escapeHtml(pos)}</strong>${calc.placeOfSupply.source === "manual" && calc.placeOfSupply.reason ? ` <span class="muted">(corrected: ${escapeHtml(calc.placeOfSupply.reason)})</span>` : ""}</div>
+      <div>Reverse charge: <strong>${calc.reverseCharge ? "Yes — tax payable by recipient" : "No"}</strong></div>
+      <div>${refund ? "Credit note" : "Invoice"} date: <strong>${escapeHtml(issueDate)}</strong></div>
+      ${refund && order.invoiceNumber ? `<div>Corresponding tax invoice: <strong>${escapeHtml(order.invoiceNumber)}</strong>${order.gstInvoiceIssuedAt ? ` dated ${escapeHtml(formatDocDate(order.gstInvoiceIssuedAt))}` : ""}</div>` : ""}</div>
+    </div>
+    <table class="items gst-lines">
+      <thead><tr><th>Description</th><th>HSN/SAC</th><th class="num">Qty</th><th class="num">Taxable value</th><th class="num">Rate</th>${splitColumns.map((col) => `<th class="num">${col}</th>`).join("")}<th class="num">Total</th></tr></thead>
+      <tbody>${calc.lines.map((line) => `<tr><td class="item-cell"><span class="item-title">${escapeHtml(line.description)}</span>${line.variantTitle ? `<div class="muted">${escapeHtml(line.variantTitle)}</div>` : ""}${line.sku ? `<div class="muted">${escapeHtml(line.sku)}</div>` : ""}</td><td>${escapeHtml(line.hsnSac || "—")}</td><td class="num qty">${line.quantity}</td><td class="num">${money(line.taxablePaise)}</td><td class="num">${formatRate(line.rateBasisPoints)}</td>${splitCells(line)}<td class="num line-total">${money(line.totalPaise)}</td></tr>`).join("")}</tbody>
+    </table>
+    <div class="totals-wrap"><table class="totals">
+      ${!refund && Number(order.totalDiscounts) > 0 ? `<tr class="memo"><td>Discount (already in taxable value)</td><td class="num">−${formatMoney(order.totalDiscounts, order.currency)}</td></tr>` : ""}
+      <tr><td>Taxable value</td><td class="num">${money(calc.taxablePaise)}</td></tr>
+      ${calc.taxKind === "igst" ? `<tr><td>IGST</td><td class="num">${money(calc.igstPaise)}</td></tr>` : `<tr><td>CGST</td><td class="num">${money(calc.cgstPaise)}</td></tr><tr><td>${calc.taxKind === "cgst_utgst" ? "UTGST" : "SGST"}</td><td class="num">${money(calc.taxKind === "cgst_utgst" ? calc.utgstPaise : calc.sgstPaise)}</td></tr>`}
+      <tr><td>Total GST</td><td class="num">${money(calc.taxPaise)}</td></tr>
+      ${Math.abs(calc.taxDifferencePaise) > 100 && !calc.reverseCharge ? `<tr class="memo"><td>Shopify tax (for comparison)</td><td class="num">${money(calc.shopifyTaxPaise)}</td></tr>` : ""}
+      <tr class="grand"><td>${refund ? "Total refunded" : "Grand total"}</td><td class="num">${refund ? "−" : ""}${formatMoney(grandTotal, order.currency)}</td></tr>
+    </table></div>
+    <div class="gst-words"><span class="gst-label">Amount in words</span> ${escapeHtml(amountInWords(grandTotal))}</div>
+    <div class="gst-summary-title">HSN/SAC summary</div>
+    <table class="items gst-summary">
+      <thead><tr><th>HSN/SAC</th><th class="num">Rate</th><th class="num">Taxable value</th>${splitColumns.map((col) => `<th class="num">${col}</th>`).join("")}<th class="num">Total tax</th></tr></thead>
+      <tbody>${calc.hsnSummary.map((row) => `<tr><td>${escapeHtml(row.hsnSac || "—")}</td><td class="num">${formatRate(row.rateBasisPoints)}</td><td class="num">${money(row.taxablePaise)}</td>${splitCells(row)}<td class="num">${money(row.taxPaise)}</td></tr>`).join("")}</tbody>
+    </table>
+    <div class="gst-sign">
+      ${gst.signatureImageUrl ? `<img class="gst-signature" src="${escapeHtml(gst.signatureImageUrl)}" alt="Authorised signatory signature" />` : ""}
+      <div>For ${escapeHtml(gst.legalName || settings.storeName)}</div>
+      <div class="muted">Authorised signatory</div>
+    </div>
+    ${!refund && gst.showEInvoiceDeclaration ? `<div class="gst-disclaimer">I/We hereby declare that though our aggregate turnover in any preceding financial year from 2017-18 onwards is more than the aggregate turnover notified under sub-rule (4) of rule 48, we are not required to prepare an invoice in terms of the provisions of the said sub-rule.</div>` : ""}
+    <div class="gst-disclaimer">${escapeHtml(GST_DISCLAIMER)}</div>
+  </div>`;
+}
+
 export function renderCreditNote(
   order: PrintOrder,
   refund: PrintRefund,
@@ -813,7 +997,7 @@ export function renderCreditNote(
         total_refunded: refund.totalRefunded,
         shipping_refunded: refund.shippingRefunded,
         tax_refunded: refund.taxRefunded,
-        number: creditNoteNumber(refund),
+        number: creditNoteNumberFor(order, refund),
         original_invoice_number: order.invoiceNumber ?? "",
       },
     },
@@ -823,20 +1007,22 @@ export function renderCreditNote(
   if (custom) return custom;
   const totals = creditNoteTotals(order, refund);
   const refundSettings = { ...eff, showPrices: true };
+  const gstView = gstSettingsView(eff);
+  const gstEnabled = Boolean(eff.gst?.enabled);
   return `<section ${docSectionAttrs("credit_note", eff, template, false)}>
-    ${docHeader("Credit Note", order, eff, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, `Credit note ${creditNoteNumber(refund)}${order.invoiceNumber ? ` · Against invoice ${order.invoiceNumber}` : ` · Against order ${order.name}`}`)}
+    ${docHeader("Credit Note", order, gstView, `Refund · ${formatDocDate(refund.createdAt)}`, brandingOpts, `Credit note ${creditNoteNumberFor(order, refund)}${order.invoiceNumber ? ` · Against invoice ${order.invoiceNumber}` : ` · Against order ${order.name}`}`)}
     <div class="refund-banner">REFUND — ${formatMoney(refund.totalRefunded, order.currency)} returned to customer</div>
     <div class="addresses">
       ${addressBlock("Credit to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
       ${addressBlock("Original order", [order.name, formatDocDate(order.createdAt)])}
     </div>
-    ${refund.items.length > 0 ? itemsTable(refund.items, order, refundSettings) : `<div class="units-line">Refund without returned items (amount-only refund).</div>`}
+    ${gstEnabled ? gstDocumentBlock(order, eff, refund) : `${refund.items.length > 0 ? itemsTable(refund.items, order, refundSettings) : `<div class="units-line">Refund without returned items (amount-only refund).</div>`}
     <div class="totals-wrap"><table class="totals">${totals
       .map(
         (row) =>
           `<tr${row.kind ? ` class="${row.kind}"` : ""}><td>${row.label}</td><td class="num">${formatMoney(row.amount, order.currency)}</td></tr>`,
       )
-      .join("")}<tr class="grand"><td>Total refunded</td><td class="num">−${formatMoney(refund.totalRefunded, order.currency)}</td></tr></table></div>
+      .join("")}<tr class="grand"><td>Total refunded</td><td class="num">−${formatMoney(refund.totalRefunded, order.currency)}</td></tr></table></div>`}
     ${refund.note ? `<div class="note"><div class="note-label">Refund note</div><div>${escapeHtml(refund.note)}</div></div>` : ""}
     ${docFooter(order, eff, brandingOpts)}
   </section>`;
@@ -1011,14 +1197,16 @@ export function renderInvoice(
   );
   if (custom) return custom;
   const totals = invoiceTotals(order);
+  const gstEnabled = Boolean(eff.gst?.enabled) && !order.isDraft;
+  const gstView = gstEnabled ? gstSettingsView(eff) : eff;
   return `<section ${docSectionAttrs("invoice", eff, template, false)}>
-    ${docHeader(order.isDraft ? "Draft invoice" : eff.taxNumber ? "Tax Invoice" : "Invoice", order, eff, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, eff) ? `Invoice ${invoiceNumberFor(order, eff)}` : "")}
+    ${docHeader(order.isDraft ? "Draft invoice" : gstEnabled || eff.taxNumber ? "Tax Invoice" : "Invoice", order, gstView, order.isDraft ? "Draft order — not yet paid" : "", brandingOpts, invoiceNumberFor(order, eff) ? `Invoice ${invoiceNumberFor(order, eff)}` : "")}
     ${paymentBanner(order, eff, { prepaid: true })}
     <div class="addresses">
       ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
       ${addressBlock("Ship to", order.shippingAddress)}
     </div>
-    ${itemsTable(order.items, order, eff)}
+    ${gstEnabled ? gstDocumentBlock(order, eff) : `${itemsTable(order.items, order, eff)}
     ${
       eff.showPrices
         ? `<div class="totals-wrap"><table class="totals">${totals
@@ -1028,7 +1216,7 @@ export function renderInvoice(
             )
             .join("")}<tr class="grand"><td>Grand total</td><td class="num">${formatMoney(order.total, order.currency)}</td></tr></table></div>`
         : ""
-    }
+    }`}
     ${bankDetailsBlock(eff)}
     ${noteBox(order, eff)}
     ${docFooter(order, eff, brandingOpts)}
@@ -1321,6 +1509,17 @@ export function printCss(
     table.items tr { break-inside: avoid; page-break-inside: avoid; }
     .bank-details { border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; margin: 12px 0; background: #fbfcfd; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
     .bank-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: ${accent}; margin-bottom: 4px; }
+    .gst-block { margin: 10px 0; }
+    .gst-review { border: 2px solid #b42318; background: #fef3f2; color: #7a271a; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+    .gst-review ul { margin: 6px 0 0; padding-left: 18px; }
+    .gst-meta { display: flex; gap: 14px; flex-wrap: wrap; margin: 10px 0; }
+    .gst-meta > div { flex: 1 1 240px; border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; background: #fbfcfd; overflow-wrap: break-word; }
+    .gst-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: ${accent}; }
+    .gst-words { margin: 10px 0; }
+    .gst-summary-title { font-weight: 800; margin: 14px 0 4px; }
+    .gst-sign { margin: 22px 0 8px; text-align: right; }
+    .gst-signature { max-height: 56px; max-width: 200px; object-fit: contain; display: block; margin-left: auto; }
+    .gst-disclaimer { color: #5c6270; font-size: 0.85em; margin-top: 12px; }
     .no-print { margin: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .no-print button { font-size: 15px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 8px; background: ${accent}; color: #fff; cursor: pointer; }
     @media print { .no-print { display: none; } }
@@ -1643,8 +1842,29 @@ export function renderTemplatePreviewHtml(
       templateName: null,
     };
   }
+  // GST preview: make the sample order's Shopify tax match the
+  // calculated GST so the preview shows a clean document instead of
+  // a sample-data "Needs review" mismatch.
+  let sampleOrder = SAMPLE_ORDER;
+  if (settings.gst?.enabled) {
+    const calc = calculateGst(SAMPLE_ORDER, settings);
+    const creditCalc = calculateGst(SAMPLE_ORDER, settings, SAMPLE_ORDER.refunds[0]);
+    const grandPaise = calc.taxablePaise + calc.taxPaise;
+    sampleOrder = {
+      ...SAMPLE_ORDER,
+      totalTax: formatPaise(calc.taxPaise),
+      total: formatPaise(grandPaise),
+      codAmount: formatPaise(grandPaise),
+      amountOutstanding: formatPaise(grandPaise),
+      refunds: SAMPLE_ORDER.refunds.map((refund) => ({
+        ...refund,
+        taxRefunded: formatPaise(creditCalc.taxPaise),
+        totalRefunded: formatPaise(creditCalc.taxablePaise + creditCalc.taxPaise),
+      })),
+    };
+  }
   const { documents, failures } = renderBatchDocumentsWithFailures(
-    [SAMPLE_ORDER],
+    [sampleOrder],
     {
       documents: [],
       paperSize: "a4",

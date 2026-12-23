@@ -356,7 +356,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   // template in the batch shows the same invoice number; receipts and
   // delivery notes only reference an already-issued number, and
   // proformas/drafts never get one.
-  await prepareInvoiceNumbers(shop.id, orders, settings, effectiveDocuments);
+  await prepareInvoiceNumbers(shop.id, orders, settings, effectiveDocuments, { allocate: !isReprint });
   const branding = brandingOptionsForPlan(plan);
   const rendered = renderBatchDocumentsWithFailures(
     orders,

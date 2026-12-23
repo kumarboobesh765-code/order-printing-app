@@ -24,6 +24,26 @@ import {
   withTemplateShowSettings,
 } from "../lib/printable-templates";
 import { renderTemplatePreviewHtml } from "../lib/documents";
+import {
+  GST_DISCLAIMER,
+  GST_STATES,
+  gstSettingsErrors,
+  gstStateByCode,
+  isValidHsnSac,
+  legacyPrefixWarning,
+  normalizeGstSettings,
+  parseRateToBasisPoints,
+  validateGstin,
+} from "../lib/gst";
+import {
+  createTaxRule,
+  deleteGstOverride,
+  deleteTaxRule,
+  listGstOverrides,
+  listTaxRules,
+  upsertGstOverride,
+} from "../lib/gst.server";
+import { fetchQueueOrders } from "../lib/orders.server";
 import { isDocumentType, isPaperSize } from "../lib/types";
 import {
   PageIntro,
@@ -80,13 +100,154 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     ),
     appBranding: plan.appBranding,
     merchantLogo: plan.merchantLogo,
+    gst: templateSettings.gst,
+    gstLegacyWarning: legacyPrefixWarning(templateSettings),
+    taxRules: (await listTaxRules(shop.id)).map((rule) => ({
+      id: rule.id,
+      matchType: rule.matchType,
+      matchValue: rule.matchValue,
+      matchLabel: rule.matchLabel ?? "",
+      hsnSac: rule.hsnSac,
+      taxRate: rule.taxRate,
+      hsnConfirmed: rule.hsnConfirmed,
+    })),
+    gstOverrides: (await listGstOverrides(shop.id)).map((row) => ({
+      orderId: row.orderId,
+      orderName: row.orderName,
+      customerGstin: row.customerGstin,
+      placeOfSupplyStateCode: row.placeOfSupplyStateCode,
+      placeOfSupplyReason: row.placeOfSupplyReason,
+      reverseCharge: row.reverseCharge,
+    })),
   };
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const form = await request.formData();
+
+  const intent = String(form.get("intent") ?? "");
+  if (intent.startsWith("gst-")) {
+    const existing = parseTemplateSettings(shop.templateSettingsJson);
+    const text = (key: string) => String(form.get(key) ?? "").trim();
+    const fail = (error: string) => ({ saved: false, section: "gst" as const, error });
+    if (intent === "gst-settings") {
+      const gst = normalizeGstSettings(
+        {
+          enabled: form.get("gstEnabled") === "on",
+          legalName: text("gstLegalName"),
+          address: text("gstAddress"),
+          gstin: text("gstin"),
+          stateCode: text("gstStateCode"),
+          invoiceSeriesPrefix: text("gstInvoiceSeriesPrefix"),
+          invoiceSeriesStart: Number(text("gstInvoiceSeriesStart")) || 1,
+          creditNoteSeriesPrefix: text("gstCreditNoteSeriesPrefix"),
+          creditNoteSeriesStart: Number(text("gstCreditNoteSeriesStart")) || 1,
+          signatureImageUrl: text("gstSignatureImageUrl"),
+          defaultTaxRate: text("gstDefaultTaxRate"),
+          defaultHsnSac: text("gstDefaultHsnSac"),
+          shippingTaxRate: text("gstShippingTaxRate"),
+          shippingHsnSac: text("gstShippingHsnSac"),
+          customerGstinAttribute: text("gstCustomerGstinAttribute"),
+          reverseCharge: form.get("gstReverseCharge") === "on",
+          showEInvoiceDeclaration: form.get("gstEInvoiceDeclaration") === "on",
+        },
+        {
+          taxNumber: existing.taxNumber,
+          storeName: existing.storeName,
+          storeAddress: existing.storeAddress,
+        },
+      );
+      if (text("gstSignatureImageUrl") && !gst.signatureImageUrl) {
+        return fail("Signature image must be an https URL.");
+      }
+      const errors = gstSettingsErrors(gst);
+      if (errors.length > 0) return fail(errors.join(" "));
+      await db.shop.update({
+        where: { id: shop.id },
+        data: {
+          templateSettingsJson: JSON.stringify({
+            ...existing,
+            gst,
+            // Keep the legacy tax number in sync so non-GST
+            // documents keep showing the same GSTIN.
+            taxNumber: gst.gstin || existing.taxNumber,
+          }),
+        },
+      });
+      return { saved: true, section: "gst" as const, error: null };
+    }
+    if (intent === "gst-rule-add") {
+      const matchType = text("ruleMatchType");
+      if (!["product", "collection", "tag"].includes(matchType)) {
+        return fail("Choose a rule type: product, collection or tag.");
+      }
+      if (!text("ruleMatchValue")) {
+        return fail("Rule match value is required (product/collection ID or SKU, or a tag).");
+      }
+      if (!isValidHsnSac(text("ruleHsnSac"))) {
+        return fail("HSN/SAC must be 4, 6 or 8 digits. The app never guesses an HSN/SAC.");
+      }
+      if (text("ruleTaxRate") && parseRateToBasisPoints(text("ruleTaxRate")) === null) {
+        return fail("Rule tax rate must be a percent like 18 or 2.5, or blank for the default rate.");
+      }
+      await createTaxRule(shop.id, {
+        matchType: matchType as "product" | "collection" | "tag",
+        matchValue: text("ruleMatchValue"),
+        matchLabel: text("ruleMatchLabel"),
+        hsnSac: text("ruleHsnSac"),
+        taxRate: text("ruleTaxRate"),
+        hsnConfirmed: form.get("ruleHsnConfirmed") === "on",
+      });
+      return { saved: true, section: "gst" as const, error: null };
+    }
+    if (intent === "gst-rule-delete") {
+      await deleteTaxRule(shop.id, text("ruleId"));
+      return { saved: true, section: "gst" as const, error: null };
+    }
+    if (intent === "gst-override") {
+      const orderRef = text("overrideOrderRef");
+      if (!orderRef) return fail("Enter the Shopify order number (e.g. #1001).");
+      const customerGstin = text("overrideCustomerGstin").toUpperCase();
+      if (customerGstin && !validateGstin(customerGstin).valid) {
+        return fail(`Customer GSTIN: ${validateGstin(customerGstin).error}`);
+      }
+      const posState = text("overridePlaceOfSupplyStateCode");
+      if (posState && !gstStateByCode(posState)) {
+        return fail("Choose a valid place-of-supply state.");
+      }
+      if (posState && !text("overridePlaceOfSupplyReason")) {
+        return fail("A reason is required when you correct the place of supply.");
+      }
+      let orderId = orderRef;
+      let orderName = orderRef;
+      if (!orderRef.startsWith("gid://shopify/Order/")) {
+        const found = await fetchQueueOrders(admin, {
+          search: `name:${orderRef.replace(/^#/, "")}`,
+        }, 10);
+        const match = found.find(
+          (o) => o.name.replace(/^#/, "") === orderRef.replace(/^#/, ""),
+        );
+        if (!match) return fail(`Order ${orderRef} was not found in this shop.`);
+        orderId = match.id;
+        orderName = match.name;
+      }
+      const reverse = text("overrideReverseCharge");
+      await upsertGstOverride(shop.id, orderId, orderName, {
+        customerGstin,
+        placeOfSupplyStateCode: posState,
+        placeOfSupplyReason: text("overridePlaceOfSupplyReason"),
+        reverseCharge: reverse === "yes" ? true : reverse === "no" ? false : null,
+      });
+      return { saved: true, section: "gst" as const, error: null };
+    }
+    if (intent === "gst-override-delete") {
+      await deleteGstOverride(shop.id, text("overrideOrderId"));
+      return { saved: true, section: "gst" as const, error: null };
+    }
+    return fail("Unknown GST action.");
+  }
   // "Templates shown when printing" form: merge show/default choices
   // into the latest template settings, preserving everything Templates
   // saved (store details, library, theme) — and touch nothing else,
@@ -102,7 +263,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       where: { id: shop.id },
       data: { templateSettingsJson: JSON.stringify(settings) },
     });
-    return { saved: true, section: "templates" as const };
+    return { saved: true, section: "templates" as const, error: null };
   }
   // Other forms on this page (defaults + auto-print): only update the
   // fields the submitted form actually carries.
@@ -135,6 +296,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     section: form.has("autoPrintPaperSize")
       ? ("auto-print" as const)
       : ("defaults" as const),
+    error: null,
   };
 };
 
@@ -321,6 +483,195 @@ export default function SettingsPage() {
         </s-stack>
       </s-section>
 
+
+      <s-section
+        id="gst-settings"
+        heading="GST (India)"
+        subheading="Turn on GST to print tax invoices and credit notes with CGST/SGST, CGST/UTGST or IGST split, HSN/SAC per line and an HSN summary. Off = documents stay exactly as before."
+      >
+        <s-stack gap="base">
+          <s-banner tone="info" heading="What this does not do">
+            {GST_DISCLAIMER}
+          </s-banner>
+          {data.gstLegacyWarning ? (
+            <s-banner tone="warning" heading="Existing invoice prefix">
+              {data.gstLegacyWarning}
+            </s-banner>
+          ) : null}
+          {actionData?.section === "gst" && actionData.error ? (
+            <s-banner tone="critical" heading="GST settings not saved">
+              {actionData.error}
+            </s-banner>
+          ) : null}
+          {actionData?.saved && actionData.section === "gst" ? (
+            <s-banner tone="success" heading="GST settings saved">
+              New GST documents will use these settings. Already-issued
+              documents and numbers never change.
+            </s-banner>
+          ) : null}
+          <Form method="post">
+            <input type="hidden" name="intent" value="gst-settings" />
+            <s-stack gap="base">
+              <s-switch
+                label="Enable GST invoices and credit notes"
+                name="gstEnabled"
+                value="on"
+                {...checkedProp(data.gst.enabled)}
+              />
+              <s-grid gridTemplateColumns="repeat(auto-fit, minmax(220px, 1fr))" gap="base">
+                <s-text-field label="Legal name" name="gstLegalName" value={data.gst.legalName} details="As on your GST registration." />
+                <s-text-field label="GSTIN" name="gstin" value={data.gst.gstin} details="15 characters, check digit validated." />
+                <s-select label="Supplier state" name="gstStateCode" value={data.gst.stateCode}>
+                  <s-option value="">Choose state</s-option>
+                  {GST_STATES.map((state) => (
+                    <s-option key={state.code} value={state.code}>
+                      {state.code} — {state.name}
+                    </s-option>
+                  ))}
+                </s-select>
+              </s-grid>
+              <label>
+                <s-text type="strong">GST address</s-text>
+                <textarea
+                  name="gstAddress"
+                  defaultValue={data.gst.address}
+                  rows={3}
+                  style={{ width: "100%", marginTop: 6, padding: 8, border: "1px solid #c9cccf", borderRadius: 8, font: "inherit" }}
+                />
+              </label>
+              <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
+                <s-text-field label="Invoice series prefix" name="gstInvoiceSeriesPrefix" value={data.gst.invoiceSeriesPrefix} details="Letters, numbers, hyphens only. Full number max 16 characters, unique per financial year (Apr–Mar)." />
+                <s-text-field label="Invoice series start" name="gstInvoiceSeriesStart" value={String(data.gst.invoiceSeriesStart)} />
+                <s-text-field label="Credit note series prefix" name="gstCreditNoteSeriesPrefix" value={data.gst.creditNoteSeriesPrefix} details="Separate series from invoices." />
+                <s-text-field label="Credit note series start" name="gstCreditNoteSeriesStart" value={String(data.gst.creditNoteSeriesStart)} />
+                <s-text-field label="Default tax rate %" name="gstDefaultTaxRate" value={data.gst.defaultTaxRate} details="e.g. 18 or 2.5" />
+                <s-text-field label="Default HSN/SAC" name="gstDefaultHsnSac" value={data.gst.defaultHsnSac} details="4, 6 or 8 digits, confirmed by you. Blank = documents need a tax rule." />
+                <s-text-field label="Shipping tax rate %" name="gstShippingTaxRate" value={data.gst.shippingTaxRate} details="Blank = default rate." />
+                <s-text-field label="Shipping HSN/SAC" name="gstShippingHsnSac" value={data.gst.shippingHsnSac} details="Blank = default HSN/SAC." />
+                <s-text-field label="Customer GSTIN order attribute" name="gstCustomerGstinAttribute" value={data.gst.customerGstinAttribute} details="Order custom-attribute name that carries the customer GSTIN, e.g. GSTIN. Blank = manual entry only." />
+                <s-text-field label="Signature image URL (https)" name="gstSignatureImageUrl" value={data.gst.signatureImageUrl} details="Authorised signatory image shown on GST documents." />
+              </s-grid>
+              <s-switch
+                label="Tax payable on reverse charge by default"
+                name="gstReverseCharge"
+                value="on"
+                {...checkedProp(data.gst.reverseCharge)}
+              />
+              <s-switch
+                label="Show Rule 46(s) e-invoice declaration on invoices (only if your accountant says it applies)"
+                name="gstEInvoiceDeclaration"
+                value="on"
+                {...checkedProp(data.gst.showEInvoiceDeclaration)}
+              />
+              <s-button type="submit" variant="primary">
+                Save GST settings
+              </s-button>
+            </s-stack>
+          </Form>
+
+          <s-divider />
+          <s-stack gap="small-100">
+            <s-text type="strong">HSN/SAC tax rules</s-text>
+            <s-text color="subdued">
+              A rule applies only when you confirm its HSN/SAC — the app
+              never guesses one. Product rules win over collection rules,
+              which win over tag rules; otherwise the default rate/HSN
+              above is used. Match a product by product/variant ID or
+              SKU, a collection by collection ID, or a product/order tag.
+            </s-text>
+            {data.taxRules.length === 0 ? (
+              <s-text color="subdued">No tax rules yet.</s-text>
+            ) : (
+              data.taxRules.map((rule) => (
+                <div key={rule.id} style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between", padding: "6px 0", borderBottom: "1px solid #eceef1" }}>
+                  <s-text>
+                    {rule.matchType}: {rule.matchLabel || rule.matchValue} · HSN/SAC {rule.hsnSac}
+                    {rule.taxRate ? ` · ${rule.taxRate}%` : " · default rate"}
+                    {rule.hsnConfirmed ? " · confirmed" : " · NOT confirmed (not applied)"}
+                  </s-text>
+                  <Form method="post">
+                    <input type="hidden" name="intent" value="gst-rule-delete" />
+                    <input type="hidden" name="ruleId" value={rule.id} />
+                    <s-button type="submit" variant="tertiary">Delete rule</s-button>
+                  </Form>
+                </div>
+              ))
+            )}
+            <Form method="post">
+              <input type="hidden" name="intent" value="gst-rule-add" />
+              <s-stack gap="base">
+                <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
+                  <s-select label="Rule type" name="ruleMatchType" value="tag">
+                    <s-option value="product">Product (ID or SKU)</s-option>
+                    <s-option value="collection">Collection (ID)</s-option>
+                    <s-option value="tag">Tag</s-option>
+                  </s-select>
+                  <s-text-field label="Match value" name="ruleMatchValue" value="" details="Product/collection ID, SKU, or tag." />
+                  <s-text-field label="Label (optional)" name="ruleMatchLabel" value="" />
+                  <s-text-field label="HSN/SAC" name="ruleHsnSac" value="" details="4, 6 or 8 digits." />
+                  <s-text-field label="Tax rate %" name="ruleTaxRate" value="" details="Blank = default rate." />
+                </s-grid>
+                <s-checkbox
+                  label="I confirm this HSN/SAC is correct for these products"
+                  name="ruleHsnConfirmed"
+                  value="on"
+                />
+                <s-button type="submit" variant="secondary">Add tax rule</s-button>
+              </s-stack>
+            </Form>
+          </s-stack>
+
+          <s-divider />
+          <s-stack gap="small-100">
+            <s-text type="strong">Per-order GST correction</s-text>
+            <s-text color="subdued">
+              Enter a customer GSTIN manually for one order, or correct
+              its place of supply (a reason is recorded and shown on the
+              document). Applies to the next print/export of that order;
+              already-issued snapshots never change.
+            </s-text>
+            {data.gstOverrides.map((row) => (
+              <div key={row.orderId} style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "center", justifyContent: "space-between", padding: "6px 0", borderBottom: "1px solid #eceef1" }}>
+                <s-text>
+                  {row.orderName || row.orderId}
+                  {row.customerGstin ? ` · GSTIN ${row.customerGstin}` : ""}
+                  {row.placeOfSupplyStateCode ? ` · place of supply ${row.placeOfSupplyStateCode} (${row.placeOfSupplyReason})` : ""}
+                  {row.reverseCharge !== null ? ` · reverse charge ${row.reverseCharge ? "yes" : "no"}` : ""}
+                </s-text>
+                <Form method="post">
+                  <input type="hidden" name="intent" value="gst-override-delete" />
+                  <input type="hidden" name="overrideOrderId" value={row.orderId} />
+                  <s-button type="submit" variant="tertiary">Remove correction</s-button>
+                </Form>
+              </div>
+            ))}
+            <Form method="post">
+              <input type="hidden" name="intent" value="gst-override" />
+              <s-stack gap="base">
+                <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
+                  <s-text-field label="Order number" name="overrideOrderRef" value="" details="e.g. #1001" />
+                  <s-text-field label="Customer GSTIN" name="overrideCustomerGstin" value="" details="Blank = use order attribute / B2C." />
+                  <s-select label="Place of supply (correction)" name="overridePlaceOfSupplyStateCode" value="">
+                    <s-option value="">Use shipping state</s-option>
+                    {GST_STATES.map((state) => (
+                      <s-option key={state.code} value={state.code}>
+                        {state.code} — {state.name}
+                      </s-option>
+                    ))}
+                  </s-select>
+                  <s-text-field label="Correction reason" name="overridePlaceOfSupplyReason" value="" details="Required when correcting place of supply." />
+                  <s-select label="Reverse charge" name="overrideReverseCharge" value="">
+                    <s-option value="">Use GST setting</s-option>
+                    <s-option value="yes">Yes</s-option>
+                    <s-option value="no">No</s-option>
+                  </s-select>
+                </s-grid>
+                <s-button type="submit" variant="secondary">Save order correction</s-button>
+              </s-stack>
+            </Form>
+          </s-stack>
+        </s-stack>
+      </s-section>
 
       <s-section
         id="templates-shown-when-printing"

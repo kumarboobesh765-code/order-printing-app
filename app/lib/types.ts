@@ -113,6 +113,11 @@ export interface PrintLineItem {
   locationName?: string | null;
   unitPrice: string; // decimal string in order currency
   lineTotal: string;
+  /** GST tax-rule matching (full order query only). */
+  productId?: string | null;
+  variantId?: string | null;
+  productTags?: string[];
+  collectionIds?: string[];
 }
 
 export interface PrintFulfilment {
@@ -156,6 +161,24 @@ export interface PrintOrder {
   isDraft?: boolean; // draft order (name like #D14, no fulfilments/refunds)
   draftStatus?: string | null; // OPEN | INVOICE_SENT | COMPLETED
   invoiceNumber?: string | null; // assigned custom number, when configured
+  /** GST credit-note numbers by Shopify refund GID (separate series). */
+  creditNoteNumbers?: Record<string, string>;
+  /** Shopify order custom attributes (cart/checkout attributes). */
+  customAttributes?: Array<{ key: string; value: string }>;
+  shippingStateCode?: string | null; // GST state code, e.g. "29"
+  shippingStateName?: string | null;
+  billingStateCode?: string | null;
+  billingStateName?: string | null;
+  /** Confirmed/unconfirmed GST rules loaded for this shop at issue
+   *  time; snapshotted with the issued document. */
+  gstRules?: GstTaxRule[];
+  /** Merchant's per-order GST correction, when recorded. */
+  gstOverride?: GstOrderOverride | null;
+  /** GST document issue date (ISO), set when numbers are allocated;
+   *  snapshotted so reprints keep the issued date. */
+  gstIssuedAt?: string | null;
+  /** Original GST invoice issue date (credit notes, Rule 53). */
+  gstInvoiceIssuedAt?: string | null;
   amountPaid?: string; // total received (receipt); decimal string
   amountOutstanding?: string; // balance still due (receipt); decimal string
   // Shopify semantics: subtotal is AFTER line discounts (discounted line
@@ -216,6 +239,82 @@ export interface SavedCustomTemplate {
 /** Which library template is currently applied per document type. */
 export type ActiveTemplateIds = Partial<Record<DocumentType, string>>;
 
+
+/** GST (India) settings — Phase 4. Stored inside
+ *  templateSettingsJson like the other store details; disabled by
+ *  default so non-GST shops render exactly as before. The app does
+ *  not file GST returns or create government e-invoices. */
+export interface GstSettings {
+  enabled: boolean;
+  legalName: string;
+  address: string;
+  gstin: string;
+  /** Supplier GST state code, e.g. "29" for Karnataka. */
+  stateCode: string;
+  invoiceSeriesPrefix: string;
+  invoiceSeriesStart: number;
+  creditNoteSeriesPrefix: string;
+  creditNoteSeriesStart: number;
+  /** https URL of the authorised signatory image. */
+  signatureImageUrl: string;
+  /** Default GST rate as a percent string, e.g. "18" or "2.5". */
+  defaultTaxRate: string;
+  /** Default HSN (goods) / SAC (services) the merchant confirmed. */
+  defaultHsnSac: string;
+  /** Shipping rate/HSN-SAC; blank rate = default rate, blank code =
+   *  default HSN/SAC. */
+  shippingTaxRate: string;
+  shippingHsnSac: string;
+  /** Order custom-attribute name carrying the customer GSTIN. */
+  customerGstinAttribute: string;
+  reverseCharge: boolean;
+  /** Show the Rule 46(s) declaration (turnover above the e-invoice
+   *  threshold but not required to issue e-invoices). */
+  showEInvoiceDeclaration: boolean;
+}
+
+export const DEFAULT_GST_SETTINGS: GstSettings = {
+  enabled: false,
+  legalName: "",
+  address: "",
+  gstin: "",
+  stateCode: "",
+  invoiceSeriesPrefix: "INV-",
+  invoiceSeriesStart: 1,
+  creditNoteSeriesPrefix: "CN-",
+  creditNoteSeriesStart: 1,
+  signatureImageUrl: "",
+  defaultTaxRate: "18",
+  defaultHsnSac: "",
+  shippingTaxRate: "",
+  shippingHsnSac: "",
+  customerGstinAttribute: "",
+  reverseCharge: false,
+  showEInvoiceDeclaration: false,
+};
+
+/** One merchant GST tax rule. A rule is applied only when
+ *  `hsnConfirmed` is true — the app never guesses an HSN/SAC. */
+export interface GstTaxRule {
+  id?: string;
+  matchType: "product" | "collection" | "tag";
+  /** Product/collection GID, or a product/order tag. */
+  matchValue: string;
+  matchLabel?: string;
+  hsnSac: string;
+  /** GST rate percent string; blank = shop default rate. */
+  taxRate: string;
+  hsnConfirmed: boolean;
+}
+
+/** Merchant-recorded per-order GST correction (shop-scoped row). */
+export interface GstOrderOverride {
+  customerGstin: string;
+  placeOfSupplyStateCode: string;
+  placeOfSupplyReason: string;
+  reverseCharge: boolean | null;
+}
+
 export interface TemplateSettings {
   /** Gallery design applied to built-in documents (all document types). */
   designTheme: DesignThemeId;
@@ -262,6 +361,7 @@ export interface TemplateSettings {
   /** Pick-list line order: by SKU, by product name, or grouped by
    *  fulfilment location then SKU. */
   pickListSort: "sku" | "name" | "location";
+  gst: GstSettings;
 }
 
 export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
@@ -292,6 +392,7 @@ export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
   invoiceNumberStart: 1,
   bankDetails: "",
   pickListSort: "sku",
+  gst: { ...DEFAULT_GST_SETTINGS },
 };
 
 export interface PrintOptions {

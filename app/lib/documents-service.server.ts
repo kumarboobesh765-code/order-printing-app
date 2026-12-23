@@ -168,7 +168,11 @@ export async function processPdfJob(payload: PdfJobPayload): Promise<void> {
               templateId: d.templateId,
               templateName: d.templateName, status: "ready", fileKey: key, fileName: name,
               snapshotId: issuedRefs[i]?.snapshotId ?? null,
-              number: d.documentType === "invoice" ? (orders.find((o) => o.id === d.orderId)?.invoiceNumber ?? null) : null,
+              number: d.documentType === "invoice"
+                ? (orders.find((o) => o.id === d.orderId)?.invoiceNumber ?? null)
+                : d.documentType === "credit_note" && d.refundId
+                  ? (orders.find((o) => o.id === d.orderId)?.creditNoteNumbers?.[d.refundId] ?? null)
+                  : null,
               fileSize: pdf.length, idempotencyKey: childKey, expiresAt },
             update: { status: "ready", fileKey: key, fileSize: pdf.length, expiresAt,
               snapshotId: issuedRefs[i]?.snapshotId ?? null } });

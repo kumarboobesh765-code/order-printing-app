@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8" /><title>B2B: customer GSTIN from order attribute</title><style>
+    @page { size: A4; margin: 14mm; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #16181d; font-size: 13px; line-height: 1.45; margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .doc { page-break-after: always; break-after: page; padding: 4px 2px; }
+    .doc:last-child { page-break-after: auto; break-after: auto; }
+    .doc-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; border-bottom: 3px solid #111827; padding-bottom: 12px; margin-bottom: 14px; }
+    .store-block { min-width: 0; }
+    .logo { max-height: 52px; max-width: 190px; object-fit: contain; display: block; margin-bottom: 6px; }
+    .store { font-size: 1.35em; font-weight: 800; letter-spacing: -0.01em; line-height: 1.2; }
+    .tax-number { font-weight: 700; color: #16181d; }
+    .doc-title { text-align: right; flex-shrink: 0; }
+    .doc-title h1 { margin: 0 0 2px; font-size: 1.55em; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: #111827; line-height: 1.15; }
+    .order-name { font-size: 1.25em; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .doc-subtitle { display: inline-block; margin-top: 4px; padding: 2px 8px; border: 1px solid #d4d7dd; border-radius: 999px; font-size: 0.85em; font-weight: 600; color: #3f444d; }
+    .muted { color: #5c6270; font-size: 0.92em; }
+    .cod { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; background: #111827; color: #fff; border-left: 8px solid #111827; border-radius: 6px; padding: 12px 16px; margin: 12px 0 14px; text-align: center; }
+    .cod-label { font-weight: 800; font-size: 1.15em; letter-spacing: 0.08em; }
+    .cod-amount { font-weight: 900; font-size: 1.9em; line-height: 1; letter-spacing: 0.01em; font-variant-numeric: tabular-nums; }
+    .prepaid { background: #eef7ee; color: #1e5c2e; border: 1px solid #bfe0c6; border-radius: 6px; font-weight: 700; font-size: 0.95em; text-align: center; padding: 7px 12px; margin: 12px 0 14px; letter-spacing: 0.03em; }
+    .addresses { display: flex; gap: 14px; margin-bottom: 14px; }
+    .address { flex: 1 1 0; min-width: 0; border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; background: #fbfcfd; overflow-wrap: break-word; }
+    .address-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: #111827; margin-bottom: 4px; }
+    .address-name { font-weight: 700; }
+    table.items { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-variant-numeric: tabular-nums; }
+    table.items thead th { background: #f1f3f6; border-bottom: 2px solid #111827; padding: 7px 8px; text-align: left; font-size: 0.78em; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: #3f444d; }
+    table.items tbody td { border-bottom: 1px solid #e6e8ed; padding: 8px; text-align: left; vertical-align: top; }
+    table.items tbody tr:nth-child(even) td { background: #fafbfc; }
+    .item-title { font-weight: 650; }
+    .sku { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.88em; color: #3f444d; white-space: nowrap; }
+    .num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .qty { font-weight: 800; font-size: 1.05em; }
+    .line-total { font-weight: 700; }
+    .check { width: 26px; font-size: 1.15em; line-height: 1.2; }
+    .totals-wrap { display: flex; justify-content: flex-end; margin-top: 4px; }
+    table.totals { width: 320px; max-width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    table.totals td { padding: 5px 8px; color: #3f444d; }
+    table.totals tr.discount td { color: #1e7a34; font-weight: 600; }
+    table.totals tr.memo td { color: #8a909c; font-style: italic; font-size: 0.92em; }
+    table.totals tr.grand td { font-weight: 900; font-size: 1.22em; color: #16181d; border-top: 2px solid #111827; background: #f7f8fa; padding-top: 8px; padding-bottom: 8px; }
+    table.totals tr.grand td.num { color: #111827; }
+    .units-line { color: #5c6270; font-size: 0.92em; margin: 2px 0 10px; }
+    .note { border: 1px dashed #b9bec9; border-left: 4px solid #111827; border-radius: 6px; padding: 9px 12px; margin: 12px 0; background: #fffdf5; overflow-wrap: break-word; }
+    .note-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: #5c6270; margin-bottom: 2px; }
+    .doc-footer { margin-top: 18px; padding-top: 12px; border-top: 1px solid #e1e4ea; text-align: center; }
+    .codes { display: flex; justify-content: center; align-items: flex-start; gap: 28px; margin-bottom: 8px; }
+    .code-block { text-align: center; }
+    .barcode-value { font-size: 0.85em; letter-spacing: 2px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .footer-text { font-weight: 600; margin-bottom: 2px; overflow-wrap: break-word; }
+    .printed-with { color: #8a909c; font-size: 0.8em; }
+    .doc-number { font-weight: 700; font-variant-numeric: tabular-nums; color: #3f444d; }
+    .refund-banner { background: #fdf3e7; color: #8a4b08; border: 1px solid #f0d3ae; border-radius: 6px; font-weight: 800; font-size: 1.05em; text-align: center; padding: 9px 12px; margin: 12px 0 14px; letter-spacing: 0.03em; }
+    .pick-image { width: 52px; }
+    .item-image { width: 44px; height: 44px; object-fit: cover; border: 1px solid #e1e4ea; border-radius: 6px; display: block; }
+    .pick-image-empty { color: #8a909c; font-size: 0.78em; }
+    .pick-barcode { width: 132px; }
+    .item-barcode .barcode { max-width: 124px; height: auto; }
+    .item-barcode .barcode-value { letter-spacing: 1px; font-size: 0.78em; }
+    .pick-location { color: #3f444d; font-weight: 650; font-size: 0.9em; }
+    .signature-row { display: flex; gap: 24px; flex-wrap: wrap; margin: 26px 0 8px; color: #3f444d; font-size: 0.92em; }
+    .signature-row > div { flex: 1 1 150px; }
+    .signature-line { display: block; border-bottom: 1px solid #8a909c; height: 30px; }
+    table.items thead { display: table-header-group; }
+    table.items tr { break-inside: avoid; page-break-inside: avoid; }
+    .bank-details { border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; margin: 12px 0; background: #fbfcfd; overflow-wrap: break-word; font-variant-numeric: tabular-nums; }
+    .bank-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: #111827; margin-bottom: 4px; }
+    .gst-block { margin: 10px 0; }
+    .gst-review { border: 2px solid #b42318; background: #fef3f2; color: #7a271a; border-radius: 8px; padding: 10px 12px; margin: 10px 0; }
+    .gst-review ul { margin: 6px 0 0; padding-left: 18px; }
+    .gst-meta { display: flex; gap: 14px; flex-wrap: wrap; margin: 10px 0; }
+    .gst-meta > div { flex: 1 1 240px; border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; background: #fbfcfd; overflow-wrap: break-word; }
+    .gst-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: #111827; }
+    .gst-words { margin: 10px 0; }
+    .gst-summary-title { font-weight: 800; margin: 14px 0 4px; }
+    .gst-sign { margin: 22px 0 8px; text-align: right; }
+    .gst-signature { max-height: 56px; max-width: 200px; object-fit: contain; display: block; margin-left: auto; }
+    .gst-disclaimer { color: #5c6270; font-size: 0.85em; margin-top: 12px; }
+    .no-print { margin: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .no-print button { font-size: 15px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 8px; background: #111827; color: #fff; cursor: pointer; }
+    @media print { .no-print { display: none; } }
+    
+    body.paper-a5 .doc, body.paper-thermal_4x6 .doc, body.paper-label_3x5 .doc, body.paper-receipt_80mm .doc, body.paper-receipt_roll .doc, body.paper-thermal_58mm .doc { padding: 0; }
+    body.paper-a5 .doc-header, body.paper-thermal_4x6 .doc-header, body.paper-label_3x5 .doc-header, body.paper-receipt_80mm .doc-header, body.paper-receipt_roll .doc-header, body.paper-thermal_58mm .doc-header { gap: 10px; padding-bottom: 7px; margin-bottom: 8px; border-bottom-width: 2px; }
+    body.paper-a5 .logo, body.paper-thermal_4x6 .logo, body.paper-label_3x5 .logo, body.paper-receipt_80mm .logo, body.paper-receipt_roll .logo, body.paper-thermal_58mm .logo { max-height: 30px; max-width: 110px; margin-bottom: 3px; }
+    body.paper-a5 .store, body.paper-thermal_4x6 .store, body.paper-label_3x5 .store, body.paper-receipt_80mm .store, body.paper-receipt_roll .store, body.paper-thermal_58mm .store { font-size: 1.1em; }
+    body.paper-a5 .doc-title h1, body.paper-thermal_4x6 .doc-title h1, body.paper-label_3x5 .doc-title h1, body.paper-receipt_80mm .doc-title h1, body.paper-receipt_roll .doc-title h1, body.paper-thermal_58mm .doc-title h1 { font-size: 1.15em; }
+    body.paper-a5 .order-name, body.paper-thermal_4x6 .order-name, body.paper-label_3x5 .order-name, body.paper-receipt_80mm .order-name, body.paper-receipt_roll .order-name, body.paper-thermal_58mm .order-name { font-size: 1.1em; }
+    body.paper-a5 .cod, body.paper-thermal_4x6 .cod, body.paper-label_3x5 .cod, body.paper-receipt_80mm .cod, body.paper-receipt_roll .cod, body.paper-thermal_58mm .cod { padding: 8px; gap: 8px; margin: 8px 0; border-left-width: 5px; }
+    body.paper-a5 .cod-amount, body.paper-thermal_4x6 .cod-amount, body.paper-label_3x5 .cod-amount, body.paper-receipt_80mm .cod-amount, body.paper-receipt_roll .cod-amount, body.paper-thermal_58mm .cod-amount { font-size: 1.6em; }
+    body.paper-a5 .prepaid, body.paper-thermal_4x6 .prepaid, body.paper-label_3x5 .prepaid, body.paper-receipt_80mm .prepaid, body.paper-receipt_roll .prepaid, body.paper-thermal_58mm .prepaid { padding: 5px 8px; margin: 8px 0; }
+    body.paper-a5 .addresses, body.paper-thermal_4x6 .addresses, body.paper-label_3x5 .addresses, body.paper-receipt_80mm .addresses, body.paper-receipt_roll .addresses, body.paper-thermal_58mm .addresses { flex-direction: column; gap: 8px; margin-bottom: 8px; }
+    body.paper-a5 .address, body.paper-thermal_4x6 .address, body.paper-label_3x5 .address, body.paper-receipt_80mm .address, body.paper-receipt_roll .address, body.paper-thermal_58mm .address { padding: 7px 9px; }
+    body.paper-a5 table.items thead th, body.paper-thermal_4x6 table.items thead th, body.paper-label_3x5 table.items thead th, body.paper-receipt_80mm table.items thead th, body.paper-receipt_roll table.items thead th, body.paper-thermal_58mm table.items thead th { padding: 5px 5px; }
+    body.paper-a5 table.items tbody td, body.paper-thermal_4x6 table.items tbody td, body.paper-label_3x5 table.items tbody td, body.paper-receipt_80mm table.items tbody td, body.paper-receipt_roll table.items tbody td, body.paper-thermal_58mm table.items tbody td { padding: 5px; }
+    body.paper-a5 .sku, body.paper-thermal_4x6 .sku, body.paper-label_3x5 .sku, body.paper-receipt_80mm .sku, body.paper-receipt_roll .sku, body.paper-thermal_58mm .sku { white-space: normal; overflow-wrap: anywhere; }
+    body.paper-a5 table.totals, body.paper-thermal_4x6 table.totals, body.paper-label_3x5 table.totals, body.paper-receipt_80mm table.totals, body.paper-receipt_roll table.totals, body.paper-thermal_58mm table.totals { width: 100%; }
+    body.paper-a5 .codes, body.paper-thermal_4x6 .codes, body.paper-label_3x5 .codes, body.paper-receipt_80mm .codes, body.paper-receipt_roll .codes, body.paper-thermal_58mm .codes { gap: 14px; }
+    body.paper-a5 .barcode, body.paper-thermal_4x6 .barcode, body.paper-label_3x5 .barcode, body.paper-receipt_80mm .barcode, body.paper-receipt_roll .barcode, body.paper-thermal_58mm .barcode { max-width: 58mm; height: auto; }
+    body.paper-a5 .qr, body.paper-thermal_4x6 .qr, body.paper-label_3x5 .qr, body.paper-receipt_80mm .qr, body.paper-receipt_roll .qr, body.paper-thermal_58mm .qr { width: 56px; height: 56px; }
+    body.paper-a5 .doc-footer, body.paper-thermal_4x6 .doc-footer, body.paper-label_3x5 .doc-footer, body.paper-receipt_80mm .doc-footer, body.paper-receipt_roll .doc-footer, body.paper-thermal_58mm .doc-footer { margin-top: 10px; padding-top: 8px; }
+    /* 58mm is the narrowest roll: stack the header, shrink codes so
+       nothing clips off the printable width. */
+    body.paper-thermal_58mm .doc-header { flex-direction: column; gap: 4px; }
+    body.paper-thermal_58mm .doc-title { text-align: left; }
+    body.paper-thermal_58mm .cod-amount { font-size: 1.35em; }
+    body.paper-thermal_58mm .barcode { max-width: 42mm; }
+    body.paper-thermal_58mm .qr { width: 44px; height: 44px; }
+    body.paper-thermal_58mm .codes { gap: 8px; flex-wrap: wrap; }
+    body.paper-label_3x5 .barcode { max-width: 50mm; }
+    body.paper-a5 .addresses { flex-direction: row; }
+  
+    .doc.theme-classic:not(.doc-custom) .doc-header { border-bottom-color: #111827; }
+    .doc.theme-classic:not(.doc-custom) .doc-title h1 { color: #111827; }
+    .doc.theme-classic:not(.doc-custom) .cod { border-left-color: #111827; }
+    .doc.theme-classic:not(.doc-custom) .address-label { color: #111827; }
+    .doc.theme-classic:not(.doc-custom) table.items thead th { border-bottom-color: #111827; }
+    .doc.theme-classic:not(.doc-custom) table.totals tr.grand td { border-top-color: #111827; }
+    .doc.theme-classic:not(.doc-custom) table.totals tr.grand td.num { color: #111827; }
+    .doc.theme-classic:not(.doc-custom) .note { border-left-color: #111827; }
+    .doc.theme-classic:not(.doc-custom) .bank-label { color: #111827; }
+    
+    .doc.theme-classic:not(.doc-custom) .doc-header { border-bottom: 3px solid #111827; }
+    .doc.theme-classic:not(.doc-custom) .doc-title h1 { color: #111827; }
+    .doc.theme-classic:not(.doc-custom) table.items thead th { border-bottom: 2px solid #111827; }
+    .doc.theme-classic:not(.doc-custom) table.totals tr.grand td { border-top: 2px solid #111827; }
+.doc.theme-modern:not(.doc-custom) .doc-header { border-bottom-color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) .doc-title h1 { color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) .cod { border-left-color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) .address-label { color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) table.items thead th { border-bottom-color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) table.totals tr.grand td { border-top-color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) table.totals tr.grand td.num { color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) .note { border-left-color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) .bank-label { color: #2563eb; }
+    
+    .doc.theme-modern:not(.doc-custom) { font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #1f2430; }
+    .doc.theme-modern:not(.doc-custom) .doc-header { border-bottom: 0; background: #f4f7fe; border-radius: 14px; padding: 16px 18px; }
+    .doc.theme-modern:not(.doc-custom) .doc-title h1 { letter-spacing: 0.01em; text-transform: none; font-weight: 750; }
+    .doc.theme-modern:not(.doc-custom) .doc-subtitle { background: #fff; border-color: #dbe4f5; }
+    .doc.theme-modern:not(.doc-custom) .cod { border-radius: 14px; border-left: 0; background: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) .prepaid { border-radius: 999px; }
+    .doc.theme-modern:not(.doc-custom) .address { border: 0; background: #f7f8fa; border-radius: 12px; padding: 12px 14px; }
+    .doc.theme-modern:not(.doc-custom) table.items thead th { background: transparent; border-bottom: 1px solid #dbe4f5; color: #2563eb; }
+    .doc.theme-modern:not(.doc-custom) table.items tbody td { border-bottom: 1px solid #eef1f6; }
+    .doc.theme-modern:not(.doc-custom) table.items tbody tr:nth-child(even) td { background: transparent; }
+    .doc.theme-modern:not(.doc-custom) table.totals tr.grand td { background: #f4f7fe; border-top: 0; border-radius: 8px; }
+    .doc.theme-modern:not(.doc-custom) .note { border: 0; border-radius: 12px; background: #fff8e6; }
+    .doc.theme-modern:not(.doc-custom) .bank-details { border: 0; border-radius: 12px; background: #f7f8fa; }
+    .doc.theme-modern:not(.doc-custom) .refund-banner { border: 0; border-radius: 999px; }
+    .doc.theme-modern:not(.doc-custom) .doc-footer { border-top: 1px solid #eef1f6; }
+.doc.theme-bold:not(.doc-custom) .doc-header { border-bottom-color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) .doc-title h1 { color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) .cod { border-left-color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) .address-label { color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) table.items thead th { border-bottom-color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) table.totals tr.grand td { border-top-color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) table.totals tr.grand td.num { color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) .note { border-left-color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) .bank-label { color: #b91c1c; }
+    
+    .doc.theme-bold:not(.doc-custom) { font-family: "Archivo", "Helvetica Neue", Arial, Helvetica, sans-serif; }
+    .doc.theme-bold:not(.doc-custom) .doc-header { background: #111827; color: #fff; border-bottom: 6px solid #b91c1c; border-radius: 4px; padding: 16px 18px; }
+    .doc.theme-bold:not(.doc-custom) .doc-header .muted { color: #c9ced8; }
+    .doc.theme-bold:not(.doc-custom) .doc-header .tax-number { color: #fff; }
+    .doc.theme-bold:not(.doc-custom) .store { text-transform: uppercase; letter-spacing: 0.03em; font-size: 1.5em; }
+    .doc.theme-bold:not(.doc-custom) .doc-title h1 { color: #fff; font-size: 1.9em; letter-spacing: 0.08em; }
+    .doc.theme-bold:not(.doc-custom) .order-name { font-size: 1.45em; }
+    .doc.theme-bold:not(.doc-custom) .doc-subtitle { background: #b91c1c; border-color: #b91c1c; color: #fff; border-radius: 3px; text-transform: uppercase; }
+    .doc.theme-bold:not(.doc-custom) .cod { border-radius: 3px; border-left: 0; background: #b91c1c; padding: 16px; }
+    .doc.theme-bold:not(.doc-custom) .cod-amount { font-size: 2.3em; }
+    .doc.theme-bold:not(.doc-custom) .address { border: 2px solid #111827; border-radius: 3px; background: #fff; }
+    .doc.theme-bold:not(.doc-custom) .address-label { color: #b91c1c; }
+    .doc.theme-bold:not(.doc-custom) table.items thead th { background: #111827; color: #fff; border-bottom: 0; }
+    .doc.theme-bold:not(.doc-custom) table.items tbody td { border-bottom: 2px solid #e6e8ed; }
+    .doc.theme-bold:not(.doc-custom) .qty { font-size: 1.25em; }
+    .doc.theme-bold:not(.doc-custom) table.totals tr.grand td { background: #111827; color: #fff; border-top: 0; }
+    .doc.theme-bold:not(.doc-custom) table.totals tr.grand td.num { color: #fff; }
+    .doc.theme-bold:not(.doc-custom) .note { border: 2px solid #b91c1c; border-radius: 3px; background: #fff5f5; }
+    .doc.theme-bold:not(.doc-custom) .bank-details { border: 2px solid #111827; border-radius: 3px; }
+    .doc.theme-bold:not(.doc-custom) .refund-banner { border: 2px solid #b91c1c; border-radius: 3px; text-transform: uppercase; }
+    .doc.theme-bold:not(.doc-custom) .doc-footer { border-top: 3px solid #111827; }
+.doc.theme-compact_thermal:not(.doc-custom) .doc-header { border-bottom-color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) .doc-title h1 { color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) .cod { border-left-color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) .address-label { color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.items thead th { border-bottom-color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.totals tr.grand td { border-top-color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.totals tr.grand td.num { color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) .note { border-left-color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) .bank-label { color: #111111; }
+    
+    .doc.theme-compact_thermal:not(.doc-custom) { font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; line-height: 1.35; }
+    .doc.theme-compact_thermal:not(.doc-custom) .doc-header { border-bottom: 2px dashed #111111; padding-bottom: 8px; margin-bottom: 8px; gap: 12px; }
+    .doc.theme-compact_thermal:not(.doc-custom) .store { font-size: 1.15em; text-transform: uppercase; }
+    .doc.theme-compact_thermal:not(.doc-custom) .doc-title h1 { color: #111111; font-size: 1.25em; letter-spacing: 0.12em; }
+    .doc.theme-compact_thermal:not(.doc-custom) .logo { max-height: 34px; max-width: 130px; }
+    .doc.theme-compact_thermal:not(.doc-custom) .cod { background: #fff; color: #111111; border: 2px solid #111111; border-radius: 0; padding: 8px; margin: 8px 0; }
+    .doc.theme-compact_thermal:not(.doc-custom) .cod-amount { font-size: 1.7em; }
+    .doc.theme-compact_thermal:not(.doc-custom) .prepaid { background: #fff; color: #111111; border: 1px dashed #111111; border-radius: 0; padding: 5px 8px; margin: 8px 0; }
+    .doc.theme-compact_thermal:not(.doc-custom) .addresses { gap: 8px; margin-bottom: 8px; }
+    .doc.theme-compact_thermal:not(.doc-custom) .address { border: 0; border-top: 1px dashed #999; border-radius: 0; background: transparent; padding: 6px 0 0; }
+    .doc.theme-compact_thermal:not(.doc-custom) .address-label { color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.items thead th { background: transparent; border-bottom: 2px dashed #111111; padding: 4px 4px; color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.items tbody td { border-bottom: 1px dotted #bbb; padding: 4px; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.items tbody tr:nth-child(even) td { background: transparent; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.totals td { padding: 3px 4px; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.totals tr.grand td { background: transparent; border-top: 2px dashed #111111; color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) table.totals tr.grand td.num { color: #111111; }
+    .doc.theme-compact_thermal:not(.doc-custom) .note { border: 1px dashed #111111; border-radius: 0; background: transparent; padding: 7px 9px; margin: 8px 0; }
+    .doc.theme-compact_thermal:not(.doc-custom) .bank-details { border: 1px dashed #111111; border-radius: 0; background: transparent; padding: 7px 9px; margin: 8px 0; }
+    .doc.theme-compact_thermal:not(.doc-custom) .refund-banner { background: #fff; color: #111111; border: 2px solid #111111; border-radius: 0; padding: 7px 9px; margin: 8px 0; }
+    .doc.theme-compact_thermal:not(.doc-custom) .doc-footer { border-top: 2px dashed #111111; margin-top: 10px; padding-top: 8px; }
+    .doc.theme-compact_thermal:not(.doc-custom) .barcode { max-width: 52mm; height: auto; }
+    .doc.theme-compact_thermal:not(.doc-custom) .qr { width: 52px; height: 52px; }
+.doc.theme-elegant:not(.doc-custom) .doc-header { border-bottom-color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .doc-title h1 { color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .cod { border-left-color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .address-label { color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) table.items thead th { border-bottom-color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) table.totals tr.grand td { border-top-color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) table.totals tr.grand td.num { color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .note { border-left-color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .bank-label { color: #7c5c2e; }
+    
+    .doc.theme-elegant:not(.doc-custom) { font-family: Georgia, "Times New Roman", "Nimbus Roman", serif; color: #2b2620; }
+    .doc.theme-elegant:not(.doc-custom) .doc-header { flex-direction: column; align-items: center; text-align: center; gap: 6px; border-bottom: 4px double #7c5c2e; padding-bottom: 14px; }
+    .doc.theme-elegant:not(.doc-custom) .store-block { text-align: center; }
+    .doc.theme-elegant:not(.doc-custom) .logo { margin: 0 auto 6px; }
+    .doc.theme-elegant:not(.doc-custom) .store { font-size: 1.7em; font-weight: 600; letter-spacing: 0.06em; }
+    .doc.theme-elegant:not(.doc-custom) .doc-title { text-align: center; }
+    .doc.theme-elegant:not(.doc-custom) .doc-title h1 { color: #7c5c2e; font-weight: 600; letter-spacing: 0.28em; font-size: 1.3em; }
+    .doc.theme-elegant:not(.doc-custom) .order-name { font-weight: 600; }
+    .doc.theme-elegant:not(.doc-custom) .doc-subtitle { border-color: #7c5c2e; color: #7c5c2e; background: transparent; }
+    .doc.theme-elegant:not(.doc-custom) .cod { background: transparent; color: #2b2620; border: 1px solid #7c5c2e; border-left: 1px solid #7c5c2e; border-radius: 2px; }
+    .doc.theme-elegant:not(.doc-custom) .cod-label { letter-spacing: 0.2em; color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .prepaid { background: transparent; border: 1px solid #cfe0cf; color: #3d5c3d; border-radius: 2px; }
+    .doc.theme-elegant:not(.doc-custom) .address { border: 0; background: transparent; padding: 4px 0; }
+    .doc.theme-elegant:not(.doc-custom) .address-label { color: #7c5c2e; letter-spacing: 0.22em; }
+    .doc.theme-elegant:not(.doc-custom) table.items thead th { background: transparent; border-bottom: 1px solid #7c5c2e; color: #7c5c2e; letter-spacing: 0.14em; }
+    .doc.theme-elegant:not(.doc-custom) table.items tbody td { border-bottom: 1px solid #ece5d8; }
+    .doc.theme-elegant:not(.doc-custom) table.items tbody tr:nth-child(even) td { background: transparent; }
+    .doc.theme-elegant:not(.doc-custom) .item-title { font-weight: 600; }
+    .doc.theme-elegant:not(.doc-custom) table.totals tr.grand td { background: transparent; border-top: 4px double #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) table.totals tr.grand td.num { color: #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .note { border: 1px solid #e3d9c6; border-left: 1px solid #7c5c2e; border-radius: 2px; background: #fdfaf3; }
+    .doc.theme-elegant:not(.doc-custom) .bank-details { border: 1px solid #e3d9c6; border-radius: 2px; background: #fdfaf3; }
+    .doc.theme-elegant:not(.doc-custom) .bank-label { color: #7c5c2e; letter-spacing: 0.22em; }
+    .doc.theme-elegant:not(.doc-custom) .refund-banner { background: #fdfaf3; border: 1px solid #7c5c2e; color: #7c5c2e; border-radius: 2px; }
+    .doc.theme-elegant:not(.doc-custom) .doc-footer { border-top: 4px double #7c5c2e; }
+    .doc.theme-elegant:not(.doc-custom) .footer-text { font-style: italic; font-weight: 500; }
+   body { padding: 24px; }</style></head><body class="paper-a4"><!-- B2B: customer GSTIN from order attribute. Sample data only. --><section class="doc doc-invoice theme-classic tpl-scope-builtin-invoice-classic-2ks3xb" data-template-id="builtin:invoice:classic" data-template-name="Invoice — Classic">
+    <header class="doc-header">
+    <div class="store-block">
+      
+      <div class="store">Acme Textiles Pvt Ltd</div>
+      <div class="muted">12 MG Road</div><div class="muted">Bengaluru, Karnataka 560001</div>
+      <div class="muted tax-line">GSTIN: <span class="tax-number">29ABCDE1234F1ZW</span></div>
+    </div>
+    <div class="doc-title">
+      <h1>Tax Invoice</h1>
+      <div class="order-name">#1001</div>
+      <div class="doc-number">Invoice INV-0001</div>
+      <div class="muted">23 Dec 2026</div>
+      
+    </div>
+  </header>
+    <div class="prepaid">PREPAID — paid online, do not collect payment</div>
+    <div class="addresses">
+      <div class="address"><div class="address-label">Bill to</div><div class="address-name">Sample Customer</div><div>4 Residency Road</div><div>Bengaluru, Karnataka 560025</div><div>India</div></div>
+      <div class="address"><div class="address-label">Ship to</div><div class="address-name">Sample Customer</div><div>4 Residency Road</div><div>Bengaluru, Karnataka 560025</div><div>India</div></div>
+    </div>
+    <div class="gst-block">
+    
+    <div class="gst-meta">
+      <div><span class="gst-label">Supplier</span> Acme Textiles Pvt Ltd<div class="muted">12 MG Road<br />Bengaluru, Karnataka 560001</div><div>GSTIN: <strong>29ABCDE1234F1ZW</strong> · Karnataka (29)</div></div>
+      <div><span class="gst-label">Recipient</span> B2B · GSTIN: <strong>27AAPFU0939F1ZV</strong>
+      <div>Place of supply: <strong>Karnataka (29)</strong></div>
+      <div>Reverse charge: <strong>No</strong></div>
+      <div>Invoice date: <strong>23 Dec 2026</strong></div>
+      </div>
+    </div>
+    <table class="items gst-lines">
+      <thead><tr><th>Description</th><th>HSN/SAC</th><th class="num">Qty</th><th class="num">Taxable value</th><th class="num">Rate</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total</th></tr></thead>
+      <tbody><tr><td class="item-cell"><span class="item-title">Cotton T-Shirt</span><div class="muted">Size M / Black</div><div class="muted">TEE-M-BLK</div></td><td>6109</td><td class="num qty">1</td><td class="num">₹1,000.00</td><td class="num">18%</td><td class="num">₹90.00</td><td class="num">₹90.00</td><td class="num line-total">₹1,180.00</td></tr><tr><td class="item-cell"><span class="item-title">Shipping</span></td><td>9968</td><td class="num qty">1</td><td class="num">₹100.00</td><td class="num">18%</td><td class="num">₹9.00</td><td class="num">₹9.00</td><td class="num line-total">₹118.00</td></tr></tbody>
+    </table>
+    <div class="totals-wrap"><table class="totals">
+      
+      <tr><td>Taxable value</td><td class="num">₹1,100.00</td></tr>
+      <tr><td>CGST</td><td class="num">₹99.00</td></tr><tr><td>SGST</td><td class="num">₹99.00</td></tr>
+      <tr><td>Total GST</td><td class="num">₹198.00</td></tr>
+      
+      <tr class="grand"><td>Grand total</td><td class="num">₹1,298.00</td></tr>
+    </table></div>
+    <div class="gst-words"><span class="gst-label">Amount in words</span> Rupees One Thousand Two Hundred Ninety Eight Only</div>
+    <div class="gst-summary-title">HSN/SAC summary</div>
+    <table class="items gst-summary">
+      <thead><tr><th>HSN/SAC</th><th class="num">Rate</th><th class="num">Taxable value</th><th class="num">CGST</th><th class="num">SGST</th><th class="num">Total tax</th></tr></thead>
+      <tbody><tr><td>6109</td><td class="num">18%</td><td class="num">₹1,000.00</td><td class="num">₹90.00</td><td class="num">₹90.00</td><td class="num">₹180.00</td></tr><tr><td>9968</td><td class="num">18%</td><td class="num">₹100.00</td><td class="num">₹9.00</td><td class="num">₹9.00</td><td class="num">₹18.00</td></tr></tbody>
+    </table>
+    <div class="gst-sign">
+      
+      <div>For Acme Textiles Pvt Ltd</div>
+      <div class="muted">Authorised signatory</div>
+    </div>
+    
+    <div class="gst-disclaimer">This app does not file GST returns or create government e-invoices (IRN). Check GST details with your accountant before relying on a document for filing.</div>
+  </div>
+    
+    
+    <footer class="doc-footer">
+    <div class="codes"><div class="code-block"><svg class="barcode" viewBox="0 0 99 44" width="158.4" height="44" role="img" aria-label="Barcode #1001" fill="#111" shape-rendering="crispEdges"><rect x="0" y="0" width="99" height="44" fill="#fff"/><rect x="10" y="0" width="2" height="44"/><rect x="13" y="0" width="1" height="44"/><rect x="16" y="0" width="1" height="44"/><rect x="21" y="0" width="1" height="44"/><rect x="24" y="0" width="1" height="44"/><rect x="27" y="0" width="2" height="44"/><rect x="32" y="0" width="1" height="44"/><rect x="34" y="0" width="3" height="44"/><rect x="38" y="0" width="4" height="44"/><rect x="43" y="0" width="2" height="44"/><rect x="47" y="0" width="1" height="44"/><rect x="51" y="0" width="1" height="44"/><rect x="54" y="0" width="2" height="44"/><rect x="58" y="0" width="2" height="44"/><rect x="61" y="0" width="2" height="44"/><rect x="65" y="0" width="2" height="44"/><rect x="68" y="0" width="2" height="44"/><rect x="71" y="0" width="2" height="44"/><rect x="76" y="0" width="2" height="44"/><rect x="81" y="0" width="3" height="44"/><rect x="85" y="0" width="1" height="44"/><rect x="87" y="0" width="2" height="44"/></svg><div class="barcode-value">#1001</div></div><div class="code-block"><svg class="qr" viewBox="0 0 33 33" width="72" height="72" role="img" aria-label="Order QR code" fill="#111" shape-rendering="crispEdges"><rect x="0" y="0" width="33" height="33" fill="#fff"/><rect x="4" y="4" width="1" height="1"/><rect x="5" y="4" width="1" height="1"/><rect x="6" y="4" width="1" height="1"/><rect x="7" y="4" width="1" height="1"/><rect x="8" y="4" width="1" height="1"/><rect x="9" y="4" width="1" height="1"/><rect x="10" y="4" width="1" height="1"/><rect x="12" y="4" width="1" height="1"/><rect x="13" y="4" width="1" height="1"/><rect x="14" y="4" width="1" height="1"/><rect x="17" y="4" width="1" height="1"/><rect x="18" y="4" width="1" height="1"/><rect x="22" y="4" width="1" height="1"/><rect x="23" y="4" width="1" height="1"/><rect x="24" y="4" width="1" height="1"/><rect x="25" y="4" width="1" height="1"/><rect x="26" y="4" width="1" height="1"/><rect x="27" y="4" width="1" height="1"/><rect x="28" y="4" width="1" height="1"/><rect x="4" y="5" width="1" height="1"/><rect x="10" y="5" width="1" height="1"/><rect x="12" y="5" width="1" height="1"/><rect x="17" y="5" width="1" height="1"/><rect x="22" y="5" width="1" height="1"/><rect x="28" y="5" width="1" height="1"/><rect x="4" y="6" width="1" height="1"/><rect x="6" y="6" width="1" height="1"/><rect x="7" y="6" width="1" height="1"/><rect x="8" y="6" width="1" height="1"/><rect x="10" y="6" width="1" height="1"/><rect x="12" y="6" width="1" height="1"/><rect x="14" y="6" width="1" height="1"/><rect x="16" y="6" width="1" height="1"/><rect x="17" y="6" width="1" height="1"/><rect x="18" y="6" width="1" height="1"/><rect x="19" y="6" width="1" height="1"/><rect x="22" y="6" width="1" height="1"/><rect x="24" y="6" width="1" height="1"/><rect x="25" y="6" width="1" height="1"/><rect x="26" y="6" width="1" height="1"/><rect x="28" y="6" width="1" height="1"/><rect x="4" y="7" width="1" height="1"/><rect x="6" y="7" width="1" height="1"/><rect x="7" y="7" width="1" height="1"/><rect x="8" y="7" width="1" height="1"/><rect x="10" y="7" width="1" height="1"/><rect x="13" y="7" width="1" height="1"/><rect x="15" y="7" width="1" height="1"/><rect x="17" y="7" width="1" height="1"/><rect x="20" y="7" width="1" height="1"/><rect x="22" y="7" width="1" height="1"/><rect x="24" y="7" width="1" height="1"/><rect x="25" y="7" width="1" height="1"/><rect x="26" y="7" width="1" height="1"/><rect x="28" y="7" width="1" height="1"/><rect x="4" y="8" width="1" height="1"/><rect x="6" y="8" width="1" height="1"/><rect x="7" y="8" width="1" height="1"/><rect x="8" y="8" width="1" height="1"/><rect x="10" y="8" width="1" height="1"/><rect x="12" y="8" width="1" height="1"/><rect x="13" y="8" width="1" height="1"/><rect x="14" y="8" width="1" height="1"/><rect x="16" y="8" width="1" height="1"/><rect x="20" y="8" width="1" height="1"/><rect x="22" y="8" width="1" height="1"/><rect x="24" y="8" width="1" height="1"/><rect x="25" y="8" width="1" height="1"/><rect x="26" y="8" width="1" height="1"/><rect x="28" y="8" width="1" height="1"/><rect x="4" y="9" width="1" height="1"/><rect x="10" y="9" width="1" height="1"/><rect x="13" y="9" width="1" height="1"/><rect x="14" y="9" width="1" height="1"/><rect x="16" y="9" width="1" height="1"/><rect x="17" y="9" width="1" height="1"/><rect x="20" y="9" width="1" height="1"/><rect x="22" y="9" width="1" height="1"/><rect x="28" y="9" width="1" height="1"/><rect x="4" y="10" width="1" height="1"/><rect x="5" y="10" width="1" height="1"/><rect x="6" y="10" width="1" height="1"/><rect x="7" y="10" width="1" height="1"/><rect x="8" y="10" width="1" height="1"/><rect x="9" y="10" width="1" height="1"/><rect x="10" y="10" width="1" height="1"/><rect x="12" y="10" width="1" height="1"/><rect x="14" y="10" width="1" height="1"/><rect x="16" y="10" width="1" height="1"/><rect x="18" y="10" width="1" height="1"/><rect x="20" y="10" width="1" height="1"/><rect x="22" y="10" width="1" height="1"/><rect x="23" y="10" width="1" height="1"/><rect x="24" y="10" width="1" height="1"/><rect x="25" y="10" width="1" height="1"/><rect x="26" y="10" width="1" height="1"/><rect x="27" y="10" width="1" height="1"/><rect x="28" y="10" width="1" height="1"/><rect x="13" y="11" width="1" height="1"/><rect x="14" y="11" width="1" height="1"/><rect x="17" y="11" width="1" height="1"/><rect x="18" y="11" width="1" height="1"/><rect x="19" y="11" width="1" height="1"/><rect x="4" y="12" width="1" height="1"/><rect x="7" y="12" width="1" height="1"/><rect x="8" y="12" width="1" height="1"/><rect x="9" y="12" width="1" height="1"/><rect x="10" y="12" width="1" height="1"/><rect x="11" y="12" width="1" height="1"/><rect x="12" y="12" width="1" height="1"/><rect x="13" y="12" width="1" height="1"/><rect x="15" y="12" width="1" height="1"/><rect x="16" y="12" width="1" height="1"/><rect x="19" y="12" width="1" height="1"/><rect x="21" y="12" width="1" height="1"/><rect x="24" y="12" width="1" height="1"/><rect x="26" y="12" width="1" height="1"/><rect x="27" y="12" width="1" height="1"/><rect x="28" y="12" width="1" height="1"/><rect x="5" y="13" width="1" height="1"/><rect x="6" y="13" width="1" height="1"/><rect x="8" y="13" width="1" height="1"/><rect x="9" y="13" width="1" height="1"/><rect x="12" y="13" width="1" height="1"/><rect x="15" y="13" width="1" height="1"/><rect x="16" y="13" width="1" height="1"/><rect x="17" y="13" width="1" height="1"/><rect x="18" y="13" width="1" height="1"/><rect x="19" y="13" width="1" height="1"/><rect x="21" y="13" width="1" height="1"/><rect x="23" y="13" width="1" height="1"/><rect x="24" y="13" width="1" height="1"/><rect x="25" y="13" width="1" height="1"/><rect x="26" y="13" width="1" height="1"/><rect x="4" y="14" width="1" height="1"/><rect x="6" y="14" width="1" height="1"/><rect x="10" y="14" width="1" height="1"/><rect x="11" y="14" width="1" height="1"/><rect x="13" y="14" width="1" height="1"/><rect x="17" y="14" width="1" height="1"/><rect x="19" y="14" width="1" height="1"/><rect x="20" y="14" width="1" height="1"/><rect x="21" y="14" width="1" height="1"/><rect x="22" y="14" width="1" height="1"/><rect x="23" y="14" width="1" height="1"/><rect x="25" y="14" width="1" height="1"/><rect x="28" y="14" width="1" height="1"/><rect x="8" y="15" width="1" height="1"/><rect x="13" y="15" width="1" height="1"/><rect x="14" y="15" width="1" height="1"/><rect x="15" y="15" width="1" height="1"/><rect x="18" y="15" width="1" height="1"/><rect x="19" y="15" width="1" height="1"/><rect x="21" y="15" width="1" height="1"/><rect x="22" y="15" width="1" height="1"/><rect x="23" y="15" width="1" height="1"/><rect x="24" y="15" width="1" height="1"/><rect x="26" y="15" width="1" height="1"/><rect x="28" y="15" width="1" height="1"/><rect x="4" y="16" width="1" height="1"/><rect x="5" y="16" width="1" height="1"/><rect x="8" y="16" width="1" height="1"/><rect x="9" y="16" width="1" height="1"/><rect x="10" y="16" width="1" height="1"/><rect x="12" y="16" width="1" height="1"/><rect x="13" y="16" width="1" height="1"/><rect x="15" y="16" width="1" height="1"/><rect x="17" y="16" width="1" height="1"/><rect x="18" y="16" width="1" height="1"/><rect x="20" y="16" width="1" height="1"/><rect x="22" y="16" width="1" height="1"/><rect x="23" y="16" width="1" height="1"/><rect x="27" y="16" width="1" height="1"/><rect x="4" y="17" width="1" height="1"/><rect x="6" y="17" width="1" height="1"/><rect x="9" y="17" width="1" height="1"/><rect x="14" y="17" width="1" height="1"/><rect x="16" y="17" width="1" height="1"/><rect x="17" y="17" width="1" height="1"/><rect x="20" y="17" width="1" height="1"/><rect x="24" y="17" width="1" height="1"/><rect x="26" y="17" width="1" height="1"/><rect x="4" y="18" width="1" height="1"/><rect x="5" y="18" width="1" height="1"/><rect x="7" y="18" width="1" height="1"/><rect x="10" y="18" width="1" height="1"/><rect x="14" y="18" width="1" height="1"/><rect x="17" y="18" width="1" height="1"/><rect x="19" y="18" width="1" height="1"/><rect x="23" y="18" width="1" height="1"/><rect x="25" y="18" width="1" height="1"/><rect x="27" y="18" width="1" height="1"/><rect x="28" y="18" width="1" height="1"/><rect x="4" y="19" width="1" height="1"/><rect x="11" y="19" width="1" height="1"/><rect x="12" y="19" width="1" height="1"/><rect x="14" y="19" width="1" height="1"/><rect x="16" y="19" width="1" height="1"/><rect x="18" y="19" width="1" height="1"/><rect x="19" y="19" width="1" height="1"/><rect x="21" y="19" width="1" height="1"/><rect x="22" y="19" width="1" height="1"/><rect x="26" y="19" width="1" height="1"/><rect x="27" y="19" width="1" height="1"/><rect x="4" y="20" width="1" height="1"/><rect x="6" y="20" width="1" height="1"/><rect x="7" y="20" width="1" height="1"/><rect x="9" y="20" width="1" height="1"/><rect x="10" y="20" width="1" height="1"/><rect x="12" y="20" width="1" height="1"/><rect x="15" y="20" width="1" height="1"/><rect x="16" y="20" width="1" height="1"/><rect x="18" y="20" width="1" height="1"/><rect x="20" y="20" width="1" height="1"/><rect x="21" y="20" width="1" height="1"/><rect x="22" y="20" width="1" height="1"/><rect x="23" y="20" width="1" height="1"/><rect x="24" y="20" width="1" height="1"/><rect x="25" y="20" width="1" height="1"/><rect x="26" y="20" width="1" height="1"/><rect x="28" y="20" width="1" height="1"/><rect x="12" y="21" width="1" height="1"/><rect x="13" y="21" width="1" height="1"/><rect x="14" y="21" width="1" height="1"/><rect x="15" y="21" width="1" height="1"/><rect x="18" y="21" width="1" height="1"/><rect x="20" y="21" width="1" height="1"/><rect x="24" y="21" width="1" height="1"/><rect x="25" y="21" width="1" height="1"/><rect x="27" y="21" width="1" height="1"/><rect x="4" y="22" width="1" height="1"/><rect x="5" y="22" width="1" height="1"/><rect x="6" y="22" width="1" height="1"/><rect x="7" y="22" width="1" height="1"/><rect x="8" y="22" width="1" height="1"/><rect x="9" y="22" width="1" height="1"/><rect x="10" y="22" width="1" height="1"/><rect x="12" y="22" width="1" height="1"/><rect x="14" y="22" width="1" height="1"/><rect x="16" y="22" width="1" height="1"/><rect x="17" y="22" width="1" height="1"/><rect x="18" y="22" width="1" height="1"/><rect x="20" y="22" width="1" height="1"/><rect x="22" y="22" width="1" height="1"/><rect x="24" y="22" width="1" height="1"/><rect x="28" y="22" width="1" height="1"/><rect x="4" y="23" width="1" height="1"/><rect x="10" y="23" width="1" height="1"/><rect x="12" y="23" width="1" height="1"/><rect x="14" y="23" width="1" height="1"/><rect x="15" y="23" width="1" height="1"/><rect x="17" y="23" width="1" height="1"/><rect x="18" y="23" width="1" height="1"/><rect x="20" y="23" width="1" height="1"/><rect x="24" y="23" width="1" height="1"/><rect x="28" y="23" width="1" height="1"/><rect x="4" y="24" width="1" height="1"/><rect x="6" y="24" width="1" height="1"/><rect x="7" y="24" width="1" height="1"/><rect x="8" y="24" width="1" height="1"/><rect x="10" y="24" width="1" height="1"/><rect x="12" y="24" width="1" height="1"/><rect x="13" y="24" width="1" height="1"/><rect x="15" y="24" width="1" height="1"/><rect x="16" y="24" width="1" height="1"/><rect x="18" y="24" width="1" height="1"/><rect x="19" y="24" width="1" height="1"/><rect x="20" y="24" width="1" height="1"/><rect x="21" y="24" width="1" height="1"/><rect x="22" y="24" width="1" height="1"/><rect x="23" y="24" width="1" height="1"/><rect x="24" y="24" width="1" height="1"/><rect x="25" y="24" width="1" height="1"/><rect x="27" y="24" width="1" height="1"/><rect x="28" y="24" width="1" height="1"/><rect x="4" y="25" width="1" height="1"/><rect x="6" y="25" width="1" height="1"/><rect x="7" y="25" width="1" height="1"/><rect x="8" y="25" width="1" height="1"/><rect x="10" y="25" width="1" height="1"/><rect x="12" y="25" width="1" height="1"/><rect x="14" y="25" width="1" height="1"/><rect x="16" y="25" width="1" height="1"/><rect x="18" y="25" width="1" height="1"/><rect x="19" y="25" width="1" height="1"/><rect x="20" y="25" width="1" height="1"/><rect x="21" y="25" width="1" height="1"/><rect x="22" y="25" width="1" height="1"/><rect x="25" y="25" width="1" height="1"/><rect x="27" y="25" width="1" height="1"/><rect x="28" y="25" width="1" height="1"/><rect x="4" y="26" width="1" height="1"/><rect x="6" y="26" width="1" height="1"/><rect x="7" y="26" width="1" height="1"/><rect x="8" y="26" width="1" height="1"/><rect x="10" y="26" width="1" height="1"/><rect x="15" y="26" width="1" height="1"/><rect x="16" y="26" width="1" height="1"/><rect x="19" y="26" width="1" height="1"/><rect x="20" y="26" width="1" height="1"/><rect x="21" y="26" width="1" height="1"/><rect x="23" y="26" width="1" height="1"/><rect x="24" y="26" width="1" height="1"/><rect x="26" y="26" width="1" height="1"/><rect x="27" y="26" width="1" height="1"/><rect x="28" y="26" width="1" height="1"/><rect x="4" y="27" width="1" height="1"/><rect x="10" y="27" width="1" height="1"/><rect x="14" y="27" width="1" height="1"/><rect x="15" y="27" width="1" height="1"/><rect x="16" y="27" width="1" height="1"/><rect x="19" y="27" width="1" height="1"/><rect x="22" y="27" width="1" height="1"/><rect x="23" y="27" width="1" height="1"/><rect x="24" y="27" width="1" height="1"/><rect x="25" y="27" width="1" height="1"/><rect x="26" y="27" width="1" height="1"/><rect x="27" y="27" width="1" height="1"/><rect x="28" y="27" width="1" height="1"/><rect x="4" y="28" width="1" height="1"/><rect x="5" y="28" width="1" height="1"/><rect x="6" y="28" width="1" height="1"/><rect x="7" y="28" width="1" height="1"/><rect x="8" y="28" width="1" height="1"/><rect x="9" y="28" width="1" height="1"/><rect x="10" y="28" width="1" height="1"/><rect x="12" y="28" width="1" height="1"/><rect x="13" y="28" width="1" height="1"/><rect x="15" y="28" width="1" height="1"/><rect x="17" y="28" width="1" height="1"/><rect x="18" y="28" width="1" height="1"/><rect x="20" y="28" width="1" height="1"/><rect x="21" y="28" width="1" height="1"/><rect x="23" y="28" width="1" height="1"/><rect x="24" y="28" width="1" height="1"/><rect x="28" y="28" width="1" height="1"/></svg></div></div>
+    <div class="footer-text">Thank you for your order.</div>
+    
+  </footer>
+  </section></body></html>

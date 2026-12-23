@@ -1,6 +1,6 @@
 # Progress — order-printing-app
 
-Updated: 2026-12-23 (Phase 3 visual editor built, not pushed by subagent).
+Updated: 2026-12-23 (Phase 4 GST built, not pushed by subagent).
 
 Product promise: "New order in, correct document out, with as little
 work as possible." India first (COD, GST), works for any country.
@@ -10,14 +10,12 @@ history/retries/errors. Shopify admin free printing is the baseline.
 
 ## Current phase
 
-**Phase 3 — visual template editor (built).** Block editor in
-Templates: 17 block types, drag + button reorder, hide/duplicate,
-block/page settings, sample/real/40-item preview, undo/redo,
-unsaved warning, draft/publish, version history, restore default,
-12 visual presets, one-way convert to code. Block JSON (v1) in
-templateSettingsJson; compiled through the same Liquid renderer as
-preview/print/PDF. Existing code templates unchanged. Next: push,
-deploy, live-test editor; Phase 4 GST plan needs approval.
+**Phase 4 — GST (built, see section at end).** Settings → GST
+(off by default), TaxRule/NumberSeries/NumberAssignment/
+OrderGstOverride + idempotent migration, decimal-safe CGST/SGST/
+UTGST/IGST, FY transactional numbering, Needs-review mismatch,
+samples in docs/gst-samples/. Next: push (Ajith approval), deploy,
+live-test GST + Phase 3 editor on the dev store.
 
 Done so far in Phase 0:
 - Dead code removed (unused exports + skeleton CSS only; no tables
@@ -208,3 +206,65 @@ receipt/proforma/delivery print, pick list with a real product
 image/barcode/location, credit note against an invoice, edit order
 + template then reprint from history (must be unchanged), print
 again (corrected v2), and customers/redact scrubbing.
+
+## Phase 4 GST (2026-12-23, code only — not pushed, not live)
+
+Built in small commits extending existing GSTIN/numbering/snapshot/
+documents (no rewrite):
+1. GST core (`app/lib/gst.ts`, pure): GST state table (UTGST vs SGST
+   UTs), GSTIN format + mod-36 checksum + state code, integer-paise
+   money / basis-point rates, CGST+SGST / CGST+UTGST / IGST splits,
+   discount allocation to subtotal, shipping tax, tax-inclusive
+   back-out, HSN summary, amount in words (Indian numbering), FY
+   (Apr-Mar, IST) + series format (letters/numbers/hyphen, ≤16).
+   Settings types in `templateSettingsJson` (legal name/address/
+   GSTIN/state, invoice + credit series, signature https URL,
+   default rate/HSN, shipping rate/HSN, customer-GSTIN attribute,
+   reverse charge, Rule 46(s) declaration toggle); Templates form
+   preserves GST settings. Full order query adds product
+   id/tags/collections, variant id, custom attributes, province/
+   country codes; light queue query unchanged.
+2. Schema + idempotent migration `20261223234500_phase4_gst`:
+   `TaxRule` (product/collection/tag, `hsnConfirmed` required to
+   apply, never guess HSN), `NumberSeries` (shop+docType+FY unique),
+   `NumberAssignment` (stable per order/refund, unique formatted
+   number per FY), `OrderGstOverride` (manual customer GSTIN,
+   place-of-supply correction + reason, reverse charge).
+   Transactional allocation: atomic series increment + assignment
+   in one transaction, conflict rolls back and reuses the winner.
+   Legacy `InvoiceNumberAssignment` and issued `CN-<refund>` numbers
+   never change; legacy numbering unchanged for non-GST shops;
+   verified reprints allocate nothing.
+3. Documents: GST invoice/credit note (legal header, B2B/B2C
+   recipient GSTIN, place of supply, reverse charge, per-line
+   HSN/SAC/taxable/rate/split, HSN summary, amount in words,
+   signature, disclaimer, corresponding invoice number+date on
+   credit notes). Calculated-vs-Shopify tax difference > ₹1 (or
+   missing/unconfirmed HSN, invalid GSTIN, unknown place of supply)
+   = visible **Needs review** with reasons; difference never hidden.
+   Custom templates: `{{ gst.* }}` variables, GST block appended
+   when a template does not use them. Snapshots pin GST
+   settings/rules/override/numbers; redact scrubs customer GSTIN +
+   correction reason and deletes overrides.
+4. Settings → GST UI: settings form with validation + legacy-prefix
+   warning + disclaimer, tax-rule add/delete (confirm checkbox),
+   per-order correction by order number (reason required for
+   place-of-supply). Privacy draft updated for the new storage.
+5. Smoke tests + `docs/gst-samples/` (9 accountant cases:
+   same-state, other-state, UT, B2B, B2C, discount, shipping,
+   mixed-rate, refund; generator script included). CBIC Rule 46 and
+   Rule 53(1A) checked 2026-12-23 on taxinformation.cbic.gov.in;
+   caveats recorded there (no returns/IRN/e-way bill, HSN digits by
+   turnover, export/SEZ + services place-of-supply, no UQC/cess).
+
+Checks (2026-12-23, build VM): `npm run lint` pass,
+`npm run typecheck` pass (zero), `npm run test:smoke` pass (incl.
+Phase 4 GST assertions), `npm run build` pass. NOT live-verified: migration deploy,
+concurrent allocation against Postgres, new GraphQL fields
+(product tags/collections, custom attributes, provinceCode) on the
+dev store, Settings GST forms, and a real GST print/PDF/email.
+Manual test after deploy: enable GST with a valid GSTIN, set
+default HSN, add+confirm a tag rule, print same-state and
+other-state orders (check split + INV number), refund one (CN
+number), reprint from history (same numbers), correct place of
+supply with reason, and confirm a non-GST shop is unchanged.

@@ -96,6 +96,7 @@ export function snapshotSettings(
     invoiceNumberPrefix: settings.invoiceNumberPrefix,
     invoiceNumberStart: settings.invoiceNumberStart,
     bankDetails: settings.bankDetails,
+    gst: settings.gst ?? DEFAULT_TEMPLATE_SETTINGS.gst,
     // Pick-list sort cannot change an invoice/credit note; pinning it
     // avoids a spurious correction version when only it changes.
     pickListSort: "sku",
@@ -129,7 +130,7 @@ export function buildSnapshotPayload(input: {
     },
     number:
       input.documentType === "credit_note" && refund
-        ? creditNoteNumber(refund)
+        ? (order.creditNoteNumbers?.[refund.id] ?? creditNoteNumber(refund))
         : (order.invoiceNumber ?? null),
     originalInvoiceNumber:
       input.documentType === "credit_note"
@@ -250,6 +251,15 @@ export function scrubSnapshotCustomerData(
   scrubbed.order.billingAddress = [];
   scrubbed.order.note = null;
   scrubbed.order.tags = [];
+  // Customer GSTIN / correction reason are customer data too.
+  scrubbed.order.customAttributes = [];
+  if (scrubbed.order.gstOverride) {
+    scrubbed.order.gstOverride = {
+      ...scrubbed.order.gstOverride,
+      customerGstin: "",
+      placeOfSupplyReason: "",
+    };
+  }
   if (scrubbed.refund) scrubbed.refund.note = null;
   for (const refund of scrubbed.order.refunds ?? []) refund.note = null;
   scrubbed.customerRedacted = true;

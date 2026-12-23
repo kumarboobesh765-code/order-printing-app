@@ -2,6 +2,7 @@ import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
 import { redactSnapshotCustomerData } from "../lib/issued-documents.server";
+import { redactGstOverrides } from "../lib/gst.server";
 import { getStorage } from "../lib/storage.server";
 
 // Mandatory compliance webhook (HMAC verified by authenticate.webhook):
@@ -39,6 +40,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       orderIds,
       email,
     );
+    const gstOverridesDeleted = await redactGstOverrides(shopRow.id, orderIds);
     let autoPrint = 0;
     let historyItems = 0;
     let filesDeleted = 0;
@@ -93,7 +95,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       }
     }
     console.log(
-      `customers/redact ${shop}: deleted ${emailJobs.count} email jobs, ${autoPrint} auto-print jobs, ${historyItems} history items, ${filesDeleted} generated files; scrubbed ${snapshotsScrubbed} issued snapshots`,
+      `customers/redact ${shop}: deleted ${emailJobs.count} email jobs, ${autoPrint} auto-print jobs, ${historyItems} history items, ${filesDeleted} generated files; scrubbed ${snapshotsScrubbed} issued snapshots, deleted ${gstOverridesDeleted} GST order corrections`,
     );
   }
   return new Response();

@@ -3512,7 +3512,7 @@ console.log("phase1 pdf assertions passed");
     ordersSource.indexOf("type Money"),
   );
   assert.ok(!/image|barcode|fulfillmentOrders|assignedLocation/.test(queueFields), "light query has no pick-list fields");
-  assert.ok(ordersSource.includes("variant { barcode image"), "full query has variant barcode/image");
+  assert.ok(ordersSource.includes("variant { id barcode image"), "full query has variant barcode/image");
   assert.ok(ordersSource.includes("assignedLocation { name }"), "full query has location");
 
   console.log("documents phase2 pick-list assertions passed");
@@ -3800,4 +3800,252 @@ console.log("phase1 pdf assertions passed");
     [{ id:"c1", name:"Code", documentType:"invoice", html:"<p>{{ order.name }}</p>" }], {}, s);
   assert.equal(norm.templateLibrary.find(t=>t.id==="c1").html, "<p>{{ order.name }}</p>");
   console.log("phase3 visual-library assertions passed");
+}
+
+// --- Phase 4 GST: GSTIN, splits, mixed rates, numbering, words ---
+{
+  const gst = await import("../app/lib/gst.ts");
+  const { DEFAULT_GST_SETTINGS } = await import("../app/lib/types.ts");
+
+  // GSTIN format + mod-36 checksum + state code
+  const valid = gst.validateGstin("27AAPFU0939F1ZV");
+  assert.equal(valid.valid, true, "known GSTIN checksum valid");
+  assert.equal(valid.stateCode, "27");
+  assert.equal(valid.stateName, "Maharashtra");
+  assert.equal(gst.validateGstin("27AAPFU0939F1ZW").valid, false, "bad check digit rejected");
+  assert.match(gst.validateGstin("27AAPFU0939F1ZW").error, /check digit/);
+  assert.equal(gst.validateGstin("29ABCDE1234F1Z5").valid, false, "sample tax number is not a valid GSTIN");
+  assert.equal(gst.validateGstin("ABCDE1234F").valid, false, "short GSTIN rejected");
+  assert.equal(gst.normalizeGstin(" 27-aapfu 0939f1zv "), "27AAPFU0939F1ZV");
+
+  const gstSettings = {
+    ...settings,
+    gst: {
+      ...DEFAULT_GST_SETTINGS,
+      enabled: true,
+      legalName: "Acme Textiles Pvt Ltd",
+      address: "12 MG Road\nBengaluru 560001",
+      gstin: "29ABCDE1234F1ZW",
+      stateCode: "29",
+      defaultTaxRate: "18",
+      defaultHsnSac: "6109",
+      shippingHsnSac: "9968",
+      customerGstinAttribute: "GSTIN",
+      signatureImageUrl: "https://example.com/signature.png",
+    },
+  };
+  const gstOrder = (overrides = {}) =>
+    order({
+      isCod: false,
+      codAmount: null,
+      financialStatus: "PAID",
+      items: [
+        { title: "T-Shirt", variantTitle: "M", sku: "TEE-M", quantity: 1, unitPrice: "1000.00", lineTotal: "1000.00", productTags: ["apparel"] },
+      ],
+      subtotal: "1000.00",
+      totalShipping: "100.00",
+      totalDiscounts: "0.00",
+      totalTax: "198.00",
+      taxesIncluded: false,
+      total: "1298.00",
+      shippingStateCode: "29",
+      shippingStateName: "Karnataka",
+      customAttributes: [{ key: "GSTIN", value: "27AAPFU0939F1ZV" }],
+      invoiceNumber: "INV-0001",
+      ...overrides,
+    });
+
+  // Same state: CGST + SGST, B2B from order attribute, shipping taxed
+  const sameState = gst.calculateGst(gstOrder(), gstSettings);
+  assert.equal(sameState.taxKind, "cgst_sgst");
+  assert.equal(sameState.taxablePaise, 110000);
+  assert.equal(sameState.cgstPaise, 9900);
+  assert.equal(sameState.sgstPaise, 9900);
+  assert.equal(sameState.igstPaise, 0);
+  assert.equal(sameState.isB2b, true);
+  assert.equal(sameState.customer.source, "attribute");
+  assert.equal(sameState.needsReview, false);
+  assert.equal(sameState.hsnSummary.length, 2, "goods + shipping HSN rows");
+
+  // Inter-state: IGST
+  const interState = gst.calculateGst(
+    gstOrder({ shippingStateCode: "27", shippingStateName: "Maharashtra" }),
+    gstSettings,
+  );
+  assert.equal(interState.taxKind, "igst");
+  assert.equal(interState.igstPaise, 19800);
+  assert.equal(interState.cgstPaise, 0);
+
+  // Union territory (Chandigarh supplier + POS): CGST + UTGST
+  const utSettings = {
+    ...gstSettings,
+    gst: { ...gstSettings.gst, gstin: "04ABCDE1234F1Z8", stateCode: "04" },
+  };
+  const ut = gst.calculateGst(
+    gstOrder({ shippingStateCode: "04", shippingStateName: "Chandigarh" }),
+    utSettings,
+  );
+  assert.equal(ut.taxKind, "cgst_utgst");
+  assert.equal(ut.cgstPaise, 9900);
+  assert.equal(ut.utgstPaise, 9900);
+  assert.equal(ut.sgstPaise, 0);
+
+  // Mixed rates via confirmed tag rule + default; unconfirmed ignored
+  const mixed = gstOrder({
+    items: [
+      { title: "T-Shirt", variantTitle: null, sku: "TEE-M", quantity: 1, unitPrice: "1000.00", lineTotal: "1000.00", productTags: ["apparel"] },
+      { title: "Book", variantTitle: null, sku: "BOOK-1", quantity: 1, unitPrice: "500.00", lineTotal: "500.00", productTags: ["books"] },
+    ],
+    subtotal: "1500.00",
+    totalShipping: "0.00",
+    totalTax: "205.00", // 18% of 1000 + 5% of 500
+    total: "1705.00",
+    gstRules: [
+      { matchType: "tag", matchValue: "books", hsnSac: "4901", taxRate: "5", hsnConfirmed: true },
+      { matchType: "tag", matchValue: "apparel", hsnSac: "9999", taxRate: "28", hsnConfirmed: false },
+    ],
+  });
+  const mixedCalc = gst.calculateGst(mixed, gstSettings);
+  assert.equal(mixedCalc.taxPaise, 20500, "mixed rates: confirmed rule applied");
+  assert.equal(mixedCalc.lines[0].hsnSac, "6109", "unconfirmed HSN rule NOT applied, default used");
+  assert.equal(mixedCalc.lines[0].rateBasisPoints, 1800, "unconfirmed rate NOT applied");
+  assert.equal(mixedCalc.lines[1].hsnSac, "4901");
+  assert.equal(mixedCalc.needsReview, true, "unconfirmed rule flags review");
+  assert.match(mixedCalc.reviewReasons.join(" "), /not confirmed/);
+
+  // Discount: line totals pre-discount, subtotal after discount
+  const discounted = gstOrder({
+    items: [
+      { title: "T-Shirt", variantTitle: null, sku: "TEE-M", quantity: 1, unitPrice: "1000.00", lineTotal: "1000.00" },
+    ],
+    subtotal: "900.00",
+    totalDiscounts: "100.00",
+    totalShipping: "0.00",
+    totalTax: "162.00",
+    total: "1062.00",
+  });
+  const discountCalc = gst.calculateGst(discounted, gstSettings);
+  assert.equal(discountCalc.taxablePaise, 90000, "taxable value after discount");
+  assert.equal(discountCalc.taxPaise, 16200);
+  assert.equal(discountCalc.needsReview, false);
+
+  // Tax-inclusive prices: tax backed out, taxable + tax = gross
+  const inclusive = gstOrder({
+    items: [
+      { title: "T-Shirt", variantTitle: null, sku: "TEE-M", quantity: 1, unitPrice: "1180.00", lineTotal: "1180.00" },
+    ],
+    subtotal: "1180.00",
+    totalShipping: "0.00",
+    totalTax: "180.00",
+    taxesIncluded: true,
+    total: "1180.00",
+  });
+  const inclusiveCalc = gst.calculateGst(inclusive, gstSettings);
+  assert.equal(inclusiveCalc.taxablePaise, 100000);
+  assert.equal(inclusiveCalc.taxPaise, 18000);
+  assert.equal(inclusiveCalc.needsReview, false);
+
+  // Mismatch vs Shopify tax beyond tolerance -> Needs review, shown
+  const mismatch = gst.calculateGst(gstOrder({ totalTax: "100.00", total: "1200.00" }), gstSettings);
+  assert.equal(mismatch.needsReview, true);
+  assert.equal(mismatch.taxDifferencePaise, 9800);
+  assert.match(mismatch.reviewReasons.join(" "), /differs from Shopify tax/);
+  const mismatchHtml = renderInvoice(gstOrder({ totalTax: "100.00", total: "1200.00" }), gstSettings);
+  assert.ok(mismatchHtml.includes("Needs review"), "mismatch banner on document");
+  assert.ok(mismatchHtml.includes("Shopify tax (for comparison)"), "difference not hidden");
+
+  // Manual GSTIN + place-of-supply correction with reason
+  const corrected = gstOrder({
+    customAttributes: [],
+    gstOverride: {
+      customerGstin: "27AAPFU0939F1ZV",
+      placeOfSupplyStateCode: "27",
+      placeOfSupplyReason: "Delivered to Maharashtra warehouse",
+      reverseCharge: null,
+    },
+  });
+  const correctedCalc = gst.calculateGst(corrected, gstSettings);
+  assert.equal(correctedCalc.customer.source, "manual");
+  assert.equal(correctedCalc.placeOfSupply.source, "manual");
+  assert.equal(correctedCalc.taxKind, "igst");
+  assert.ok(renderInvoice(corrected, gstSettings).includes("Delivered to Maharashtra warehouse"));
+
+  // Reverse charge flag; no mismatch flag when Shopify charged no tax
+  const rcm = gst.calculateGst(
+    gstOrder({ totalTax: "0.00", total: "1100.00", gstOverride: { customerGstin: "", placeOfSupplyStateCode: "", placeOfSupplyReason: "", reverseCharge: true } }),
+    gstSettings,
+  );
+  assert.equal(rcm.reverseCharge, true);
+  assert.equal(rcm.needsReview, false);
+
+  // Numbering: FY Apr-Mar, format, 16-char + charset validation
+  assert.equal(gst.financialYearForDate(new Date("2026-12-23T10:00:00Z")), "2026-27");
+  assert.equal(gst.financialYearForDate(new Date("2027-03-31T10:00:00Z")), "2026-27");
+  assert.equal(gst.financialYearForDate(new Date("2027-04-01T10:00:00Z")), "2027-28");
+  assert.equal(gst.formatSeriesNumber("INV-", 7), "INV-0007");
+  assert.equal(gst.validateSeriesPrefix("INV-26-27-", 1).valid, true);
+  assert.equal(gst.validateSeriesPrefix("INV/26-27/", 1).valid, false, "slash not allowed in series");
+  assert.equal(gst.validateSeriesPrefix("VERYLONGPREFIX-", 1).valid, false, "over 16 chars rejected");
+  assert.match(gst.legacyPrefixWarning({ ...settings, invoiceNumberPrefix: "INV/2026-27/VERYLONG/", invoiceNumberStart: 1 }), /not valid for GST/);
+  assert.equal(gst.legacyPrefixWarning({ ...settings, invoiceNumberPrefix: "INV-", invoiceNumberStart: 1 }), null);
+
+  // Amount in words (Indian numbering)
+  assert.equal(gst.amountInWords("1298.00"), "Rupees One Thousand Two Hundred Ninety Eight Only");
+  assert.equal(
+    gst.amountInWords("123456.78"),
+    "Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six and Paise Seventy Eight Only",
+  );
+  assert.equal(gst.amountInWords("10000000"), "Rupees One Crore Only");
+  assert.equal(gst.amountInWords("0.50"), "Rupees Zero and Paise Fifty Only");
+
+  // Decimal-safe paise parsing
+  assert.equal(gst.parseMoneyToPaise("0.1") + gst.parseMoneyToPaise("0.2"), 30);
+  assert.equal(gst.formatPaise(123456), "1234.56");
+
+  // GST invoice document: split, HSN summary, words, signature, disclaimer
+  const invoiceHtml = renderInvoice(gstOrder(), gstSettings);
+  for (const needle of [
+    "Tax Invoice", "INV-0001", "Acme Textiles Pvt Ltd", "29ABCDE1234F1ZW",
+    "27AAPFU0939F1ZV", "Place of supply", "Karnataka (29)", "Reverse charge",
+    "6109", "9968", "HSN/SAC summary", "CGST", "SGST",
+    "Rupees One Thousand Two Hundred Ninety Eight Only",
+    "Authorised signatory", "does not file GST returns",
+  ]) {
+    assert.ok(invoiceHtml.includes(needle), `GST invoice shows ${needle}`);
+  }
+  assert.ok(!invoiceHtml.includes("Needs review"), "clean GST invoice has no review banner");
+
+  // GST credit note: separate series number + corresponding invoice
+  const refund = {
+    id: "gid://shopify/Refund/501",
+    createdAt: "2026-12-24T10:00:00Z",
+    note: "Returned",
+    totalRefunded: "1180.00",
+    items: [
+      { title: "T-Shirt", variantTitle: null, sku: "TEE-M", quantity: 1, unitPrice: "1000.00", lineTotal: "1000.00" },
+    ],
+    shippingRefunded: "0.00",
+    taxRefunded: "180.00",
+  };
+  const creditOrder = gstOrder({
+    refunds: [refund],
+    creditNoteNumbers: { [refund.id]: "CN-0001" },
+    gstInvoiceIssuedAt: "2026-12-23T10:00:00Z",
+  });
+  const creditHtml = renderCreditNote(creditOrder, refund, gstSettings);
+  for (const needle of ["Credit Note", "CN-0001", "Against invoice INV-0001", "Corresponding tax invoice", "HSN/SAC summary"]) {
+    assert.ok(creditHtml.includes(needle), `GST credit note shows ${needle}`);
+  }
+  const creditCalc = gst.calculateGst(creditOrder, gstSettings, refund);
+  assert.equal(creditCalc.taxPaise, 18000);
+  assert.equal(creditCalc.needsReview, false);
+
+  // Non-GST shops unchanged: no GST block, legacy credit number
+  const plainHtml = renderInvoice(gstOrder(), settings);
+  assert.ok(!plainHtml.includes("HSN/SAC summary"), "non-GST invoice unchanged");
+  assert.ok(!plainHtml.includes("Needs review"));
+  const plainCredit = renderCreditNote(gstOrder({ creditNoteNumbers: undefined }), refund, settings);
+  assert.ok(plainCredit.includes("CN-501"), "legacy credit-note number kept for non-GST");
+
+  console.log("phase4 GST assertions passed");
 }

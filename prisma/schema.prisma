@@ -69,6 +69,10 @@ model Shop {
   invoiceNumbers    InvoiceNumberAssignment[]
   documents         Document[]
   documentSnapshots DocumentSnapshot[]
+  taxRules          TaxRule[]
+  numberSeries      NumberSeries[]
+  numberAssignments NumberAssignment[]
+  gstOverrides      OrderGstOverride[]
   documentRetentionDays Int @default(30) // delete generated files after N days
 }
 
@@ -294,4 +298,85 @@ model DocumentSnapshot {
   @@index([shopId, orderId])
   @@index([shopId, refundId])
   @@index([shopId, type, createdAt])
+}
+
+// GST tax rule (Phase 4): product / collection / tag -> HSN-SAC + rate.
+// Applied only when hsnConfirmed is true; the app never guesses an
+// HSN/SAC. Shop-scoped, cascades on shop/redact.
+model TaxRule {
+  id           String   @id @default(cuid())
+  shopId       String
+  shop         Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  matchType    String   // product|collection|tag
+  matchValue   String   // product/collection GID or SKU, or a tag
+  matchLabel   String?
+  hsnSac       String
+  taxRate      String   @default("") // percent string; blank = shop default
+  hsnConfirmed Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([shopId, matchType])
+}
+
+// GST number series (Phase 4): one consecutive series per shop +
+// document type + financial year (Apr-Mar). nextNumber only moves
+// forward; allocation increments it transactionally. Invoice and
+// credit-note series are separate rows.
+model NumberSeries {
+  id            String   @id @default(cuid())
+  shopId        String
+  shop          Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  documentType  String   // invoice|credit_note
+  financialYear String   // e.g. 2026-27
+  prefix        String
+  nextNumber    Int      @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([shopId, documentType, financialYear])
+  @@index([shopId])
+}
+
+// One stable GST number per order (invoice) or refund (credit note).
+// Formatted numbers are unique per shop + document type + FY and are
+// never changed once issued. Legacy InvoiceNumberAssignment rows keep
+// working for non-GST shops and already-numbered orders.
+model NumberAssignment {
+  id              String   @id @default(cuid())
+  shopId          String
+  shop            Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  documentType    String   // invoice|credit_note
+  financialYear   String
+  orderId         String
+  refundId        String   @default("") // credit notes only; "" for invoices
+  number          Int
+  formattedNumber String
+  prefix          String
+  createdAt       DateTime @default(now())
+
+  @@unique([shopId, documentType, orderId, refundId])
+  @@unique([shopId, documentType, financialYear, formattedNumber])
+  @@unique([shopId, documentType, financialYear, number])
+  @@index([shopId, orderId])
+}
+
+// Merchant-recorded per-order GST correction: manual customer GSTIN
+// and/or place-of-supply correction with its reason. Shop-scoped;
+// deleted for the order on customers/redact, cascaded on shop/redact.
+model OrderGstOverride {
+  id                       String   @id @default(cuid())
+  shopId                   String
+  shop                     Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderId                  String
+  orderName                String   @default("")
+  customerGstin            String   @default("")
+  placeOfSupplyStateCode   String   @default("")
+  placeOfSupplyReason      String   @default("")
+  reverseCharge            Boolean?
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+
+  @@unique([shopId, orderId])
+  @@index([shopId])
 }

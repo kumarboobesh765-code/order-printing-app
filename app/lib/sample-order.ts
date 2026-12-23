@@ -32,6 +32,10 @@ export const SAMPLE_ORDER: PrintOrder = {
     "India",
   ],
   courier: "Delhivery",
+  shippingStateCode: "29",
+  shippingStateName: "Karnataka",
+  billingStateCode: "29",
+  billingStateName: "Karnataka",
   items: [
     {
       title: "Cotton T-Shirt",
