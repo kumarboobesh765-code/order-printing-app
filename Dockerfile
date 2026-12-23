@@ -1,5 +1,7 @@
-FROM node:22-alpine
-RUN apk add --no-cache openssl
+# Debian slim (glibc), not Alpine: package-lock.json was generated on glibc,
+# so npm ci omits musl optional deps (rollup native) and the build fails on Alpine.
+FROM node:22-slim
+RUN apt-get update -y && apt-get install -y --no-install-recommends openssl && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
