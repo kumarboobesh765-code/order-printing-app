@@ -2,7 +2,8 @@
 // worker processes (fetch orders live, render same HTML, Chromium PDF,
 // private storage). Idempotent: ready documents are never re-rendered,
 // unique idempotencyKey prevents duplicate rows/files on retries.
-import { deflateRawSync, randomUUID } from "node:zlib";
+import { randomUUID } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import db from "../db.server";
 import { unauthenticated } from "../shopify.server";
 import { brandingOptionsForPlan, renderBatchDocumentsWithFailures } from "./documents";
