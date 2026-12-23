@@ -1,6 +1,6 @@
-// In-app sidebar navigation (mirrors the Shopify App Bridge nav in
-// routes/app.tsx — both stay, so merchants can use whichever is in
-// reach). Pure data + active-state logic, smoke-testable.
+// In-app sidebar navigation — the app's only menu. No App Bridge
+// s-app-nav (it duplicated this in the Shopify admin sidebar).
+// Pure data + active-state logic, smoke-testable.
 
 export interface AppNavItem {
   href: string;

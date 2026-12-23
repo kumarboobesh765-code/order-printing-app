@@ -989,10 +989,10 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                       font: "inherit",
                       border:
                         chooserKind === option.kind
-                          ? "2px solid #008060"
+                          ? "2px solid #2563eb"
                           : "1px solid #dfe3e8",
                       background:
-                        chooserKind === option.kind ? "#f2f8f5" : "#fff",
+                        chooserKind === option.kind ? "#eff6ff" : "#fff",
                     }}
                   >
                     <strong>{option.title}</strong>
@@ -1065,8 +1065,8 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                 style={{
                   ...cardStyle,
                   padding: 12,
-                  border: isActive ? "2px solid #008060" : "1px solid #dfe3e8",
-                  background: isActive ? "#f2f8f5" : "#fff",
+                  border: isActive ? "2px solid #2563eb" : "1px solid #dfe3e8",
+                  background: isActive ? "#eff6ff" : "#fff",
                 }}
               >
                 <s-stack direction="block" gap="small-200">
@@ -1474,11 +1474,11 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                     style={{
                       ...cardStyle,
                       border: isApplied
-                        ? "2px solid #008060"
+                        ? "2px solid #2563eb"
                         : isEditing
                           ? "2px solid #2c6ecb"
                           : "1px solid #dfe3e8",
-                      background: isApplied ? "#f2f8f5" : "#fff",
+                      background: isApplied ? "#eff6ff" : "#fff",
                     }}
                   >
                     <s-stack direction="block" gap="small-200">

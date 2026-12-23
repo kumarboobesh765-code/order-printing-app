@@ -1,6 +1,7 @@
 // Smoke test: document rendering with mock orders (no Shopify needed).
 // Run: npm run test:smoke
 import assert from "node:assert";
+import { readFileSync } from "node:fs";
 import {
   consolidatePickList,
   estimatePages,
@@ -844,6 +845,13 @@ assert.equal(isNavActive("/app/templates/extra", "/app/templates"), true, "neste
 assert.equal(isNavActive("/app/orders", "/app/templates"), false);
 assert.equal(activeNavItem("/app/station")?.label, "Print station");
 assert.equal(activeNavItem("/elsewhere"), null);
+// Single sidebar: no App Bridge s-app-nav duplicating the in-app menu,
+// in-app links preserve embedded host/shop search params, premium blue.
+const appRoute = readFileSync(new URL("../app/routes/app.tsx", import.meta.url), "utf8");
+assert.ok(!appRoute.includes("<s-app-nav>"), "no duplicate App Bridge nav");
+const shell = readFileSync(new URL("../app/components/app-shell.tsx", import.meta.url), "utf8");
+assert.ok(shell.includes("search: location.search"), "sidebar links preserve host/shop");
+assert.ok(shell.includes("#0f3d8f") && !shell.includes("#006b52"), "premium blue theme, no green");
 
 const {
   MAX_LIBRARY_TEMPLATES,

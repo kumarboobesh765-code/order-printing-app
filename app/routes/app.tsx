@@ -26,17 +26,9 @@ export default function App() {
 
   return (
     <AppProvider apiKey={apiKey}>
-      <s-app-nav>
-        <s-link href="/app">Home</s-link>
-        <s-link href="/app/orders">Orders queue</s-link>
-        <s-link href="/app/templates">Templates</s-link>
-        <s-link href="/app/history">Print history</s-link>
-        <s-link href="/app/station">Print station</s-link>
-        <s-link href="/app/plans">Plans</s-link>
-        <s-link href="/app/settings">Settings</s-link>
-      </s-app-nav>
-      {/* In-app left sidebar as well as the App Bridge nav above, so
-          navigation is always visible inside the app frame. */}
+      {/* Single in-app left sidebar only. No App Bridge s-app-nav —
+          it duplicated this menu in the Shopify admin sidebar. In-app
+          links preserve host/shop params (see components/app-shell). */}
       <AppShell>
         <Outlet />
       </AppShell>
