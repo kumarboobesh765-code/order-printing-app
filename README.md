@@ -102,6 +102,11 @@ npm run typecheck
 - Plans: Free 50 printed orders/mo hard stop, Starter $12.99 (1,000/mo),
   Growth $24.99 (unlimited + auto-print), 14-day trial, Shopify Billing.
   `BILLING_TEST` env: test charges unless set to `false` (launch only).
+  Billing API needs public (Shopify App Store) distribution in Dev
+  Dashboard; before that, Plans shows a "Billing isn't available yet"
+  banner instead of erroring. For pre-launch testing of paid features,
+  set `DEV_PLAN_OVERRIDE=starter|growth` (dev only — ignored when
+  `BILLING_TEST=false`, never persisted; remove to restore real plan).
 - Auto-print (Growth): `orders/create` webhook queues jobs; the Print
   station page (`/app/station`) polls and prints while left open.
   The app self-registers the `orders/create` webhook via Admin GraphQL

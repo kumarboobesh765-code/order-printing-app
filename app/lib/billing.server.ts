@@ -10,6 +10,80 @@ import {
 } from "../config/plans";
 import { billingIsTest } from "../shopify.server";
 
+/** Shown instead of an Application Error when Shopify rejects billing
+ *  because the app has no public distribution yet. */
+export const BILLING_UNAVAILABLE_MESSAGE =
+  "Billing isn't available yet — app distribution must be set to Public (Shopify App Store) in Dev Dashboard";
+
+/** Dev-only plan override for testing paid features (e.g. Growth
+ *  auto-print) before public distribution enables the Billing API.
+ *  Set DEV_PLAN_OVERRIDE=starter|growth. Hard-disabled when
+ *  BILLING_TEST=false (public launch), so it can never grant a paid
+ *  plan in production. Never persisted to the DB: removing the env
+ *  var restores the real subscription plan on the next sync. */
+let overrideLoggedFor: string | null = null;
+export function devPlanOverride(): Plan | null {
+  const raw = process.env.DEV_PLAN_OVERRIDE?.trim().toLowerCase();
+  if (!raw) return null;
+  if (!billingIsTest) {
+    if (overrideLoggedFor !== `ignored:${raw}`) {
+      overrideLoggedFor = `ignored:${raw}`;
+      console.warn(
+        `DEV_PLAN_OVERRIDE=${raw} ignored: BILLING_TEST=false (production billing)`,
+      );
+    }
+    return null;
+  }
+  if (raw !== "starter" && raw !== "growth") {
+    if (overrideLoggedFor !== `invalid:${raw}`) {
+      overrideLoggedFor = `invalid:${raw}`;
+      console.warn(
+        `DEV_PLAN_OVERRIDE=${raw} ignored: expected "starter" or "growth"`,
+      );
+    }
+    return null;
+  }
+  if (overrideLoggedFor !== raw) {
+    overrideLoggedFor = raw;
+    console.warn(
+      `DEV_PLAN_OVERRIDE active: plan forced to "${raw}" without a Shopify subscription (dev/test only)`,
+    );
+  }
+  return planByHandle(raw);
+}
+
+/** Effective plan for a shop without a billing round-trip: dev
+ *  override if set, else the stored (subscription-synced) plan.
+ *  Used where no billing context exists (webhook, settings, home). */
+export function effectivePlan(shop: { planHandle: string }): Plan {
+  return devPlanOverride() ?? planByHandle(shop.planHandle);
+}
+
+/** Merchant-facing message for a billing failure. The known
+ *  pre-launch case gets the exact distribution guidance; anything
+ *  else stays generic (full error is logged server-side). */
+export function billingErrorMessage(error: unknown): string {
+  const detail = (() => {
+    try {
+      const e = error as {
+        message?: string;
+        errorData?: Array<{ message?: string }>;
+      };
+      return [
+        e?.message ?? "",
+        ...(e?.errorData?.map((d) => d?.message ?? "") ?? []),
+        String(error),
+      ].join(" ");
+    } catch {
+      return String(error);
+    }
+  })();
+  if (/without a public distribution/i.test(detail)) {
+    return BILLING_UNAVAILABLE_MESSAGE;
+  }
+  return "Billing request failed — please try again. If it keeps failing, check the app distribution in Dev Dashboard.";
+}
+
 interface BillingContext {
   check: (options: {
     plans: string[];
@@ -30,6 +104,8 @@ export async function syncPlanFromBilling(
   billing: BillingContext,
   shop: { id: string; planHandle: string },
 ): Promise<Plan> {
+  const override = devPlanOverride();
+  if (override) return override;
   try {
     const { appSubscriptions } = await billing.check({
       plans: [BILLING_PLAN_NAMES.starter, BILLING_PLAN_NAMES.growth],

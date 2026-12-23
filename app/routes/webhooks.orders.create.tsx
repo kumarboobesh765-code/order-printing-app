@@ -1,7 +1,7 @@
 import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
-import { planByHandle } from "../config/plans";
+import { effectivePlan } from "../lib/billing.server";
 import { ensureShop } from "../lib/settings.server";
 import { isCodOrder } from "../lib/orders.server";
 import { attemptInvoiceEmail } from "../lib/email.server";
@@ -33,7 +33,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const orderName = order.name ?? `#${order.id ?? ""}`;
 
   // Auto-print queue (Growth plan + enabled + payment filter match)
-  const plan = planByHandle(shop.planHandle);
+  const plan = effectivePlan(shop); // honours DEV_PLAN_OVERRIDE
   if (shop.autoPrintEnabled && plan.autoPrint) {
     const isCod = isCodOrder({
       displayFinancialStatus: (order.financial_status ?? "PENDING").toUpperCase(),

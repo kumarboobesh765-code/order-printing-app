@@ -8,7 +8,8 @@ import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { branding } from "../config/branding";
-import { PLANS, planByHandle } from "../config/plans";
+import { PLANS } from "../config/plans";
+import { effectivePlan } from "../lib/billing.server";
 import db from "../db.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
 import {
@@ -25,7 +26,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   return {
     shopDomain: session.shop,
     usage,
-    plan: planByHandle(shop.planHandle),
+    plan: effectivePlan(shop),
     defaults: {
       documents: shop.defaultDocuments.split(","),
       paperSize: shop.defaultPaperSize,

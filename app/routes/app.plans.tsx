@@ -3,7 +3,7 @@ import type {
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { Form, useLoaderData } from "react-router";
+import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate, billingIsTest } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import {
@@ -12,7 +12,11 @@ import {
   TRIAL_DAYS,
   planByHandle,
 } from "../config/plans";
-import { syncPlanFromBilling } from "../lib/billing.server";
+import {
+  billingErrorMessage,
+  devPlanOverride,
+  syncPlanFromBilling,
+} from "../lib/billing.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
 import { UsageMeter } from "../components/ui";
 
@@ -26,6 +30,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     currentHandle: plan.handle,
     billingIsTest,
     trialDays: TRIAL_DAYS,
+    devOverrideHandle: devPlanOverride()?.handle ?? null,
   };
 };
 
@@ -35,34 +40,56 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
 
-  if (intent === "cancel") {
-    const plan = await syncPlanFromBilling(billing, shop);
-    const fresh = await ensureShop(session.shop);
-    if (plan.handle !== "free" && fresh.billingSubscriptionId) {
-      await billing.cancel({
-        subscriptionId: fresh.billingSubscriptionId,
-        isTest: billingIsTest,
-        prorate: true,
-      });
-      await syncPlanFromBilling(billing, fresh);
-    }
-    return { cancelled: true };
+  // Dev override forces the plan without a subscription; billing
+  // changes would be meaningless (and confusing) while it is set.
+  const override = devPlanOverride();
+  if (override) {
+    return {
+      cancelled: false,
+      error:
+        `Dev plan override is active (DEV_PLAN_OVERRIDE=${override.handle}) — ` +
+        "plan changes are disabled until it is removed.",
+    };
   }
 
-  const handle = intent === "growth" ? "growth" : "starter";
-  // Throws a redirect to Shopify's subscription approval page.
-  await billing.request({
-    plan: BILLING_PLAN_NAMES[handle],
-    isTest: billingIsTest,
-    returnUrl: `${process.env.SHOPIFY_APP_URL ?? ""}/app/plans`,
-  });
-  return null;
+  try {
+    if (intent === "cancel") {
+      const plan = await syncPlanFromBilling(billing, shop);
+      const fresh = await ensureShop(session.shop);
+      if (plan.handle !== "free" && fresh.billingSubscriptionId) {
+        await billing.cancel({
+          subscriptionId: fresh.billingSubscriptionId,
+          isTest: billingIsTest,
+          prorate: true,
+        });
+        await syncPlanFromBilling(billing, fresh);
+      }
+      return { cancelled: true, error: null };
+    }
+
+    const handle = intent === "growth" ? "growth" : "starter";
+    // Throws a redirect to Shopify's subscription approval page.
+    await billing.request({
+      plan: BILLING_PLAN_NAMES[handle],
+      isTest: billingIsTest,
+      returnUrl: `${process.env.SHOPIFY_APP_URL ?? ""}/app/plans`,
+    });
+    return { cancelled: false, error: null };
+  } catch (e) {
+    // billing.request success is a thrown redirect Response — pass it on.
+    if (e instanceof Response) throw e;
+    // e.g. "Apps without a public distribution cannot use the Billing
+    // API" before launch: show guidance, never an Application Error.
+    console.error("Billing action failed:", e);
+    return { cancelled: false, error: billingErrorMessage(e) };
+  }
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
 
 export default function PlansPage() {
   const data = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>();
   const current = planByHandle(data.currentHandle);
   return (
     <s-page heading="Plans">
@@ -71,6 +98,17 @@ export default function PlansPage() {
         subheading={`Paid plans start with a ${data.trialDays}-day free trial. The Free plan hard-stops at its limit — never a surprise charge.`}
       >
         <s-stack gap="base">
+          {actionData?.error ? (
+            <s-banner tone="critical" heading="Billing unavailable">
+              {actionData.error}
+            </s-banner>
+          ) : null}
+          {data.devOverrideHandle ? (
+            <s-banner tone="info" heading="Dev plan override active">
+              DEV_PLAN_OVERRIDE is forcing the {data.devOverrideHandle} plan
+              for testing — no Shopify subscription is involved.
+            </s-banner>
+          ) : null}
           {data.billingIsTest ? (
             <s-banner tone="info" heading="Test billing mode">
               Charges are test charges (BILLING_TEST is on) — no real money

@@ -3,7 +3,7 @@ import { useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { branding } from "../config/branding";
-import { planByHandle } from "../config/plans";
+import { effectivePlan } from "../lib/billing.server";
 import db from "../db.server";
 import {
   ensureShop,
@@ -30,7 +30,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       take: 5,
     }),
   ]);
-  const plan = planByHandle(shop.planHandle);
+  const plan = effectivePlan(shop);
   return {
     shopDomain: session.shop,
     usage,
