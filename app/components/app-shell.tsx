@@ -17,6 +17,7 @@ const SHELL_CSS = `
   .app-sidebar { position: sticky; top: 0; height: 100vh; flex: 0 0 auto;
     width: 232px; display: flex; flex-direction: column; gap: 4px;
     padding: 16px 12px; box-sizing: border-box; overflow-y: auto;
+    overflow-x: hidden;
     background: linear-gradient(180deg, #17181c 0%, #101114 100%);
     color: #e8e9ec; transition: width .18s ease; z-index: 20; }
   .app-sidebar.is-collapsed { width: 72px; padding-left: 10px; padding-right: 10px; }
@@ -25,10 +26,12 @@ const SHELL_CSS = `
   .app-brand-mark { flex: 0 0 auto; width: 34px; height: 34px;
     display: grid; place-items: center; border-radius: 9px;
     background: #008060; color: #fff; font-weight: 800; font-size: 15px; }
-  .app-brand-text { min-width: 0; }
-  .app-brand-name { font-weight: 700; font-size: 15px; line-height: 1.2;
+  .app-brand-text { min-width: 0; flex: 1 1 auto; }
+  .app-brand-name { display: block; font-weight: 700; font-size: 15px;
+    line-height: 1.2; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; }
+  .app-brand-sub { display: block; font-size: 12px; color: #9ea3ad;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .app-brand-sub { font-size: 12px; color: #9ea3ad; white-space: nowrap; }
   .is-collapsed .app-brand-text, .is-collapsed .app-nav-label,
   .is-collapsed .app-nav-hint, .is-collapsed .app-collapse-label { display: none; }
   .app-nav { display: flex; flex-direction: column; gap: 2px; }
@@ -41,7 +44,9 @@ const SHELL_CSS = `
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
   .app-nav-icon { flex: 0 0 auto; display: grid; place-items: center;
     width: 22px; height: 22px; }
-  .app-nav-label { font-size: 14.5px; font-weight: 550; white-space: nowrap; }
+  .app-nav-text { min-width: 0; flex: 1 1 auto; }
+  .app-nav-label { display: block; font-size: 14.5px; font-weight: 550;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .is-active .app-nav-label { font-weight: 700; }
   .app-nav-hint { display: block; font-size: 11.5px; color: #8b9099;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -147,7 +152,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <span className="app-nav-icon">
                   <NavIcon path={item.iconPath} />
                 </span>
-                <span>
+                <span className="app-nav-text">
                   <span className="app-nav-label">{item.label}</span>
                   <span className="app-nav-hint">{item.hint}</span>
                 </span>
