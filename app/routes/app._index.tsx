@@ -11,6 +11,9 @@ import {
   parseTemplateSettings,
 } from "../lib/settings.server";
 import {
+  ActionCard,
+  Hero,
+  StatCard,
   UsageMeter,
   documentListLabel,
   formatDateTime,
@@ -167,7 +170,31 @@ export default function Index() {
         Print orders
       </s-button>
 
-      <s-section heading="Get set up" subheading={branding.tagline}>
+      <s-section>
+        <Hero
+          eyebrow="Print station"
+          title="New order in, packing slip out. No clicks."
+          sub={branding.tagline}
+        >
+          <div className="ui-stats">
+            <StatCard
+              value={`${doneCount}/${steps.length}`}
+              label="Setup steps done"
+            />
+            <StatCard
+              value={String(data.usage)}
+              label="Orders printed this month"
+            />
+            <StatCard value={data.planName} label="Current plan" />
+            <StatCard
+              value={String(data.jobCount)}
+              label="Print jobs so far"
+            />
+          </div>
+        </Hero>
+      </s-section>
+
+      <s-section heading="Get set up" subheading="Four quick steps and your warehouse prints itself.">
         <s-stack gap="base">
           <s-stack gap="small-100">
             <s-stack
@@ -190,9 +217,8 @@ export default function Index() {
           </s-stack>
 
           <s-stack gap="small-100">
-            {steps.map((step, index) => (
-              <s-stack key={step.label} gap="small-100">
-                {index > 0 ? <s-divider /> : null}
+            {steps.map((step) => (
+              <div key={step.label} className="ui-row-card">
                 <s-stack
                   direction="inline"
                   gap="base"
@@ -216,13 +242,13 @@ export default function Index() {
                     </s-text>
                   </s-stack>
                   <s-button
-                    variant="secondary"
+                    variant={step.done ? "secondary" : "primary"}
                     href={step.href}
                   >
                     {step.cta}
                   </s-button>
                 </s-stack>
-              </s-stack>
+              </div>
             ))}
           </s-stack>
         </s-stack>
@@ -232,20 +258,16 @@ export default function Index() {
         heading="Quick actions"
         subheading="Jump straight to the job you need."
       >
-        <s-stack direction="inline" gap="small-100">
-          <s-button variant="primary" href="/app/orders" icon="print">
-            Print orders
-          </s-button>
-          <s-button variant="secondary" href="/app/templates" icon="settings">
-            Templates
-          </s-button>
-          <s-button variant="secondary" href="/app/history" icon="clock">
-            Print history
-          </s-button>
-          <s-button variant="secondary" href="/app/settings" icon="settings">
-            Settings
-          </s-button>
-        </s-stack>
+        <div className="ui-actions">
+          <ActionCard href="/app/orders" icon="🖨️" title="Print orders"
+            text="Bulk-print up to 500 orders, collated in parcel order." />
+          <ActionCard href="/app/station" icon="⚡" title="Print station"
+            text="Leave it open — new orders print automatically." />
+          <ActionCard href="/app/templates" icon="🎨" title="Templates"
+            text="5 free designs, every paper size, custom Liquid code." />
+          <ActionCard href="/app/history" icon="↩️" title="Print history"
+            text="Reprint any single document after a printer jam." />
+        </div>
       </s-section>
 
       <s-section slot="aside" heading="Plan & usage">

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigation } from "react-router";
 import { branding } from "../config/branding";
 import { APP_NAV_ITEMS, isNavActive } from "../lib/navigation";
 
@@ -11,7 +11,7 @@ import { APP_NAV_ITEMS, isNavActive } from "../lib/navigation";
 
 const SHELL_CSS = `
   .app-shell { display: flex; align-items: stretch; min-height: 100vh;
-    background: #f6f6f7; color: #1a1a1a;
+    background: radial-gradient(1100px 480px at 85% -120px, #dff3ec 0%, rgba(223,243,236,0) 55%), linear-gradient(180deg,#f7f8f9,#f1f2f4); color: #1a1a1a;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
       Helvetica, Arial, sans-serif; }
   .app-sidebar { position: sticky; top: 0; height: 100vh; flex: 0 0 auto;
@@ -25,7 +25,7 @@ const SHELL_CSS = `
     padding: 4px 8px 14px; min-height: 40px; }
   .app-brand-mark { flex: 0 0 auto; width: 34px; height: 34px;
     display: grid; place-items: center; border-radius: 9px;
-    background: #008060; color: #fff; font-weight: 800; font-size: 15px; }
+    background: linear-gradient(145deg,#00a47c,#006b52); box-shadow: 0 6px 16px rgba(0,128,96,.35); color: #fff; font-weight: 800; font-size: 15px; }
   .app-brand-text { min-width: 0; flex: 1 1 auto; }
   .app-brand-name { display: block; font-weight: 700; font-size: 15px;
     line-height: 1.2; white-space: nowrap; overflow: hidden;
@@ -40,8 +40,11 @@ const SHELL_CSS = `
     text-decoration: none; line-height: 1.25; }
   .app-nav-link:hover { background: rgba(255,255,255,.07); color: #fff; }
   .app-nav-link:focus-visible { outline: 2px solid #4cc2ff; outline-offset: 1px; }
-  .app-nav-link.is-active { background: rgba(255,255,255,.13); color: #fff;
-    box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); }
+  .app-nav-link { position:relative; transition: background .15s ease; }
+  .app-nav-link.is-active { background: linear-gradient(90deg, rgba(0,164,124,.32), rgba(255,255,255,.10)); color:#fff;
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.10), 0 4px 14px rgba(0,0,0,.22); }
+  .app-nav-link.is-active::before { content:""; position:absolute; left:-12px; top:20%; bottom:20%;
+    width:3px; border-radius:99px; background:#2ee6a8; }
   .app-nav-icon { flex: 0 0 auto; display: grid; place-items: center;
     width: 22px; height: 22px; }
   .app-nav-text { min-width: 0; flex: 1 1 auto; }
@@ -61,6 +64,53 @@ const SHELL_CSS = `
   .app-main { flex: 1 1 auto; min-width: 0; -webkit-font-smoothing: antialiased; }
   .app-main ::selection { background: #bfe3d8; }
   .app-mobile-bar { display: none; }
+  /* Design system: shared ui-* helpers (components/ui.tsx) */
+  .ui-hero { position:relative; overflow:hidden; border-radius:18px; padding:22px 24px; color:#fff;
+    background:linear-gradient(125deg,#0b3d31 0%,#006b52 55%,#00a47c 130%);
+    box-shadow:0 14px 34px rgba(0,77,58,.28); }
+  .ui-hero::after { content:""; position:absolute; right:-70px; top:-90px; width:260px; height:260px;
+    border-radius:50%; background:radial-gradient(circle,rgba(255,255,255,.28),rgba(255,255,255,0) 65%); pointer-events:none; }
+  .ui-eyebrow { font-size:11px; font-weight:800; letter-spacing:.14em; text-transform:uppercase; opacity:.82; }
+  .ui-hero-title { font-size:clamp(22px,3vw,30px); font-weight:800; line-height:1.15; margin:6px 0 8px; letter-spacing:-.02em; }
+  .ui-hero-sub { font-size:14.5px; line-height:1.55; color:rgba(255,255,255,.88); max-width:640px; }
+  .ui-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-top:16px; position:relative; z-index:1; }
+  .ui-stat { background:rgba(255,255,255,.12); border:1px solid rgba(255,255,255,.20); border-radius:14px; padding:13px 15px; }
+  .ui-stat-value { font-size:24px; font-weight:800; line-height:1.1; }
+  .ui-stat-label { font-size:12px; color:rgba(255,255,255,.82); margin-top:3px; }
+  .ui-actions { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
+  .ui-action-card { display:block; text-decoration:none; color:#1a1a1a; background:#fff; border:1px solid #e3e6ea;
+    border-radius:16px; padding:16px; box-shadow:0 1px 3px rgba(16,24,40,.06);
+    transition:transform .15s ease, box-shadow .15s ease, border-color .15s ease; }
+  .ui-action-card:hover { transform:translateY(-2px); border-color:#9fd8c6; box-shadow:0 12px 26px rgba(16,24,40,.12); }
+  .ui-action-card:focus-visible { outline:2px solid #008060; outline-offset:2px; }
+  .ui-action-icon { width:38px; height:38px; display:grid; place-items:center; border-radius:11px; font-size:19px;
+    background:linear-gradient(145deg,#e6f6f0,#d2efe3); margin-bottom:10px; }
+  .ui-action-title { font-weight:750; font-size:15px; }
+  .ui-action-text { color:#5c6270; font-size:13px; line-height:1.45; margin-top:3px; }
+  .ui-intro { border-radius:16px; padding:16px 18px; background:linear-gradient(120deg,#eef8f4,#f7fbff); border:1px solid #d8ece3; }
+  .ui-intro-title { font-weight:800; font-size:16px; letter-spacing:-.01em; }
+  .ui-intro-text { color:#4c5563; font-size:13.5px; line-height:1.55; margin-top:4px; }
+  .ui-plan-card { background:#fff; border:1px solid #e3e6ea; border-radius:18px; padding:20px; height:100%;
+    box-shadow:0 1px 3px rgba(16,24,40,.06); display:flex; flex-direction:column; gap:12px; box-sizing:border-box;
+    transition:transform .15s ease, box-shadow .15s ease; }
+  .ui-plan-card:hover { transform:translateY(-2px); box-shadow:0 14px 30px rgba(16,24,40,.12); }
+  .ui-plan-card.is-popular { border:2px solid #008060; box-shadow:0 14px 34px rgba(0,128,96,.18); }
+  .ui-price { font-size:32px; font-weight:850; letter-spacing:-.03em; line-height:1; }
+  .ui-price small { font-size:13px; font-weight:600; color:#5c6270; letter-spacing:0; }
+  .ui-check { display:flex; gap:8px; align-items:flex-start; font-size:13.5px; color:#333a45; line-height:1.45; }
+  .ui-check::before { content:"✓"; flex:0 0 auto; width:18px; height:18px; display:grid; place-items:center;
+    border-radius:50%; background:#e6f6f0; color:#006b52; font-size:11px; font-weight:800; margin-top:1px; }
+  .ui-row-card { background:#fff; border:1px solid #e7eaee; border-radius:14px; padding:13px 15px;
+    box-shadow:0 1px 2px rgba(16,24,40,.05); }
+  .ui-skeleton { border-radius:12px; min-height:16px;
+    background:linear-gradient(90deg,#eceef1 25%,#f7f8f9 50%,#eceef1 75%); background-size:200% 100%;
+    animation:ui-shimmer 1.4s infinite; }
+  @keyframes ui-shimmer { to { background-position:-200% 0; } }
+  @media (prefers-reduced-motion: reduce) {
+    .ui-action-card,.ui-plan-card,.app-nav-link { transition:none; }
+    .ui-skeleton { animation:none; }
+  }
+
   @media (max-width: 860px) {
     .app-shell { flex-direction: column; }
     .app-sidebar { position: sticky; top: 0; height: auto; width: 100%;
@@ -100,6 +150,8 @@ function NavIcon({ path }: { path: string }) {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const location = useLocation();
+  const navigation = useNavigation();
+  const isLoading = navigation.state !== "idle";
   const [collapsed, setCollapsed] = useState(false);
 
   // Remember the merchant's collapse choice on this device.
@@ -192,7 +244,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
         </div>
       </aside>
-      <main className="app-main">{children}</main>
+      <main className="app-main" aria-busy={isLoading}>
+        {isLoading ? (
+          <div style={{ padding: "18px 24px 0" }} aria-hidden="true">
+            <div className="ui-skeleton" style={{ height: 26, width: "38%", marginBottom: 12 }} />
+            <div className="ui-skeleton" style={{ height: 120 }} />
+          </div>
+        ) : null}
+        {children}
+      </main>
     </div>
   );
 }

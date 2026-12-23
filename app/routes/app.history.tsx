@@ -7,6 +7,7 @@ import { ensureShop } from "../lib/settings.server";
 import { effectivePlan } from "../lib/billing.server";
 import { PrintForm } from "../components/print-form";
 import {
+  PageIntro,
   documentLabel,
   documentListLabel,
   formatDateTime,
@@ -73,6 +74,10 @@ export default function HistoryPage() {
       >
         Print orders
       </s-button>
+
+      <s-section>
+        <PageIntro title="Every batch, one click to reprint" text="Printer jammed or a slip got damaged? Reprint just that one document instead of the whole batch." />
+      </s-section>
 
       {!data.reprintHistory ? (
         <s-section heading="Reprint history is a Pro feature">

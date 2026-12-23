@@ -58,7 +58,7 @@ import type {
   TemplateSettings,
 } from "../lib/types";
 import { eventChecked, eventValue } from "../lib/events";
-import { PaperOptions, checkedProp, disabledProp } from "../components/ui";
+import { Hero, PaperOptions, checkedProp, disabledProp } from "../components/ui";
 
 // Sample order for the live preview. Fixed date so server and client render
 // the same preview HTML (no hydration drift).
@@ -428,13 +428,13 @@ const INSERT_SNIPPETS: Array<{ label: string; code: string }> = [
 ];
 
 const cardStyle: React.CSSProperties = {
-  border: "1px solid #dfe3e8",
-  borderRadius: 14,
-  padding: 16,
+  border: "1px solid #e3e6ea",
+  borderRadius: 18,
+  padding: 18,
   background: "#fff",
   boxSizing: "border-box",
   minWidth: 0,
-  boxShadow: "0 1px 2px rgba(16,24,40,.05)",
+  boxShadow: "0 2px 6px rgba(16,24,40,.06), 0 14px 30px rgba(16,24,40,.05)",
 };
 
 export default function TemplatesPage() {
@@ -864,7 +864,14 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
 
   return (
     <s-page heading="Templates" inlineSize="large">
-      <s-section heading="Make your documents yours — in 3 easy steps">
+      <s-section>
+        <Hero
+          eyebrow="Templates"
+          title="Make your documents yours — in 3 easy steps"
+          sub="Pick a free design, add your store details, choose your paper. Or write your own HTML / CSS / Liquid template."
+        />
+      </s-section>
+      <s-section heading="Start here">
         <div
           style={{
             display: "flex",

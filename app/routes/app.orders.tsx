@@ -15,6 +15,7 @@ import { ensureShop } from "../lib/settings.server";
 import { PrintForm } from "../components/print-form";
 import { ExportButton } from "../components/export-button";
 import {
+  PageIntro,
   checkedProp,
   disabledProp,
   eventChecked,
@@ -258,6 +259,10 @@ export default function OrdersPage() {
           {data.error}
         </s-banner>
       ) : null}
+
+      <s-section>
+        <PageIntro title="Bulk print, in parcel order" text="Filter, select up to 500 orders, and print pick list + packing slips + invoices collated for packing. COD orders can go first." />
+      </s-section>
 
       <s-section
         heading="Filter orders"

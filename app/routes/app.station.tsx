@@ -18,7 +18,7 @@ import {
 } from "../lib/autoprint.server";
 import { retryDueInvoiceEmails } from "../lib/email.server";
 import { PrintForm } from "../components/print-form";
-import { disabledProp, loadingProp, paperLabel } from "../components/ui";
+import { Hero, StatCard, disabledProp, loadingProp, paperLabel } from "../components/ui";
 
 // Print Station (all plans, incl. Free): leave this page open in
 // the warehouse. New
@@ -195,6 +195,21 @@ export default function StationPage() {
         }
       >
         <s-stack gap="base">
+          <Hero
+            eyebrow={data.autoPrintEnabled ? "Auto-print on" : "Auto-print off"}
+            title={
+              visibleJobs.length === 0
+                ? "Watching for new orders"
+                : `${visibleJobs.length} order${visibleJobs.length === 1 ? "" : "s"} in the queue`
+            }
+            sub="Keep this page open on the warehouse computer. Each new order is claimed once and printed automatically — never twice."
+          >
+            <div className="ui-stats">
+              <StatCard value={String(visibleJobs.length)} label="Waiting to print" />
+              <StatCard value={String(failed.length)} label="Need attention" />
+              <StatCard value={paperLabel(paperSize)} label="Paper size" />
+            </div>
+          </Hero>
           {!data.autoPrintEnabled ? (
             <s-button variant="secondary" href="/app/settings">
               Open settings

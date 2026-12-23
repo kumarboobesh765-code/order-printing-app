@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { PAPER_OPTIONS, paperOption } from "../lib/types";
 
 // Shared presentation helpers for the admin pages (Polaris web components).
@@ -164,5 +165,83 @@ export function UsageMeter({
           : "Limit reached — printing pauses until next month or an upgrade. You are never auto-charged."}
       </s-text>
     </s-stack>
+  );
+}
+
+/** Gradient hero banner (Home / Station). Styles: app-shell ui-* CSS. */
+export function Hero({
+  eyebrow,
+  title,
+  sub,
+  children,
+}: {
+  eyebrow: string;
+  title: string;
+  sub: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="ui-hero">
+      <div className="ui-eyebrow">{eyebrow}</div>
+      <div className="ui-hero-title">{title}</div>
+      <div className="ui-hero-sub">{sub}</div>
+      {children}
+    </div>
+  );
+}
+
+export function StatCard({ value, label }: { value: string; label: string }) {
+  return (
+    <div className="ui-stat">
+      <div className="ui-stat-value">{value}</div>
+      <div className="ui-stat-label">{label}</div>
+    </div>
+  );
+}
+
+/** Soft intro strip at the top of a page section. */
+export function PageIntro({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="ui-intro">
+      <div className="ui-intro-title">{title}</div>
+      <div className="ui-intro-text">{text}</div>
+    </div>
+  );
+}
+
+export function ActionCard({
+  href,
+  icon,
+  title,
+  text,
+}: {
+  href: string;
+  icon: string;
+  title: string;
+  text: string;
+}) {
+  return (
+    <a className="ui-action-card" href={href}>
+      <span className="ui-action-icon" aria-hidden="true">
+        {icon}
+      </span>
+      <span className="ui-action-title">{title}</span>
+      <div className="ui-action-text">{text}</div>
+    </a>
+  );
+}
+
+/** Loading placeholder rows (skeleton shimmer). */
+export function SkeletonRows({ rows = 3 }: { rows?: number }) {
+  return (
+    <div aria-hidden="true" style={{ display: "grid", gap: 10 }}>
+      {Array.from({ length: rows }).map((_, i) => (
+        <div
+          key={i}
+          className="ui-skeleton"
+          style={{ width: `${92 - i * 14}%` }}
+        />
+      ))}
+    </div>
   );
 }

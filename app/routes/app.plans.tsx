@@ -19,7 +19,7 @@ import {
   syncPlanFromBilling,
 } from "../lib/billing.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
-import { UsageMeter } from "../components/ui";
+import { PageIntro, UsageMeter } from "../components/ui";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
@@ -100,6 +100,10 @@ export default function PlansPage() {
         subheading={`Auto-print is included on every plan, including Free. Paid plans start with a ${data.trialDays}-day free trial. The Free plan hard-stops at its limit — never a surprise charge.`}
       >
         <s-stack gap="base">
+          <PageIntro
+            title="Flat pricing, no per-order surprises"
+            text="Auto-print is included even on Free. Upgrade only for unlimited orders, your logo, more printers and print rules."
+          />
           {actionData?.error ? (
             <s-banner tone="critical" heading="Billing unavailable">
               {actionData.error}
@@ -129,20 +133,33 @@ export default function PlansPage() {
             {PLANS.map((plan) => {
               const isCurrent = plan.handle === data.currentHandle;
               return (
-                <s-section key={plan.handle} heading={plan.name}>
-                  <s-stack gap="small-100">
-                    <s-text type="strong">
-                      {plan.priceUsd === 0
-                        ? "Free"
-                        : `$${plan.priceUsd.toFixed(2)}/mo`}
-                    </s-text>
-                    <s-stack gap="small-500">
-                      {plan.features.map((feature) => (
-                        <s-text key={feature} color="subdued">
-                          ✓ {feature}
-                        </s-text>
-                      ))}
-                    </s-stack>
+                <div
+                  key={plan.handle}
+                  className={`ui-plan-card${plan.handle === "basic" ? " is-popular" : ""}`}
+                >
+                  <s-stack direction="inline" gap="small-100" alignItems="center" justifyContent="space-between">
+                    <s-heading>{plan.name}</s-heading>
+                    {plan.handle === "basic" ? (
+                      <s-badge tone="success">Most popular</s-badge>
+                    ) : null}
+                  </s-stack>
+                  <div className="ui-price">
+                    {plan.priceUsd === 0 ? (
+                      "Free"
+                    ) : (
+                      <>
+                        ${plan.priceUsd.toFixed(2)}
+                        <small> / month</small>
+                      </>
+                    )}
+                  </div>
+                  <div style={{ display: "grid", gap: 8, flex: 1 }}>
+                    {plan.features.map((feature) => (
+                      <div key={feature} className="ui-check">
+                        {feature}
+                      </div>
+                    ))}
+                  </div>
                     {isCurrent ? (
                       <s-badge tone="success">Current plan</s-badge>
                     ) : plan.handle === "free" ? (
@@ -164,8 +181,7 @@ export default function PlansPage() {
                         </s-button>
                       </Form>
                     )}
-                  </s-stack>
-                </s-section>
+                </div>
               );
             })}
           </s-grid>

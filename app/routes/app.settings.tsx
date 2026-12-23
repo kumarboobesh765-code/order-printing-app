@@ -14,6 +14,7 @@ import db from "../db.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
 import { isPaperSize } from "../lib/types";
 import {
+  PageIntro,
   PaperOptions,
   UsageMeter,
   checkedProp,
@@ -114,6 +115,9 @@ export default function SettingsPage() {
 
   return (
     <s-page heading="Settings">
+      <s-section>
+        <PageIntro title="Set it once, print every day" text="Defaults here pre-fill every batch and power auto-print. Changes apply to the next print — nothing already printed changes." />
+      </s-section>
       <s-section
         heading="Print defaults"
         subheading="These defaults pre-fill the orders queue every time you print. You can still change them per batch."
