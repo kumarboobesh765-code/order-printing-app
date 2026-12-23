@@ -2,7 +2,18 @@
 // document renderer can be smoke-tested outside Shopify.
 
 export type DocumentType = "invoice" | "packing_slip" | "pick_list";
-export type PaperSize = "a4" | "letter" | "thermal_4x6";
+export type PaperSize = "a4" | "letter" | "thermal_4x6" | "receipt_80mm";
+
+export const PAPER_SIZES: PaperSize[] = [
+  "a4",
+  "letter",
+  "thermal_4x6",
+  "receipt_80mm",
+];
+
+export function isPaperSize(value: string): value is PaperSize {
+  return (PAPER_SIZES as string[]).includes(value);
+}
 export type SortBy = "courier" | "cod" | "sku" | "age";
 export type PickListMode = "consolidated" | "per_order";
 
@@ -41,8 +52,12 @@ export interface PrintOrder {
   courier: string | null; // tracking company or shipping method
   items: PrintLineItem[];
   fulfillments: PrintFulfilment[];
+  // Shopify semantics: subtotal is AFTER line discounts (discounted line
+  // totals sum to it); totalDiscounts is already reflected in subtotal.
+  // total = subtotal + shipping + (taxesIncluded ? 0 : totalTax).
   subtotal: string;
   totalTax: string;
+  taxesIncluded: boolean; // true: totalTax is inside prices, not added
   totalShipping: string;
   totalDiscounts: string;
   total: string;

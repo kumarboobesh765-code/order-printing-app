@@ -109,17 +109,27 @@ npm run typecheck
   `BILLING_TEST=false`, never persisted; remove to restore real plan).
 - Auto-print (Growth): `orders/create` webhook queues jobs; the Print
   station page (`/app/station`) polls and prints while left open.
+  Jobs are atomically claimed (queued -> printing) before printing and
+  marked done on print success, so reloads/next orders never reprint;
+  stale claims (>10 min) requeue, capped at 5 attempts then failed
+  with a Retry button.
   The app self-registers the `orders/create` webhook via Admin GraphQL
   on load (`app/lib/webhooks.server.ts`, cached per shop) — no Dev
   Dashboard version release or Shopify CLI needed. The TOML subscription
   in `shopify.app.toml.example` remains as documentation/fallback.
 - Auto-email invoice: optional Resend. Set `RESEND_API_KEY` (+ optional
-  `EMAIL_FROM`) in Render env; without it jobs queue as pending.
+  `EMAIL_FROM`) in Render env; without it jobs queue as pending and
+  send once the key exists. Failures retry with backoff (1m/5m/15m/
+  1h/4h, max 5 attempts) on webhook/station/home loads, or via cron:
+  `GET /cron/email-retry` with `Authorization: Bearer $CRON_SECRET`.
+  Recipient email is cleared on send, terminal failure, uninstall,
+  and customers/redact.
 - Barcode (Code128, order name) + QR are real/scannable.
 
 ## Known limits
 
 - Print output is browser print (HTML + print CSS), not generated PDF.
-- Orders queue loads the 250 most recent matching orders per view;
-  selection/print batches support up to 500 orders.
+- Orders queue cursor-paginates (250/page) up to 500 matching orders;
+  selection/print batches support up to 500 orders. Paper sizes: A4,
+  Letter, 4x6 thermal, 80mm receipt.
 - COD detection is heuristic (gateway names, tags, outstanding amount).

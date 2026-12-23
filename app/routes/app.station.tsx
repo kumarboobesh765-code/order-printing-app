@@ -10,38 +10,83 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { syncPlanFromBilling } from "../lib/billing.server";
 import { ensureShop } from "../lib/settings.server";
+import {
+  claimNextBatch,
+  completeClaimedJobs,
+  retryFailedJobs,
+  skipJobs,
+} from "../lib/autoprint.server";
+import { retryDueInvoiceEmails } from "../lib/email.server";
 import { PrintForm } from "../components/print-form";
 import { disabledProp, loadingProp } from "../components/ui";
 
 // Print Station (Growth): leave this page open in the warehouse. New
-// orders arrive via the orders/create webhook into AutoPrintJob; the page
-// polls every 15s and auto-submits the print form for queued jobs
-// (browser may require allowing popups for this app).
+// orders arrive via orders/create into AutoPrintJob. The loader
+// atomically claims the oldest queued batch (queued -> printing)
+// before anything prints, so reloads / next orders / a second
+// station can never reprint it. Only a batch claimed by THIS loader
+// response auto-prints; already-printing jobs (popup blocked, page
+// reloaded) wait for a manual Print click. On print success the
+// batch is marked done; stale claims requeue after 10 minutes.
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const plan = await syncPlanFromBilling(billing, shop, { maxAgeMs: 60_000 });
-  const jobs = await db.autoPrintJob.findMany({
-    where: { shopId: shop.id, status: { in: ["queued", "failed"] } },
+  // Opportunistic email retry (also on webhook + cron endpoint).
+  void retryDueInvoiceEmails(shop.id).catch(() => {});
+  if (!plan.autoPrint || !shop.autoPrintEnabled) {
+    const jobs = await db.autoPrintJob.findMany({
+      where: { shopId: shop.id, status: { in: ["queued", "printing", "failed"] } },
+      orderBy: { createdAt: "asc" },
+      take: 100,
+    });
+    return {
+      isGrowth: plan.autoPrint,
+      autoPrintEnabled: shop.autoPrintEnabled,
+      claimToken: null as string | null,
+      claimedNow: false,
+      jobs: jobs.map(serializeJob),
+    };
+  }
+  const batch = await claimNextBatch(shop.id);
+  const failed = await db.autoPrintJob.findMany({
+    where: { shopId: shop.id, status: "failed" },
     orderBy: { createdAt: "asc" },
-    take: 100,
+    take: 50,
   });
   return {
-    isGrowth: plan.autoPrint,
-    autoPrintEnabled: shop.autoPrintEnabled,
-    jobs: jobs.map((j) => ({
-      id: j.id,
-      orderId: j.orderId,
-      orderName: j.orderName,
-      status: j.status,
-      documentTypes: j.documentTypes,
-      paperSize: j.paperSize,
-      lastError: j.lastError,
-      createdAt: j.createdAt.toISOString(),
-    })),
+    isGrowth: true,
+    autoPrintEnabled: true,
+    claimToken: batch.claimToken,
+    claimedNow: batch.claimedNow,
+    jobs: [...batch.jobs.map(serializeJob), ...failed.map(serializeJob)],
   };
 };
+
+function serializeJob(j: {
+  id: string;
+  orderId: string;
+  orderName: string;
+  status: string;
+  documentTypes: string;
+  paperSize: string;
+  attempts: number;
+  lastError: string | null;
+  createdAt: Date;
+}) {
+  return {
+    id: j.id,
+    orderId: j.orderId,
+    orderName: j.orderName,
+    status: j.status,
+    documentTypes: j.documentTypes,
+    paperSize: j.paperSize,
+    attempts: j.attempts,
+    lastError: j.lastError,
+    createdAt: j.createdAt.toISOString(),
+  };
+}
 
 export const action = async ({ request }: ActionFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -49,15 +94,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await request.formData();
   const ids = form.getAll("jobIds").map(String);
   const intent = String(form.get("intent") ?? "done");
+  const claimToken = String(form.get("claimToken") ?? "") || null;
   if (!ids.length) return { ok: false, intent, updated: 0 };
-  const { count } = await db.autoPrintJob.updateMany({
-    where: { shopId: shop.id, id: { in: ids } },
-    data:
-      intent === "skip"
-        ? { status: "skipped" }
-        : { status: "done", printedAt: new Date(), lastError: null },
-  });
-  return { ok: count > 0, intent, updated: count };
+  let updated = 0;
+  if (intent === "skip") updated = await skipJobs(shop.id, ids);
+  else if (intent === "retry") updated = await retryFailedJobs(shop.id, ids);
+  else updated = await completeClaimedJobs(shop.id, ids, claimToken);
+  return { ok: updated > 0, intent, updated };
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
@@ -67,12 +110,8 @@ export default function StationPage() {
   const revalidator = useRevalidator();
   const fetcher = useFetcher<typeof action>();
   const formRef = useRef<HTMLDivElement>(null);
-  // Optimistically hide jobs the merchant just marked; loader data
-  // catches up on revalidation. Cleared when fresh jobs arrive.
   const [handledIds, setHandledIds] = useState<string[]>([]);
   const busy = fetcher.state !== "idle";
-  // Hide handled jobs optimistically; if the action updated nothing,
-  // show them again (queue had already changed).
   const hideHandled = busy || fetcher.data?.ok;
   const visibleJobs = hideHandled
     ? data.jobs.filter((j) => !handledIds.includes(j.id))
@@ -82,39 +121,43 @@ export default function StationPage() {
       ? fetcher.data.ok
         ? fetcher.data.intent === "skip"
           ? `Skipped ${fetcher.data.updated} job${fetcher.data.updated === 1 ? "" : "s"}.`
-          : `Marked ${fetcher.data.updated} job${fetcher.data.updated === 1 ? "" : "s"} as printed.`
+          : fetcher.data.intent === "retry"
+            ? `Re-queued ${fetcher.data.updated} job${fetcher.data.updated === 1 ? "" : "s"} — they will print on the next claim.`
+            : `Printed ${fetcher.data.updated} job${fetcher.data.updated === 1 ? "" : "s"}.`
         : "Nothing was updated — the queue may have already changed."
       : null;
-  const queued = visibleJobs.filter((j) => j.status === "queued");
-  const queuedKey = queued.map((j) => j.id).join(",");
+  // Only claimed (printing) jobs are printable from here; queued jobs
+  // shown while auto-print is off are informational.
+  const printable = visibleJobs.filter((j) => j.status === "printing");
+  const failed = visibleJobs.filter((j) => j.status === "failed");
+  const printableKey = printable.map((j) => j.id).join(",");
   const attempted = useRef<string>("");
 
-  // Submit programmatically: s-button does not submit name/value with
-  // a form, so intent on the button never reached the action.
-  const markJobs = (intent: "done" | "skip") => {
-    const ids = queued.map((j) => j.id);
-    if (!ids.length || busy) return;
+  const submitIntent = (intent: "done" | "skip" | "retry", ids: string[]) => {
+    if (!ids.length) return;
     setHandledIds((prev) => [...prev, ...ids]);
     const formData = new FormData();
     formData.set("intent", intent);
+    if (data.claimToken) formData.set("claimToken", data.claimToken);
     ids.forEach((id) => formData.append("jobIds", id));
     fetcher.submit(formData, { method: "post" });
   };
 
-  // Poll for new queued jobs.
+  // Poll for new orders; loader claims the next batch when free.
   useEffect(() => {
     const t = window.setInterval(() => revalidator.revalidate(), 15_000);
     return () => window.clearInterval(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Auto-print when new queued jobs appear (once per job set).
+  // Auto-print ONLY a batch claimed by the latest loader response,
+  // once per batch. Already-printing jobs never auto-reprint.
   useEffect(() => {
-    if (!queuedKey || attempted.current === queuedKey) return;
-    attempted.current = queuedKey;
-    const form = formRef.current?.querySelector("form");
-    form?.requestSubmit();
-  }, [queuedKey]);
+    if (!data.claimedNow || !printableKey) return;
+    if (attempted.current === printableKey) return;
+    attempted.current = printableKey;
+    formRef.current?.querySelector("form")?.requestSubmit();
+  }, [data.claimedNow, printableKey]);
 
   if (!data.isGrowth) {
     return (
@@ -134,11 +177,11 @@ export default function StationPage() {
     );
   }
 
-  const documents = queued[0]?.documentTypes.split(",") ?? [
+  const documents = printable[0]?.documentTypes.split(",") ?? [
     "packing_slip",
     "invoice",
   ];
-  const paperSize = queued[0]?.paperSize ?? "a4";
+  const paperSize = printable[0]?.paperSize ?? "a4";
 
   return (
     <s-page heading="Print station">
@@ -146,7 +189,7 @@ export default function StationPage() {
         heading="Auto-print queue"
         subheading={
           data.autoPrintEnabled
-            ? "Leave this page open — new orders print automatically. Allow popups for this app if your browser blocks the print tab."
+            ? "Leave this page open — new orders are claimed and print automatically, once each. Allow popups for this app if your browser blocks the print tab."
             : "Auto-print is off. Turn it on in Settings, then leave this page open."
         }
       >
@@ -156,8 +199,11 @@ export default function StationPage() {
               Open settings
             </s-button>
           ) : null}
-          {feedback ? (
-            <s-banner tone="success">{feedback}</s-banner>
+          {feedback ? <s-banner tone="success">{feedback}</s-banner> : null}
+          {failed.length > 0 ? (
+            <s-banner tone="critical" heading="Some jobs need attention">
+              {failed.map((j) => `${j.orderName}: ${j.lastError ?? "failed"}`).join(" · ")}
+            </s-banner>
           ) : null}
           {visibleJobs.length === 0 ? (
             <s-empty-state heading="Queue is empty">
@@ -177,9 +223,16 @@ export default function StationPage() {
                 >
                   <s-text>
                     {job.orderName} · {job.documentTypes} · {job.paperSize}
+                    {job.attempts > 1 ? ` · attempt ${job.attempts}` : ""}
                   </s-text>
                   <s-badge
-                    tone={job.status === "failed" ? "critical" : "info"}
+                    tone={
+                      job.status === "failed"
+                        ? "critical"
+                        : job.status === "printing"
+                          ? "warning"
+                          : "info"
+                    }
                   >
                     {job.status}
                   </s-badge>
@@ -188,12 +241,19 @@ export default function StationPage() {
             </s-stack>
           )}
 
-          {queued.length > 0 ? (
+          {printable.length > 0 ? (
             <div ref={formRef}>
-              <PrintForm>
+              <PrintForm
+                onSuccess={() =>
+                  submitIntent(
+                    "done",
+                    printable.map((j) => j.id),
+                  )
+                }
+              >
                 {(printing) => (
                   <>
-                    {queued.map((job) => (
+                    {printable.map((job) => (
                       <input
                         key={job.id}
                         type="hidden"
@@ -221,8 +281,8 @@ export default function StationPage() {
                       variant="primary"
                       {...(printing ? { loading: true } : {})}
                     >
-                      Print {queued.length} queued order
-                      {queued.length === 1 ? "" : "s"}
+                      Print {printable.length} claimed order
+                      {printable.length === 1 ? "" : "s"}
                     </s-button>
                   </>
                 )}
@@ -230,7 +290,12 @@ export default function StationPage() {
               <s-stack direction="inline" gap="small-100">
                 <s-button
                   variant="secondary"
-                  onClick={() => markJobs("done")}
+                  onClick={() =>
+                    submitIntent(
+                      "done",
+                      printable.map((j) => j.id),
+                    )
+                  }
                   {...disabledProp(busy)}
                   {...loadingProp(busy)}
                 >
@@ -238,13 +303,32 @@ export default function StationPage() {
                 </s-button>
                 <s-button
                   variant="tertiary"
-                  onClick={() => markJobs("skip")}
+                  onClick={() =>
+                    submitIntent(
+                      "skip",
+                      printable.map((j) => j.id),
+                    )
+                  }
                   {...disabledProp(busy)}
                 >
                   Skip
                 </s-button>
               </s-stack>
             </div>
+          ) : null}
+          {failed.length > 0 ? (
+            <s-button
+              variant="secondary"
+              onClick={() =>
+                submitIntent(
+                  "retry",
+                  failed.map((j) => j.id),
+                )
+              }
+              {...disabledProp(busy)}
+            >
+              Retry {failed.length} failed job{failed.length === 1 ? "" : "s"}
+            </s-button>
           ) : null}
         </s-stack>
       </s-section>

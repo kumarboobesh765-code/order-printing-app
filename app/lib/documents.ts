@@ -262,17 +262,76 @@ function docFooter(order: PrintOrder, settings: TemplateSettings): string {
   </footer>`;
 }
 
-export function renderInvoice(order: PrintOrder, settings: TemplateSettings): string {
-  const totals: Array<[string, string, string?]> = [["Subtotal", order.subtotal]];
-  if (Number(order.totalDiscounts) > 0) {
-    totals.push(["Discounts", `-${order.totalDiscounts}`, "discount"]);
+export interface InvoiceTotalRow {
+  label: string;
+  amount: string; // signed decimal string
+  kind?: "discount" | "free" | "memo";
+  additive: boolean; // false = informational only (already in total)
+}
+
+/**
+ * Reconciling invoice totals. Shopify's subtotal is already AFTER
+ * discounts, so subtracting totalDiscounts again (the old code)
+ * double-counted them; tax-inclusive orders likewise had tax added a
+ * second time. Rows here always sum (additive rows) to the grand
+ * total: gross subtotal, minus discounts, plus shipping, plus tax
+ * only when tax-exclusive. Any residual (duties, tips, rounding)
+ * becomes an explicit Adjustment row instead of a silent mismatch.
+ */
+export function invoiceTotals(order: PrintOrder): InvoiceTotalRow[] {
+  const subtotal = Number(order.subtotal) || 0;
+  const discounts = Number(order.totalDiscounts) || 0;
+  const shipping = Number(order.totalShipping) || 0;
+  const tax = Number(order.totalTax) || 0;
+  const total = Number(order.total) || 0;
+  const rows: InvoiceTotalRow[] = [];
+  if (discounts > 0) {
+    rows.push({
+      label: "Subtotal before discounts",
+      amount: (subtotal + discounts).toFixed(2),
+      additive: true,
+    });
+    rows.push({
+      label: "Discounts",
+      amount: (-discounts).toFixed(2),
+      kind: "discount",
+      additive: true,
+    });
+  } else {
+    rows.push({ label: "Subtotal", amount: subtotal.toFixed(2), additive: true });
   }
-  totals.push([
-    "Shipping",
-    order.totalShipping,
-    Number(order.totalShipping) === 0 ? "free" : undefined,
-  ]);
-  if (Number(order.totalTax) > 0) totals.push(["Tax", order.totalTax]);
+  rows.push({
+    label: "Shipping",
+    amount: shipping.toFixed(2),
+    kind: shipping === 0 ? "free" : undefined,
+    additive: true,
+  });
+  if (tax > 0 && order.taxesIncluded) {
+    rows.push({
+      label: "Includes tax",
+      amount: tax.toFixed(2),
+      kind: "memo",
+      additive: false,
+    });
+  } else if (tax > 0) {
+    rows.push({ label: "Tax", amount: tax.toFixed(2), additive: true });
+  }
+  const additiveSum = rows
+    .filter((r) => r.additive)
+    .reduce((sum, r) => sum + Number(r.amount), 0);
+  const residual = Math.round((total - additiveSum) * 100) / 100;
+  if (Math.abs(residual) >= 0.01) {
+    rows.push({
+      label: "Adjustment",
+      amount: residual.toFixed(2),
+      additive: true,
+    });
+  }
+  return rows;
+}
+
+export function renderInvoice(order: PrintOrder, settings: TemplateSettings): string {
+  const totals = invoiceTotals(order);
   return `<section class="doc doc-invoice">
     ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings)}
     ${paymentBanner(order, settings, { prepaid: true })}
@@ -285,8 +344,8 @@ export function renderInvoice(order: PrintOrder, settings: TemplateSettings): st
       settings.showPrices
         ? `<div class="totals-wrap"><table class="totals">${totals
             .map(
-              ([label, amount, kind]) =>
-                `<tr${kind ? ` class="${kind}"` : ""}><td>${label}</td><td class="num">${kind === "free" ? "Free" : formatMoney(amount, order.currency)}</td></tr>`,
+              (row) =>
+                `<tr${row.kind ? ` class="${row.kind}"` : ""}><td>${row.label}</td><td class="num">${row.kind === "free" ? "Free" : formatMoney(row.amount, order.currency)}</td></tr>`,
             )
             .join("")}<tr class="grand"><td>Grand total</td><td class="num">${formatMoney(order.total, order.currency)}</td></tr></table></div>`
         : ""
@@ -387,6 +446,7 @@ const PAPER_CSS: Record<PaperSize, { page: string; margin: string; fontSize: str
   a4: { page: "A4", margin: "14mm", fontSize: "13px" },
   letter: { page: "Letter", margin: "0.55in", fontSize: "13px" },
   thermal_4x6: { page: "4in 6in", margin: "4mm", fontSize: "11px" },
+  receipt_80mm: { page: "80mm auto", margin: "3mm", fontSize: "11px" },
 };
 
 export function printCss(paperSize: PaperSize, accentColour: string): string {
@@ -430,6 +490,7 @@ export function printCss(paperSize: PaperSize, accentColour: string): string {
     table.totals { width: 320px; max-width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
     table.totals td { padding: 5px 8px; color: #3f444d; }
     table.totals tr.discount td { color: #1e7a34; font-weight: 600; }
+    table.totals tr.memo td { color: #8a909c; font-style: italic; font-size: 0.92em; }
     table.totals tr.grand td { font-weight: 900; font-size: 1.22em; color: #16181d; border-top: 2px solid ${accent}; background: #f7f8fa; padding-top: 8px; padding-bottom: 8px; }
     table.totals tr.grand td.num { color: ${accent}; }
     .units-line { color: #5c6270; font-size: 0.92em; margin: 2px 0 10px; }
@@ -444,26 +505,26 @@ export function printCss(paperSize: PaperSize, accentColour: string): string {
     .no-print { margin: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
     .no-print button { font-size: 15px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 8px; background: ${accent}; color: #fff; cursor: pointer; }
     @media print { .no-print { display: none; } }
-    /* 4x6 thermal: compact, stacked, big COD amount survives the small label. */
-    body.paper-thermal_4x6 .doc { padding: 0; }
-    body.paper-thermal_4x6 .doc-header { gap: 10px; padding-bottom: 7px; margin-bottom: 8px; border-bottom-width: 2px; }
-    body.paper-thermal_4x6 .logo { max-height: 30px; max-width: 110px; margin-bottom: 3px; }
-    body.paper-thermal_4x6 .store { font-size: 1.1em; }
-    body.paper-thermal_4x6 .doc-title h1 { font-size: 1.15em; }
-    body.paper-thermal_4x6 .order-name { font-size: 1.1em; }
-    body.paper-thermal_4x6 .cod { padding: 8px; gap: 8px; margin: 8px 0; border-left-width: 5px; }
-    body.paper-thermal_4x6 .cod-amount { font-size: 1.6em; }
-    body.paper-thermal_4x6 .prepaid { padding: 5px 8px; margin: 8px 0; }
-    body.paper-thermal_4x6 .addresses { flex-direction: column; gap: 8px; margin-bottom: 8px; }
-    body.paper-thermal_4x6 .address { padding: 7px 9px; }
-    body.paper-thermal_4x6 table.items thead th { padding: 5px 5px; }
-    body.paper-thermal_4x6 table.items tbody td { padding: 5px; }
-    body.paper-thermal_4x6 .sku { white-space: normal; overflow-wrap: anywhere; }
-    body.paper-thermal_4x6 table.totals { width: 100%; }
-    body.paper-thermal_4x6 .codes { gap: 14px; }
-    body.paper-thermal_4x6 .barcode { max-width: 58mm; height: auto; }
-    body.paper-thermal_4x6 .qr { width: 56px; height: 56px; }
-    body.paper-thermal_4x6 .doc-footer { margin-top: 10px; padding-top: 8px; }
+    /* 4x6 thermal + 80mm receipt: compact, stacked, big COD amount survives. */
+    body.paper-thermal_4x6 .doc , body.paper-receipt_80mm .doc { padding: 0; }
+    body.paper-thermal_4x6 .doc-header , body.paper-receipt_80mm .doc-header { gap: 10px; padding-bottom: 7px; margin-bottom: 8px; border-bottom-width: 2px; }
+    body.paper-thermal_4x6 .logo , body.paper-receipt_80mm .logo { max-height: 30px; max-width: 110px; margin-bottom: 3px; }
+    body.paper-thermal_4x6 .store , body.paper-receipt_80mm .store { font-size: 1.1em; }
+    body.paper-thermal_4x6 .doc-title h1 , body.paper-receipt_80mm .doc-title h1 { font-size: 1.15em; }
+    body.paper-thermal_4x6 .order-name , body.paper-receipt_80mm .order-name { font-size: 1.1em; }
+    body.paper-thermal_4x6 .cod , body.paper-receipt_80mm .cod { padding: 8px; gap: 8px; margin: 8px 0; border-left-width: 5px; }
+    body.paper-thermal_4x6 .cod-amount , body.paper-receipt_80mm .cod-amount { font-size: 1.6em; }
+    body.paper-thermal_4x6 .prepaid , body.paper-receipt_80mm .prepaid { padding: 5px 8px; margin: 8px 0; }
+    body.paper-thermal_4x6 .addresses , body.paper-receipt_80mm .addresses { flex-direction: column; gap: 8px; margin-bottom: 8px; }
+    body.paper-thermal_4x6 .address , body.paper-receipt_80mm .address { padding: 7px 9px; }
+    body.paper-thermal_4x6 table.items thead th , body.paper-receipt_80mm table.items thead th { padding: 5px 5px; }
+    body.paper-thermal_4x6 table.items tbody td , body.paper-receipt_80mm table.items tbody td { padding: 5px; }
+    body.paper-thermal_4x6 .sku , body.paper-receipt_80mm .sku { white-space: normal; overflow-wrap: anywhere; }
+    body.paper-thermal_4x6 table.totals , body.paper-receipt_80mm table.totals { width: 100%; }
+    body.paper-thermal_4x6 .codes , body.paper-receipt_80mm .codes { gap: 14px; }
+    body.paper-thermal_4x6 .barcode , body.paper-receipt_80mm .barcode { max-width: 58mm; height: auto; }
+    body.paper-thermal_4x6 .qr , body.paper-receipt_80mm .qr { width: 56px; height: 56px; }
+    body.paper-thermal_4x6 .doc-footer , body.paper-receipt_80mm .doc-footer { margin-top: 10px; padding-top: 8px; }
   `;
 }
 
@@ -559,7 +620,7 @@ export function renderPrintDocument(
 <body class="paper-${options.paperSize}">
 <div class="no-print">
   <button onclick="window.print()">Print ${docs.length} document${docs.length === 1 ? "" : "s"}</button>
-  <span>Paper: ${options.paperSize === "thermal_4x6" ? "4×6 thermal" : options.paperSize.toUpperCase()} — check printer paper size matches.</span>
+  <span>Paper: ${options.paperSize === "thermal_4x6" ? "4×6 thermal" : options.paperSize === "receipt_80mm" ? "80mm receipt" : options.paperSize.toUpperCase()} — check printer paper size matches.</span>
 </div>
 ${docs.map((d) => d.html).join("\n")}
 <script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 350); });</script>

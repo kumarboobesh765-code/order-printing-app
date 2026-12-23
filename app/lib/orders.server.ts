@@ -27,6 +27,7 @@ const ORDER_FIELDS = `
   totalDiscountsSet { shopMoney { amount } }
   totalPriceSet { shopMoney { amount } }
   totalOutstandingSet { shopMoney { amount } }
+  taxesIncluded
   email
   shippingAddress { name address1 address2 city province zip country phone }
   billingAddress { name address1 address2 city province zip country phone }
@@ -102,6 +103,7 @@ interface RawOrder {
   totalDiscountsSet: Money;
   totalPriceSet: Money;
   totalOutstandingSet: Money;
+  taxesIncluded?: boolean;
   email: string | null;
   shippingAddress: RawAddress | null;
   billingAddress: RawAddress | null;
@@ -237,6 +239,7 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     fulfillments,
     subtotal: amount(raw.subtotalPriceSet),
     totalTax: amount(raw.totalTaxSet),
+    taxesIncluded: Boolean(raw.taxesIncluded),
     totalShipping: amount(raw.totalShippingPriceSet),
     totalDiscounts: amount(raw.totalDiscountsSet),
     total: amount(raw.totalPriceSet),
@@ -277,30 +280,53 @@ async function graphqlJson<T>(
   return json.data;
 }
 
-/** Recent orders for the queue. Fetches up to 250 (GraphQL page max per
- *  request is 250 for orders connection `first`); COD/prepaid filtering is
- *  applied in-app because COD is not a native search filter. */
+/** Recent orders for the queue, cursor-paginated (250/page GraphQL max)
+ *  up to `limit` matched orders (500 = max batch). COD/prepaid filtering
+ *  is in-app (not a native search filter), so paging continues until
+ *  enough matches are found, pages run out, or a fetch cap is hit. */
 export async function fetchOrders(
   admin: AdminClient,
   filters: OrderFilters,
-  limit = 250,
+  limit = 500,
 ): Promise<PrintOrder[]> {
-  const data = await graphqlJson<{
-    orders: { nodes: RawOrder[] };
-  }>(
-    admin,
-    `#graphql
-      query PrintQueueOrders($first: Int!, $query: String) {
-        orders(first: $first, query: $query, sortKey: CREATED_AT, reverse: true) {
-          nodes { ${ORDER_FIELDS} }
-        }
-      }`,
-    { first: Math.min(limit, 250), query: buildOrderSearchQuery(filters) || null },
-  );
-  let orders = data.orders.nodes.map(mapOrder);
-  if (filters.payment === "cod") orders = orders.filter((o) => o.isCod);
-  if (filters.payment === "prepaid") orders = orders.filter((o) => !o.isCod);
-  return orders;
+  const matched: PrintOrder[] = [];
+  let cursor: string | null = null;
+  let fetched = 0;
+  const FETCH_CAP = 1500; // bound work when a payment filter matches rarely
+  while (matched.length < limit && fetched < FETCH_CAP) {
+    const pageSize = Math.min(250, FETCH_CAP - fetched);
+    const data: {
+      orders: {
+        nodes: RawOrder[];
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      };
+    } = await graphqlJson(
+      admin,
+      `#graphql
+        query PrintQueueOrders($first: Int!, $query: String, $after: String) {
+          orders(first: $first, query: $query, after: $after, sortKey: CREATED_AT, reverse: true) {
+            nodes { ${ORDER_FIELDS} }
+            pageInfo { hasNextPage endCursor }
+          }
+        }`,
+      {
+        first: pageSize,
+        query: buildOrderSearchQuery(filters) || null,
+        after: cursor,
+      },
+    );
+    fetched += data.orders.nodes.length;
+    for (const raw of data.orders.nodes) {
+      const order = mapOrder(raw);
+      if (filters.payment === "cod" && !order.isCod) continue;
+      if (filters.payment === "prepaid" && order.isCod) continue;
+      matched.push(order);
+      if (matched.length >= limit) break;
+    }
+    if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) break;
+    cursor = data.orders.pageInfo.endCursor;
+  }
+  return matched;
 }
 
 /** Fetch specific orders by GID for printing (chunked; nodes() lookup). */

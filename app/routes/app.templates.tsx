@@ -71,10 +71,11 @@ const SAMPLE_ORDER: PrintOrder = {
     },
   ],
   fulfillments: [],
-  subtotal: "1499.00",
+  subtotal: "1399.00",
   totalTax: "0.00",
   totalShipping: "49.00",
   totalDiscounts: "100.00",
+  taxesIncluded: false,
   total: "1448.00",
 };
 
@@ -256,7 +257,7 @@ export default function TemplatesPage() {
             financialStatus: "PAID",
             tags: [],
           };
-    const thermal = previewPaper === "thermal_4x6";
+    const thermal = previewPaper === "thermal_4x6" || previewPaper === "receipt_80mm";
     return `<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour)}
@@ -465,6 +466,7 @@ ${renderPackingSlip(sample, settings)}
                 <s-option value="a4">A4</s-option>
                 <s-option value="letter">Letter</s-option>
                 <s-option value="thermal_4x6">4×6 thermal</s-option>
+                  <s-option value="receipt_80mm">80mm receipt</s-option>
               </s-select>
             </s-grid>
             <iframe

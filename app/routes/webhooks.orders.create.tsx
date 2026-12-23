@@ -4,7 +4,7 @@ import db from "../db.server";
 import { effectivePlan } from "../lib/billing.server";
 import { ensureShop } from "../lib/settings.server";
 import { isCodOrder } from "../lib/orders.server";
-import { attemptInvoiceEmail } from "../lib/email.server";
+import { attemptInvoiceEmail, retryDueInvoiceEmails } from "../lib/email.server";
 
 // orders/create: enqueue auto-print (Growth) + auto-email invoice jobs.
 // HMAC verified by authenticate.webhook. Idempotent via unique
@@ -74,10 +74,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         lastError: email ? null : "No customer email on order",
       },
     });
-    if (job.status === "pending") {
+    if (job.status === "pending" || job.status === "failed") {
       // Best-effort; failure leaves job queued/failed for retry, webhook 200s.
       await attemptInvoiceEmail(job.id).catch(() => undefined);
     }
+    // Drain any older due jobs (e.g. queued before RESEND_API_KEY existed).
+    await retryDueInvoiceEmails(shop.id).catch(() => undefined);
   }
 
   return new Response();

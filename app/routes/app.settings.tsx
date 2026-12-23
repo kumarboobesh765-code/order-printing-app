@@ -19,6 +19,11 @@ import {
   eventValue,
 } from "../components/ui";
 
+function validPaper(value: FormDataEntryValue | null): string {
+  const v = String(value ?? "a4");
+  return ["a4", "letter", "thermal_4x6", "receipt_80mm"].includes(v) ? v : "a4";
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
@@ -54,7 +59,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data.defaultDocuments = documents.length
       ? documents.join(",")
       : "packing_slip,invoice";
-    data.defaultPaperSize = String(form.get("paperSize") ?? "a4");
+    data.defaultPaperSize = validPaper(form.get("paperSize"));
     data.defaultSort = String(form.get("sortBy") ?? "age");
     data.pickListMode = String(form.get("pickListMode") ?? "consolidated");
     data.printByFulfilment = form.get("byFulfilment") === "on";
@@ -66,7 +71,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data.autoPrintDocuments = autoPrintDocuments.length
       ? autoPrintDocuments.join(",")
       : "packing_slip,invoice";
-    data.autoPrintPaperSize = String(form.get("autoPrintPaperSize") ?? "a4");
+    data.autoPrintPaperSize = validPaper(form.get("autoPrintPaperSize"));
     data.autoPrintPayment = String(form.get("autoPrintPayment") ?? "any");
   }
   await db.shop.update({ where: { id: shop.id }, data });
@@ -152,6 +157,7 @@ export default function SettingsPage() {
                   <s-option value="a4">A4</s-option>
                   <s-option value="letter">Letter</s-option>
                   <s-option value="thermal_4x6">4×6 thermal</s-option>
+                  <s-option value="receipt_80mm">80mm receipt</s-option>
                 </s-select>
                 <s-select
                   label="Default sort"
@@ -254,6 +260,7 @@ export default function SettingsPage() {
                 <s-option value="a4">A4</s-option>
                 <s-option value="letter">Letter</s-option>
                 <s-option value="thermal_4x6">4×6 thermal</s-option>
+                  <s-option value="receipt_80mm">80mm receipt</s-option>
               </s-select>
               <s-select
                 label="Auto-print orders"

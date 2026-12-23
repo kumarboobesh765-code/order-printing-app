@@ -46,7 +46,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   let orders: Awaited<ReturnType<typeof fetchOrders>> = [];
   let error: string | null = null;
   try {
-    orders = await fetchOrders(admin, filters);
+    orders = await fetchOrders(admin, filters, MAX_BATCH_SIZE);
   } catch (e) {
     error = e instanceof Error ? e.message : "Could not load orders";
   }
@@ -309,6 +309,7 @@ export default function OrdersPage() {
                     <s-option value="a4">A4</s-option>
                     <s-option value="letter">Letter</s-option>
                     <s-option value="thermal_4x6">4×6 thermal</s-option>
+                    <s-option value="receipt_80mm">80mm receipt</s-option>
                   </s-select>
                   <s-select
                     label="Sort parcels by"

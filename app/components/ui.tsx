@@ -64,6 +64,7 @@ export function formatMoney(
 
 export function paperLabel(paperSize: string): string {
   if (paperSize === "thermal_4x6") return "4×6 thermal";
+  if (paperSize === "receipt_80mm") return "80mm receipt";
   return paperSize.toUpperCase();
 }
 

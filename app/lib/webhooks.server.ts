@@ -19,8 +19,11 @@ interface AdminClient {
   ) => Promise<Response>;
 }
 
-const SUCCESS_TTL_MS = 6 * 60 * 60 * 1000;
-const FAILURE_TTL_MS = 15 * 60 * 1000;
+// Short success TTL: uninstall deletes the subscription, so a long
+// cache could leave auto-print dead after reinstall. 30m bounds it;
+// uninstall/shop-redact also clear the cache immediately.
+const SUCCESS_TTL_MS = 30 * 60 * 1000;
+const FAILURE_TTL_MS = 5 * 60 * 1000;
 
 interface CacheEntry {
   callbackUrl: string;
@@ -193,6 +196,13 @@ async function ensure(admin: AdminClient, shopDomain: string): Promise<void> {
  * Ensure the orders/create webhook subscription exists for this shop.
  * Safe to call on every app load — cached/deduped, never throws.
  */
+/** Forget the cached registration (uninstall / shop redact), so the
+ *  next authenticated load re-verifies and re-registers if needed. */
+export function clearWebhookEnsureCache(shopDomain: string): void {
+  cache.delete(shopDomain);
+  inFlight.delete(shopDomain);
+}
+
 export function ensureWebhookSubscription(
   admin: AdminClient,
   shopDomain: string,

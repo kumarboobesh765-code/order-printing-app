@@ -6,7 +6,8 @@ import { fetchOrdersByIds } from "../lib/orders.server";
 import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
 import { MAX_BATCH_SIZE } from "../config/plans";
 import { syncPlanFromBilling } from "../lib/billing.server";
-import type { DocumentType, PaperSize, PickListMode, PrintOptions, SortBy } from "../lib/types";
+import { isPaperSize } from "../lib/types";
+import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/types";
 
 // Print route: receives the batch setup from the orders queue (or a single
 // document reprint from history), records a PrintJob + PrintJobItems, and
@@ -24,9 +25,7 @@ function parseOptions(form: FormData): PrintOptions {
   const pickListMode = String(form.get("pickListMode") ?? "consolidated");
   return {
     documents: documents.length ? documents : ["packing_slip"],
-    paperSize: (["a4", "letter", "thermal_4x6"].includes(paperSize)
-      ? paperSize
-      : "a4") as PaperSize,
+    paperSize: isPaperSize(paperSize) ? paperSize : "a4",
     sortBy: (["courier", "cod", "sku", "age"].includes(sortBy)
       ? sortBy
       : "age") as SortBy,

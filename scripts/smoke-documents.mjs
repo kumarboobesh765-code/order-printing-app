@@ -6,6 +6,7 @@ import {
   estimatePages,
   printCss,
   renderBatchDocuments,
+  invoiceTotals,
   renderInvoice,
   renderPackingSlip,
   renderPickListPerOrder,
@@ -47,6 +48,7 @@ function order(overrides) {
     totalTax: "0.00",
     totalShipping: "0.00",
     totalDiscounts: "0.00",
+    taxesIncluded: false,
     total: "1499.00",
     ...overrides,
   };
@@ -192,8 +194,8 @@ const discounted = order({
   totalDiscounts: "400.00",
   totalShipping: "49.00",
   totalTax: "0.00",
-  total: "1249.00",
-  codAmount: "1249.00",
+  total: "1649.00",
+  codAmount: "1649.00",
   items: [
     { title: "Hoodie", variantTitle: null, sku: "HD-1", quantity: 2, unitPrice: "800.00", lineTotal: "1600.00" },
   ],
@@ -201,7 +203,9 @@ const discounted = order({
 const discountedInvoice = renderInvoice(discounted, settings);
 assert.ok(discountedInvoice.includes(">Discounts<"));
 assert.ok(discountedInvoice.includes("-₹400.00") || discountedInvoice.includes("-400"));
-assert.ok(discountedInvoice.includes("1,249"), "grand total after discount + shipping");
+assert.ok(discountedInvoice.includes("1,649"), "grand total = discounted subtotal + shipping");
+assert.ok(discountedInvoice.includes("Subtotal before discounts"), "gross subtotal shown");
+assert.ok(discountedInvoice.includes("2,000"), "gross = 1600 + 400 discount");
 const lineSum = discounted.items.reduce((sum, i) => sum + Number(i.lineTotal), 0);
 assert.equal(lineSum, Number(discounted.subtotal), "line totals sum to subtotal");
 
@@ -289,3 +293,63 @@ assert.equal(
   7,
 );
 console.log("withTimeoutFallback guard passed");
+
+// --- Audit fix 2: invoice totals reconcile exactly ---
+function additiveSum(rows) {
+  return rows.filter((r) => r.additive).reduce((s, r) => s + Number(r.amount), 0);
+}
+// Discounted + tax-exclusive: items 2x600=1200 after 300 discount
+// (gross 1500), shipping 50, tax 60 added => total 1310.
+const discTaxExcl = order({
+  items: [{ title: "Hoodie", variantTitle: null, sku: "HD-1", quantity: 2, unitPrice: "600.00", lineTotal: "1200.00" }],
+  subtotal: "1200.00", totalDiscounts: "300.00", totalShipping: "50.00",
+  totalTax: "60.00", taxesIncluded: false, total: "1310.00", codAmount: "1310.00",
+});
+let rows = invoiceTotals(discTaxExcl);
+assert.deepEqual(rows.map((r) => [r.label, r.amount]), [
+  ["Subtotal before discounts", "1500.00"],
+  ["Discounts", "-300.00"],
+  ["Shipping", "50.00"],
+  ["Tax", "60.00"],
+]);
+assert.equal(additiveSum(rows), 1310);
+// Tax-inclusive: subtotal 1180 already contains 180 tax; tax is a
+// memo row, NOT added again => total 1180.
+const taxIncl = order({
+  items: [{ title: "Kurta", variantTitle: null, sku: "K-1", quantity: 1, unitPrice: "1180.00", lineTotal: "1180.00" }],
+  subtotal: "1180.00", totalDiscounts: "0.00", totalShipping: "0.00",
+  totalTax: "180.00", taxesIncluded: true, total: "1180.00", codAmount: "1180.00",
+});
+rows = invoiceTotals(taxIncl);
+assert.equal(additiveSum(rows), 1180);
+const memo = rows.find((r) => r.label === "Includes tax");
+assert.ok(memo && memo.amount === "180.00" && memo.additive === false, "inclusive tax is memo-only");
+assert.ok(!rows.some((r) => r.label === "Tax"), "no additive Tax row when inclusive");
+assert.ok(renderInvoice(taxIncl, settings).includes("Includes tax"));
+// Discounted + tax-inclusive + shipping: subtotal 900 (gross 1000,
+// discount 100, incl. 90 tax), shipping 40 => total 940.
+const discTaxIncl = order({
+  items: [{ title: "Shoes", variantTitle: null, sku: "S-1", quantity: 1, unitPrice: "900.00", lineTotal: "900.00" }],
+  subtotal: "900.00", totalDiscounts: "100.00", totalShipping: "40.00",
+  totalTax: "90.00", taxesIncluded: true, total: "940.00", codAmount: "940.00",
+});
+rows = invoiceTotals(discTaxIncl);
+assert.equal(additiveSum(rows), 940);
+assert.deepEqual(rows.map((r) => r.amount), ["1000.00", "-100.00", "40.00", "90.00"]);
+// Residual (duties/tip) becomes an explicit Adjustment row.
+const withDuty = order({
+  subtotal: "1000.00", totalDiscounts: "0.00", totalShipping: "0.00",
+  totalTax: "0.00", taxesIncluded: false, total: "1050.00", codAmount: "1050.00",
+});
+rows = invoiceTotals(withDuty);
+assert.equal(additiveSum(rows), 1050);
+assert.ok(rows.some((r) => r.label === "Adjustment" && r.amount === "50.00"));
+console.log("invoice totals reconciliation passed");
+
+// 80mm receipt paper.
+const receipt = renderPrintDocument(docs, { ...options, paperSize: "receipt_80mm" }, settings, "Receipt");
+assert.ok(receipt.includes("size: 80mm auto"), "80mm page size");
+assert.ok(receipt.includes('class="paper-receipt_80mm"'));
+assert.ok(receipt.includes("80mm receipt"), "receipt paper label");
+assert.ok(printCss("receipt_80mm", "#111827").includes("body.paper-receipt_80mm .addresses"));
+console.log("80mm receipt paper passed");

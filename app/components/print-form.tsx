@@ -20,9 +20,13 @@ declare global {
 interface PrintFormProps {
   children: ReactNode | ((printing: boolean) => ReactNode);
   style?: CSSProperties;
+  // Fired after the print tab opens successfully / on failure, so the
+  // Print Station can mark claimed jobs done only on real success.
+  onSuccess?: () => void;
+  onError?: (message: string) => void;
 }
 
-export function PrintForm({ children, style }: PrintFormProps) {
+export function PrintForm({ children, style, onSuccess, onError }: PrintFormProps) {
   const [printing, setPrinting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -68,9 +72,12 @@ export function PrintForm({ children, style }: PrintFormProps) {
       }
       // Give the tab time to load before releasing the blob.
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      onSuccess?.();
     } catch (e) {
       printWindow?.close();
-      setError(e instanceof Error ? e.message : "Print failed. Try again.");
+      const message = e instanceof Error ? e.message : "Print failed. Try again.";
+      setError(message);
+      onError?.(message);
     } finally {
       setPrinting(false);
     }

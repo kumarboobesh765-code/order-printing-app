@@ -16,6 +16,7 @@ import {
   formatDateTime,
 } from "../components/ui";
 import { timed, withTimeout, withTimeoutFallback } from "../lib/timeout";
+import { retryDueInvoiceEmails } from "../lib/email.server";
 
 // Home must always render. Every DB/external call below is bounded
 // with a timeout + fallback (live bug: Home blank >60s while
@@ -66,6 +67,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       recentJobs: [],
     };
   }
+  void retryDueInvoiceEmails(shop.id).catch(() => {});
   const settings = parseTemplateSettings(shop.templateSettingsJson);
   const [usage, jobCount, presetCount, recentJobs] = await timed(
     "home:queries",
