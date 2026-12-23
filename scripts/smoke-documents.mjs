@@ -388,6 +388,8 @@ import {
   planHandleForBillingName,
   checkPrintLimit,
   visiblePlansFor,
+  featureGateMessage,
+  planHasFeature,
 } from "../app/config/plans.ts";
 import { brandingOptionsForPlan } from "../app/lib/documents.ts";
 
@@ -398,7 +400,7 @@ assert.deepEqual(
     ["basic", "Basic", 6.99, null, true],
     ["pro", "Pro", 14.99, null, true],
   ],
-  "pricing tiers (Pro kept for existing subscribers)",
+  "pricing tiers Free50/Basic6.99/Pro14.99",
 );
 // Phase 3: no print-rules / printer-limit plan features anywhere.
 for (const plan of PLANS) {
@@ -409,11 +411,23 @@ for (const plan of PLANS) {
     `${plan.handle} features mention no printers/rules`,
   );
 }
-// Pro hidden from new customers; existing Pro (incl. legacy growth)
-// still sees it as the current plan.
-assert.deepEqual(visiblePlansFor("free").map((p) => p.handle), ["free", "basic"]);
-assert.deepEqual(visiblePlansFor("basic").map((p) => p.handle), ["free", "basic"]);
-assert.deepEqual(visiblePlansFor(null).map((p) => p.handle), ["free", "basic"]);
+// Pro unhidden (Phase 7): all plans visible to everyone.
+assert.deepEqual(visiblePlansFor("free").map((p) => p.handle), ["free", "basic", "pro"]);
+assert.deepEqual(visiblePlansFor("basic").map((p) => p.handle), ["free", "basic", "pro"]);
+assert.deepEqual(visiblePlansFor(null).map((p) => p.handle), ["free", "basic", "pro"]);
+// Feature gates: Free basic+auto-print; Basic PDF bulk; Pro the rest.
+assert.equal(planHasFeature(planByHandle("free"), "pdfBulk"), false);
+assert.equal(planHasFeature(planByHandle("basic"), "pdfBulk"), true);
+for (const f of ["gst", "visualEditor", "automations", "autoEmail", "reports"]) {
+  assert.equal(planHasFeature(planByHandle("free"), f), false, `free no ${f}`);
+  assert.equal(planHasFeature(planByHandle("basic"), f), false, `basic no ${f}`);
+  assert.equal(planHasFeature(planByHandle("pro"), f), true, `pro ${f}`);
+  assert.ok(featureGateMessage(planByHandle("basic"), f).includes("Pro plan"));
+  assert.equal(featureGateMessage(planByHandle("pro"), f), null);
+}
+assert.ok(featureGateMessage(planByHandle("free"), "pdfBulk").includes("Basic plan"));
+assert.ok(featureGateMessage(planByHandle("free"), "gst").includes("already issued"),
+  "downgrade keeps issued documents");
 assert.deepEqual(visiblePlansFor("pro").map((p) => p.handle), ["free", "basic", "pro"]);
 assert.deepEqual(visiblePlansFor("growth").map((p) => p.handle), ["free", "basic", "pro"]);
 assert.equal(planByHandle("free").appBranding, true);
@@ -4127,3 +4141,34 @@ console.log("phase1 pdf assertions passed");
   assert.ok(reports.reportToCsv(report).includes("documents_by_type,invoice,2"));
   console.log("phase6 language/code/report assertions passed");
 }
+
+// --- Phase 7: operator auth + monitoring scrub ---
+import { scryptSync, randomBytes } from "node:crypto";
+import {
+  verifyOperatorPassword, createOperatorSession, verifyOperatorSession,
+  operatorSessionFromCookie, operatorConfigured,
+} from "../app/lib/operator.server.ts";
+import { scrubContext } from "../app/lib/monitoring.server.ts";
+{
+  const salt = randomBytes(16);
+  const hash = `scrypt:${salt.toString("hex")}:${scryptSync("s3cret", salt, 64).toString("hex")}`;
+  assert.equal(verifyOperatorPassword("s3cret", hash), true);
+  assert.equal(verifyOperatorPassword("wrong", hash), false);
+  assert.equal(verifyOperatorPassword("s3cret", undefined), false);
+  assert.equal(verifyOperatorPassword("s3cret", "plain:s3cret"), false);
+  const token = createOperatorSession("session-secret", 1000);
+  assert.equal(verifyOperatorSession(token, "session-secret", 2000), true);
+  assert.equal(verifyOperatorSession(token, "other-secret", 2000), false);
+  assert.equal(verifyOperatorSession(token, "session-secret", 1000 + 9 * 3600e3), false, "expired");
+  assert.equal(verifyOperatorSession("garbage", "session-secret"), false);
+  const env = { OPERATOR_PASSWORD_HASH: hash, OPERATOR_SESSION_SECRET: "session-secret" };
+  assert.equal(operatorConfigured(env), true);
+  assert.equal(operatorConfigured({}), false);
+  assert.equal(operatorSessionFromCookie(`operator_session=${token}`, env), false, "expired at real now");
+  const fresh = createOperatorSession("session-secret");
+  assert.equal(operatorSessionFromCookie(`x=1; operator_session=${fresh}`, env), true);
+  assert.equal(operatorSessionFromCookie(null, env), false);
+  const scrubbed = scrubContext({ route: "health", email: "a@b.c", customerName: "X", count: 3, token: "t" });
+  assert.deepEqual(scrubbed, { route: "health", count: 3 });
+}
+console.log("phase7 operator/monitoring assertions passed");

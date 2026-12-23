@@ -7,6 +7,7 @@
 // (numbering itself is stable per order/refund).
 import db from "../db.server";
 import { effectivePlan } from "./billing.server";
+import { featureGateMessage } from "../config/plans";
 import { fetchOrdersByIds, isCodOrder } from "./orders.server";
 import { unauthenticated } from "../shopify.server";
 import { createPdfBatch } from "./documents-service.server";
@@ -192,6 +193,13 @@ export async function runAutomationsForEvent(
   for (const rule of rules) {
     if (opts.testAutomationId && rule.id !== opts.testAutomationId) continue;
     if (!opts.testAutomationId && (!rule.enabled || rule.event !== event)) continue;
+    // Plan gate (Phase 7): legacy auto-print runs on every plan;
+    // other automation rules are Pro. Tests still describe behaviour.
+    if (!opts.testAutomationId && rule.sourceKey !== "legacy:auto-print" &&
+        featureGateMessage(effectivePlan(shop),
+          rule.sourceKey === "legacy:auto-email" ? "autoEmail" : "automations")) {
+      continue;
+    }
     const conditions = normalizeConditions(parseConditions(rule.conditionsJson));
     const actions = normalizeActions(parseActions(rule.actionsJson));
     const isTest = Boolean(opts.testAutomationId);

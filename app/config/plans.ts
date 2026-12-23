@@ -1,8 +1,7 @@
-// Plan config (pricing decided 2026-12-23: auto-print is the product,
-// so it is included on Free; Basic sells volume + branding). Pro is a
-// legacy tier kept only for existing subscribers (hidden from new
-// customers — see visiblePlansFor). Shopify Billing subscriptions for
-// Basic/Pro.
+// Plan config (pricing approved 2026-12-24: Free 50 / Basic $6.99 /
+// Pro $14.99). Auto-print is included on Free; Basic sells unlimited
+// volume, logo and PDF bulk; Pro adds GST, visual editor, automations,
+// auto-email and reports. Shopify Billing subscriptions for Basic/Pro.
 // Free tier is a HARD STOP at the limit: never auto-charge (competitor
 // complaint theme — surprise charges after free limits).
 export type PlanHandle = "free" | "basic" | "pro";
@@ -17,6 +16,12 @@ export interface Plan {
   appBranding: boolean; // small "Printed with …" footer on documents
   merchantLogo: boolean; // merchant logo on documents
   reprintHistory: boolean; // print history + single-doc reprint (all plans)
+  pdfBulk: boolean; // PDF generation + bulk download (Basic+)
+  gst: boolean; // GST tax invoices (Pro)
+  visualEditor: boolean; // visual block template editor (Pro)
+  automations: boolean; // automation rules beyond legacy auto-print (Pro)
+  autoEmail: boolean; // automatic invoice email (Pro)
+  reports: boolean; // reports + CSV (Pro)
   features: string[]; // merchant-facing plan card copy
 }
 
@@ -31,9 +36,10 @@ export const PLANS: Plan[] = [
     appBranding: true,
     merchantLogo: false,
     reprintHistory: true,
+    pdfBulk: false, gst: false, visualEditor: false, automations: false, autoEmail: false, reports: false,
     features: [
       "50 printed orders/mo",
-      "Auto-print new orders",
+      "Basic documents + auto-print new orders",
       "Print history + reprints (never count against usage)",
       "Small app branding on documents",
     ],
@@ -48,9 +54,11 @@ export const PLANS: Plan[] = [
     appBranding: false,
     merchantLogo: true,
     reprintHistory: true,
+    pdfBulk: true, gst: false, visualEditor: false, automations: false, autoEmail: false, reports: false,
     features: [
       "Unlimited printed orders",
       "Auto-print + bulk print (500-order batches)",
+      "PDF generation + bulk download",
       "Print history + reprints (never count against usage)",
       "Your logo, no app branding",
     ],
@@ -65,8 +73,13 @@ export const PLANS: Plan[] = [
     appBranding: false,
     merchantLogo: true,
     reprintHistory: true,
+    pdfBulk: true, gst: true, visualEditor: true, automations: true, autoEmail: true, reports: true,
     features: [
       "Everything in Basic",
+      "GST tax invoices + credit notes",
+      "Visual template editor (no code)",
+      "Automation rules + automatic invoice email",
+      "Reports + CSV export",
       "Print history + reprints (never count against usage)",
     ],
   },
@@ -95,15 +108,39 @@ export function planByHandle(handle: string | null | undefined): Plan {
   return PLANS.find((p) => p.handle === normalized) ?? PLANS[0];
 }
 
-/** Plans shown to a shop: Pro is hidden from new customers, so only
- *  Free/Basic are offered unless the shop is already on Pro (legacy
- *  "growth" included), in which case Pro shows as its current plan. */
+/** Plans shown to a shop: all three (Pro unhidden 2026-12-24 now
+ *  that it has real features). Kept as a function so callers and
+ *  legacy handles keep working. */
 export function visiblePlansFor(
-  currentHandle: string | null | undefined,
+  currentHandle?: string | null | undefined,
 ): Plan[] {
-  return normalizePlanHandle(currentHandle) === "pro"
-    ? PLANS
-    : PLANS.filter((p) => p.handle !== "pro");
+  void currentHandle;
+  return PLANS;
+}
+
+export type PlanFeature = "pdfBulk" | "gst" | "visualEditor" |
+  "automations" | "autoEmail" | "reports";
+
+export const FEATURE_LABELS: Record<PlanFeature, string> = {
+  pdfBulk: "PDF generation and bulk download",
+  gst: "GST tax invoices",
+  visualEditor: "Visual template editor",
+  automations: "Automation rules",
+  autoEmail: "Automatic invoice email",
+  reports: "Reports and CSV export",
+};
+
+export function planHasFeature(plan: Plan, feature: PlanFeature): boolean {
+  return plan[feature];
+}
+
+/** Null when allowed; otherwise merchant-facing upgrade message.
+ *  Downgrading never removes access to already-issued documents —
+ *  gates apply to creating new gated work only. */
+export function featureGateMessage(plan: Plan, feature: PlanFeature): string | null {
+  if (planHasFeature(plan, feature)) return null;
+  const needed = feature === "pdfBulk" ? "Basic" : "Pro";
+  return `${FEATURE_LABELS[feature]} is a ${needed} plan feature — upgrade in Plans to use it. Documents you already issued stay available to download and reprint.`;
 }
 
 /** Shopify Billing plan names (subscription `name` in billing config).

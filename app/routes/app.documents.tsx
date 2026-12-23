@@ -10,6 +10,8 @@ import { fetchPrintableByIds } from "../lib/orders.server";
 import { queueManualEmail } from "../lib/email-messages.server";
 import { PageIntro, formatDateTime } from "../components/ui";
 import { buildReport, reportToCsv } from "../lib/reports";
+import { effectivePlan } from "../lib/billing.server";
+import { featureGateMessage } from "../config/plans";
 
 // Documents: everything generated (PDF/ZIP), search, status, download
 // (expiring signed link), retry failed, resend invoice email; plus
@@ -76,10 +78,12 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     emails: rEmails.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
     automationRuns: rRuns.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
   }, 30);
+  const reportsGate = featureGateMessage(effectivePlan(shop), "reports");
   if (url.searchParams.get("report") === "csv") {
+    if (reportsGate) return new Response(reportsGate, { status: 403 });
     return new Response(reportToCsv(report), { headers: { "Content-Type":"text/csv; charset=utf-8", "Content-Disposition":'attachment; filename="order-printing-report-30d.csv"' } });
   }
-  return { q, status, report,
+  return { q, status, report, reportsGate,
     issued: issued.map((d) => ({
       id: d.id, type: d.type, number: d.number, orderName: d.orderName,
       refundId: d.refundId, templateName: d.templateName,
@@ -154,11 +158,12 @@ export default function DocumentsPage() {
         </Form>
         <s-stack gap="small-100">
           <s-text type="strong">Reports — last {data.report.days} days</s-text>
+          {data.reportsGate ? <s-banner tone="info" heading="Pro plan feature">{data.reportsGate}</s-banner> : (<>
           <s-text>Printed documents: {data.report.printedDocuments} · Failures: {data.report.failures} · Automation runs: {data.report.automation.total} ({data.report.automation.success} success, {data.report.automation.failed} failed{data.report.automation.successRate !== null ? `, ${data.report.automation.successRate}% success` : ""})</s-text>
           <s-text color="subdued">By type: {data.report.documentsByType.map(x=>`${x.type.replaceAll("_"," ")} ${x.count}`).join(" · ") || "none yet"}</s-text>
           <s-text color="subdued">Emails: {data.report.emailsByStatus.map(x=>`${x.status} ${x.count}`).join(" · ") || "none yet"}</s-text>
           <s-text color="subdued">Most used templates: {data.report.topTemplates.map(x=>`${x.template} ${x.count}`).join(" · ") || "none yet"}</s-text>
-          <a href="?report=csv">Download report CSV</a>
+          <a href="?report=csv">Download report CSV</a></>)}
         </s-stack>
         {data.issued.length > 0 ? (
           <s-stack gap="base">

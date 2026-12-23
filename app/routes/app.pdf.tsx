@@ -4,7 +4,7 @@ import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/setti
 import { resolveTemplateSelection, templateIdsFromForm } from "../lib/printable-templates";
 import { syncPlanFromBilling } from "../lib/billing.server";
 import { createPdfBatch } from "../lib/documents-service.server";
-import { MAX_BATCH_SIZE } from "../config/plans";
+import { MAX_BATCH_SIZE, featureGateMessage } from "../config/plans";
 import { isDocumentType, isPaperSize, type DocumentType, type PickListMode, type SortBy } from "../lib/types";
 
 // Queue PDF generation (combined / separate ZIP / single). Always
@@ -25,6 +25,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     documents: documents.length || templateIds.length ? documents : ["invoice"], templateIds });
   if (selection.error) return Response.json({ error: selection.error }, { status: 400 });
   const plan = await syncPlanFromBilling(billing, shop);
+  const gate = featureGateMessage(plan, "pdfBulk");
+  if (gate) return Response.json({ error: gate }, { status: 403 });
   if (plan.monthlyOrderLimit !== null) {
     const usage = await getMonthlyUsage(shop.id);
     if (usage + orderIds.length > plan.monthlyOrderLimit) {

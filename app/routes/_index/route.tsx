@@ -10,9 +10,7 @@ import styles from "./styles.module.css";
 
 // Public landing page (outside the embedded admin). Copy lists only
 // features that exist in the app today; pricing comes from
-// config/plans.ts via visiblePlansFor(null), which offers Free/Basic
-// only — Pro is a legacy tier hidden from new customers and is not
-// advertised here.
+// config/plans.ts via visiblePlansFor(null): Free / Basic / Pro.
 
 export const meta: MetaFunction = () => [
   { title: `${branding.appName} — bulk order printing for Shopify` },
@@ -32,7 +30,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   return {
     showForm: Boolean(login),
-    // Free/Basic only for new customers (Pro stays hidden/legacy).
+    // All three plans for new customers.
     plans: visiblePlansFor(null).map((plan) => ({
       handle: plan.handle,
       name: plan.name,

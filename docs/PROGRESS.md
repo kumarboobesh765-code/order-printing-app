@@ -1,6 +1,6 @@
 # Progress — order-printing-app
 
-Updated: 2026-12-23 (Phase 5 automations+email built, not pushed by subagent).
+Updated: 2026-12-24 (Phase 7 plans+launch built, not pushed by subagent).
 
 Product promise: "New order in, correct document out, with as little
 work as possible." India first (COD, GST), works for any country.
@@ -305,3 +305,23 @@ custom text ({order}), size in mm and header/footer position, with
 too-small-to-scan warnings. Reports in Documents (last 30 days, real
 recorded numbers only): documents by type/date, failures, emails by
 status, most-used templates, automation success, CSV export.
+
+
+## Phase 7 — Plans + launch (built 2026-12-24, not pushed)
+Pricing approved: Free 50 / Basic $6.99 / Pro $14.99. Feature gates
+in `app/config/plans.ts` (Free basic+auto-print+branding; Basic
+unlimited/logo/no branding/PDF bulk; Pro GST/visual/automations/
+auto-email/reports), Pro unhidden, server-enforced (PDF route, GST
+settings, visual intents, automation toggle/save + engine, reports
+CSV); legacy auto-print all plans; downgrade keeps issued-document
+download/reprint. Operator area `/operator` (scrypt env hash +
+HMAC session cookie, throttle; shops/plans/usage/failed jobs/
+health, no customer data), `/health` DB ping, error monitoring
+hook (structured log + optional scrubbed ERROR_WEBHOOK_URL),
+`/support` page, `docs/launch-checklist.md` (evidence, listing,
+screenshots/demo, reviewer instructions). No paid services added.
+Open: identity verification/public distribution/billing test,
+remove DEV_PLAN_OVERRIDE + BILLING_TEST=false at launch, worker +
+always-on hosting approval, backups + tested restore, CI on GitHub,
+audit, final name/icon/screenshots, GST accountant approval,
+translation review, real printer scan test.

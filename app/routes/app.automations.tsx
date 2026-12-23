@@ -5,6 +5,8 @@ import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { ensureShop } from "../lib/settings.server";
+import { effectivePlan } from "../lib/billing.server";
+import { featureGateMessage } from "../config/plans";
 import {
   autoDb, ensureAutomations, retryAutomationRun, runAutomationsForEvent,
   syncLegacyShopFields,
@@ -48,6 +50,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const station = tab === "station" ? await stationLoader({ request } as never) : null;
   return {
     tab, station,
+    automationsGate: featureGateMessage(effectivePlan(shop), "automations"),
     emailConfigured: emailConfigured(),
     emailSettings: {
       subject: (shop as { emailSubject?: string }).emailSubject ?? "",
@@ -96,9 +99,17 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const intent = String(form.get("intent") ?? "");
   const id = String(form.get("automationId") ?? "");
   try {
+    const plan = effectivePlan(shop);
     if (intent === "toggle") {
       const rule = await autoDb.automation.findFirst({ where: { id, shopId: shop.id } });
       if (!rule) return { error: "Rule not found for this shop." };
+      // Legacy auto-print stays on every plan; all other rules and
+      // auto-email are Pro. Turning a rule off is always allowed.
+      if (form.get("enabled") === "on" && rule.sourceKey !== "legacy:auto-print") {
+        const gate = featureGateMessage(plan,
+          rule.sourceKey === "legacy:auto-email" ? "autoEmail" : "automations");
+        if (gate) return { error: gate };
+      }
       await autoDb.automation.update({ where: { id },
         data: { enabled: form.get("enabled") === "on" } });
       await syncLegacyShopFields(shop.id);
@@ -112,6 +123,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { ok: "Rule deleted." };
     }
     if (intent === "save-rule") {
+      const gate = featureGateMessage(plan, "automations");
+      if (gate) return { error: gate };
       const name = String(form.get("name") ?? "").trim().slice(0, 120);
       const event = String(form.get("event") ?? "") as AutomationEvent;
       if (!name || !AUTOMATION_EVENTS.includes(event)) {
@@ -166,6 +179,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         : { error: `Retry: ${result?.message ?? "failed"}` };
     }
     if (intent === "email-settings") {
+      const gate = featureGateMessage(plan, "autoEmail");
+      if (gate) return { error: gate };
       await emailDb.shop.update({ where: { id: shop.id }, data: {
         emailSubject: String(form.get("emailSubject") ?? "").slice(0, 200),
         emailMessage: String(form.get("emailMessage") ?? "").slice(0, 4000),
@@ -218,6 +233,7 @@ export default function AutomationsPage() {
         </s-stack>
         {actionData?.ok ? <s-banner tone="success">{actionData.ok}</s-banner> : null}
         {actionData?.error ? <s-banner tone="critical">{actionData.error}</s-banner> : null}
+        {data.automationsGate ? <s-banner tone="info" heading="Pro plan feature">{data.automationsGate} Auto-print from Settings still works on every plan.</s-banner> : null}
         <s-banner tone="warning" heading="Avoid duplicate emails">
           Shopify may already email customers an invoice. If you turn on an
           email rule, check Shopify Settings → Notifications so customers

@@ -16,8 +16,7 @@ age, print by fulfilment), consolidated + per-order pick lists, template
 gallery + named custom-template library, print history with
 single-document reprint on every plan, draft-order
 printing, bulk ZIP export, custom invoice numbering, Shopify Billing
-(Free/Basic visible; Pro is a hidden legacy tier), auto-print station
-with print confirmation + optional silent printing, optional auto-email
+(Free/Basic visible; Pro visible with real features (Phase 7)
 invoices, a public landing page (`/`) and draft privacy page
 (`/privacy`), a light orders-list GraphQL query (full details only at
 print/export/station time). A CI workflow
@@ -117,7 +116,7 @@ Render auto-deploys `main`.
 ## Structure
 
 - `app/routes/_index/route.tsx` — public landing page (real feature /
-  Free+Basic pricing copy; Pro hidden, never advertised)
+  Free/Basic/Pro pricing copy)
 - `app/routes/privacy.tsx` — public `/privacy` page (**draft** for
   review, written from actual storage; keep in sync with the schema)
 - `app/routes/app.tsx` — embedded shell: single `s-app-nav` admin menu
@@ -145,7 +144,7 @@ Render auto-deploys `main`.
   live preview; named template library, visual block editor
   (draft/publish/versions, 12 presets) + custom HTML/Liquid editor
 - `app/routes/app.history.tsx` — print jobs, single-document reprint
-- `app/routes/app.plans.tsx` — Free/Basic plans (Pro only when already
+- `app/routes/app.plans.tsx` — Free/Basic/Pro plans (Pro
   on it), Shopify Billing
 - `app/routes/app.settings.tsx` — print defaults, auto-print/auto-email,
   plan/usage, support contact
@@ -184,9 +183,10 @@ Render auto-deploys `main`.
 - Plans (2026-12-23): Free $0 (50 printed orders/mo hard stop,
   auto-print included, small app branding on documents, no merchant
   logo), Basic $6.99/mo (unlimited orders, bulk print, logo, no
-  branding). Pro $14.99/mo is a legacy tier hidden from new customers:
-  the Plans page offers only Free/Basic unless a shop is already on
-  Pro, in which case Pro shows as its current plan. Print history +
+  branding, PDF generation + bulk download), Pro $14.99/mo (GST,
+  visual editor, automations, auto-email, reports) — all three plans
+  visible since Phase 7 (2026-12-24). Feature gates live in
+  `app/config/plans.ts`; downgrading keeps issued-document access. Print history +
   reprints are included on every plan and never count against usage;
   the print route verifies a
   reprint against the shop's print history so `isReprint` cannot bypass
@@ -406,7 +406,7 @@ Render auto-deploys `main`.
 - Public landing `/` replaces the Shopify template placeholder with
   real copy for existing features only. Pricing renders from
   `visiblePlansFor(null)` in `app/config/plans.ts`, so only Free and
-  Basic are offered — Pro ($14.99) is a hidden legacy tier shown only
+  Basic and Pro are offered — Pro ($14.99)
   to shops already on it. Copy states the actual behaviour: print
   history + reprints on every plan (never count against usage),
   auto-print batches ask "Did these print?" after the dialog closes,

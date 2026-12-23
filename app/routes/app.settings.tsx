@@ -7,7 +7,7 @@ import type {
 import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { visiblePlansFor } from "../config/plans";
+import { featureGateMessage, visiblePlansFor } from "../config/plans";
 import { getSupportContact } from "../lib/support.server";
 import { effectivePlan } from "../lib/billing.server";
 import db from "../db.server";
@@ -130,6 +130,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   const intent = String(form.get("intent") ?? "");
   if (intent.startsWith("gst-")) {
+    const gstGate = featureGateMessage(effectivePlan(shop), "gst");
+    const turningOff = intent === "gst-settings" && form.get("gstEnabled") !== "on";
+    if (gstGate && !turningOff) {
+      return { saved: false, section: "gst" as const, error: gstGate };
+    }
     const existing = parseTemplateSettings(shop.templateSettingsJson);
     const text = (key: string) => String(form.get(key) ?? "").trim();
     const fail = (error: string) => ({ saved: false, section: "gst" as const, error });

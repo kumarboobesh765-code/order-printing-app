@@ -68,19 +68,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { cancelled: true, error: null };
     }
 
-    // Legacy intents (starter/growth) normalise to basic/pro. Pro is
-    // hidden from new customers: only a shop already on Pro may
-    // (re)subscribe to it.
+    // Legacy intents (starter/growth) normalise to basic/pro.
     const handle = normalizePlanHandle(intent) === "pro" ? "pro" : "basic";
-    if (handle === "pro") {
-      const current = await syncPlanFromBilling(billing, shop);
-      if (current.handle !== "pro") {
-        return {
-          cancelled: false,
-          error: "That plan is not available for new subscriptions.",
-        };
-      }
-    }
     // Throws a redirect to Shopify's subscription approval page.
     await billing.request({
       plan: BILLING_PLAN_NAMES[handle],
@@ -113,7 +102,7 @@ export default function PlansPage() {
         <s-stack gap="base">
           <PageIntro
             title="Flat pricing, no per-order surprises"
-            text="Auto-print is included even on Free. Upgrade only for unlimited orders, your logo and no app branding."
+            text="Auto-print is included even on Free. Basic adds unlimited orders, your logo and PDF bulk download. Pro adds GST, visual editor, automations, auto-email and reports. Downgrading never removes access to documents already issued."
           />
           {actionData?.error ? (
             <s-banner tone="critical" heading="Billing unavailable">

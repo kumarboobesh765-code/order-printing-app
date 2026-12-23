@@ -27,6 +27,7 @@ import {
   validateCustomTemplate,
 } from "../lib/custom-template";
 import { effectivePlan } from "../lib/billing.server";
+import { featureGateMessage } from "../config/plans";
 import {
   defaultTemplateForDocument,
   withAppliedDesignTheme,
@@ -166,6 +167,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   if (intent.startsWith("visual-")) {
+    const visualGate = featureGateMessage(effectivePlan(shop), "visualEditor");
+    if (visualGate && intent !== "visual-convert-code") {
+      return { previewHtml: null, saved: false, intent, templateId: null, libraryFull: false, templateError: visualGate };
+    }
     const templateId = String(form.get("templateId") ?? "");
     const entry = existing.templateLibrary.find((t) => t.id === templateId);
     let raw: unknown = null;

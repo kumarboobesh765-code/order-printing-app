@@ -57,6 +57,9 @@ Service → **Environment** → add/verify:
 | `RESEND_API_KEY` | optional | enables document emails; without it jobs queue pending |
 | `RESEND_WEBHOOK_SECRET` | optional | Resend bounce webhook signing secret (`/webhooks/email/bounce`) |
 | `EMAIL_FROM` | optional | invoice-email From address (Resend-verified domain) |
+| `OPERATOR_PASSWORD_HASH` | optional | scrypt hash for `/operator` login (see `app/lib/operator.server.ts` for the generate command); area disabled until set |
+| `OPERATOR_SESSION_SECRET` | optional | long random string signing operator sessions |
+| `ERROR_WEBHOOK_URL` | optional | https webhook for scrubbed error alerts (no customer data) |
 | `CRON_SECRET` | optional | Bearer secret for `GET /cron/email-retry`; endpoint disabled until set |
 
 Dev-only: `DEV_PLAN_OVERRIDE=basic|pro` forces a plan for testing
@@ -180,3 +183,14 @@ Phase 5 automations: webhook topics self-register on app load
 create) — no Dev Dashboard step, no new permissions. Migration
 `20261224010000_phase5_automations` idempotent. PDF-attached
 emails need the worker; keep "Attach PDF" off until it runs.
+
+
+## Operations (Phase 7)
+
+- Uptime: point a monitor at `GET /health` (200 = DB ok, 503 = down).
+- Operator area: `/operator` (separate password login; shops/plans/
+  usage/failed jobs/health, no customer details).
+- Backups: enable Neon/Render backups and test one restore into a
+  scratch DB before launch; record it in `docs/launch-checklist.md`.
+- Launch checklist, listing copy, screenshots/demo plan and reviewer
+  instructions: `docs/launch-checklist.md`.
