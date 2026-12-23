@@ -24,5 +24,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data: { recipientEmail: null, status: "skipped", nextAttemptAt: null },
   });
 
+  const autoDb = db as unknown as {
+    emailMessage: { updateMany: (a: unknown) => Promise<unknown> } };
+  await autoDb.emailMessage.updateMany({
+    where: { shop: { shopDomain: shop }, recipientEmail: { not: null } },
+    data: { recipientEmail: null, status: "skipped", nextAttemptAt: null },
+  }).catch(() => undefined);
   return new Response();
 };

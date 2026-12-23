@@ -869,7 +869,7 @@ for (const [href, label] of [
   ["/app/orders", "Orders"],
   ["/app/templates", "Templates"],
   ["/app/documents", "Documents"],
-  ["/app/station", "Print station"],
+  ["/app/automations", "Automations"],
   ["/app/plans", "Plans"],
   ["/app/settings", "Settings"],
 ]) {
@@ -4048,4 +4048,47 @@ console.log("phase1 pdf assertions passed");
   assert.ok(plainCredit.includes("CN-501"), "legacy credit-note number kept for non-GST");
 
   console.log("phase4 GST assertions passed");
+}
+
+// --- Phase 5 automations: conditions, ready/legacy rules, keys ---
+{
+  const auto = await import("../app/lib/automations.ts");
+  const facts = {
+    orderId: "gid://shopify/Order/9", orderName: "#1009", refundId: null,
+    occurrenceId: "", email: "a@example.com", financialStatus: "PENDING",
+    isCod: true, country: "IN", tags: ["VIP", "cod"], total: "1499.50",
+    shippingMethod: "Express COD", locationId: "123",
+  };
+  assert.ok(auto.conditionsMatch(auto.EMPTY_CONDITIONS, facts));
+  assert.ok(auto.conditionsMatch({ ...auto.EMPTY_CONDITIONS, payment: "cod", country: "in", tag: "vip", minValue: "1000", maxValue: "2000", shippingContains: "express", locationId: "123" }, facts));
+  assert.ok(!auto.conditionsMatch({ ...auto.EMPTY_CONDITIONS, payment: "paid" }, facts));
+  assert.ok(!auto.conditionsMatch({ ...auto.EMPTY_CONDITIONS, minValue: "1499.51" }, facts));
+  assert.equal(auto.compareDecimal("0.1", "0.10"), 0);
+  assert.equal(auto.compareDecimal("1000", "999.99"), 1);
+  assert.equal(auto.READY_RULES.length, 4);
+  assert.deepEqual(auto.READY_RULES.map((r) => r.event),
+    ["order_paid", "order_created", "refund_created", "order_created"]);
+  const legacy = auto.legacyRules({ autoPrintEnabled: true,
+    autoPrintDocuments: "packing_slip", autoPrintPaperSize: "thermal_4x6",
+    autoPrintPayment: "cod", autoEmailInvoice: false });
+  assert.equal(legacy[0].enabled, true);
+  assert.equal(legacy[0].conditions.payment, "cod");
+  assert.equal(legacy[1].enabled, false);
+  // 5 duplicate deliveries -> identical keys -> one run/doc/email
+  const keys = new Set(Array.from({ length: 5 }, () =>
+    auto.runIdempotencyKey("a1", "order_paid", facts)));
+  assert.equal(keys.size, 1);
+  assert.notEqual(auto.runIdempotencyKey("a1", "order_fulfilled", facts),
+    auto.runIdempotencyKey("a1", "order_paid", facts));
+  // hostile rule JSON normalized, never trusted
+  assert.deepEqual(auto.normalizeActions([{ type: "evil", documentTypes: ["invoice"] }]), []);
+  assert.equal(auto.normalizeActions([{ type: "email_document", documentTypes: ["hack"], paperSize: "x" }])[0].documentTypes[0], "invoice");
+  // email template: placeholders, escaping, unknown removed
+  assert.equal(auto.renderEmailTemplate("Invoice {{ order.name }} {{ nope }}",
+    { "order.name": "#1009" }), "Invoice #1009 ");
+  assert.ok(auto.renderEmailTemplate("Hi {{ customer.name }}",
+    { "customer.name": "<script>x</script>" }, { html: true }).includes("&lt;script&gt;"));
+  assert.ok(auto.describeRule("order_paid", auto.EMPTY_CONDITIONS, auto.READY_RULES[0].actions)
+    .startsWith("When Order paid"));
+  console.log("phase5 automation assertions passed");
 }

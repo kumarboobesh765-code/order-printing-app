@@ -290,7 +290,27 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data.autoPrintPaperSize = validPaper(form.get("autoPrintPaperSize"));
     data.autoPrintPayment = String(form.get("autoPrintPayment") ?? "any");
   }
-  await db.shop.update({ where: { id: shop.id }, data });
+  const updatedShop = await db.shop.update({ where: { id: shop.id }, data });
+  // Phase 5: legacy toggles migrated to automation rules — keep the
+  // migrated rules in step with this Settings save, then derive
+  // station claiming from any enabled print rule.
+  try {
+    const { ensureAutomations, autoDb, syncLegacyShopFields } =
+      await import("../lib/automations.server");
+    const { legacyRules } = await import("../lib/automations");
+    await ensureAutomations(updatedShop as never);
+    for (const rule of legacyRules(updatedShop as never)) {
+      const touched = rule.sourceKey === "legacy:auto-print"
+        ? form.has("autoPrintPaperSize") : form.has("paperSize");
+      if (!touched) continue;
+      await autoDb.automation.updateMany({
+        where: { shopId: shop.id, sourceKey: rule.sourceKey },
+        data: { enabled: rule.enabled,
+          conditionsJson: JSON.stringify(rule.conditions),
+          actionsJson: JSON.stringify(rule.actions) } });
+    }
+    await syncLegacyShopFields(shop.id);
+  } catch { /* rules sync on next Automations/webhook load */ }
   return {
     saved: true,
     section: form.has("autoPrintPaperSize")
@@ -805,7 +825,7 @@ export default function SettingsPage() {
 
       <s-section
         heading="Auto-print"
-        subheading="Included on every plan, including Free (50 orders/mo). New Orders to the Print station page while it stays open; each batch opens the print dialog there for confirmation, unless silent printing is set up on that device."
+        subheading="Included on every plan, including Free (50 orders/mo). This is the migrated auto-print rule — manage all rules in Automations. New orders go to the Print station (Automations tab) while it stays open; each batch opens the print dialog there for confirmation, unless silent printing is set up on that device."
       >
         <Form method="post">
           <s-stack gap="base">

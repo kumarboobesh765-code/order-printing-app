@@ -1,6 +1,6 @@
 # Progress — order-printing-app
 
-Updated: 2026-12-23 (Phase 4 GST built, not pushed by subagent).
+Updated: 2026-12-23 (Phase 5 automations+email built, not pushed by subagent).
 
 Product promise: "New order in, correct document out, with as little
 work as possible." India first (COD, GST), works for any country.
@@ -10,12 +10,12 @@ history/retries/errors. Shopify admin free printing is the baseline.
 
 ## Current phase
 
-**Phase 4 — GST (built, see section at end).** Settings → GST
-(off by default), TaxRule/NumberSeries/NumberAssignment/
-OrderGstOverride + idempotent migration, decimal-safe CGST/SGST/
-UTGST/IGST, FY transactional numbering, Needs-review mismatch,
-samples in docs/gst-samples/. Next: push (Ajith approval), deploy,
-live-test GST + Phase 3 editor on the dev store.
+**Phase 5 — Automations + email (built, see section at end).**
+Rules When/If/Do, 4 ready rules off, legacy Settings migrated,
+idempotent runs, Print station tab inside Automations, editable
+email + manual send + bounces. Next: push (Ajith approval),
+deploy, live-test rules/webhooks on the dev store. Phase 4 GST
+accountant approval still open.
 
 Done so far in Phase 0:
 - Dead code removed (unused exports + skeleton CSS only; no tables
@@ -268,3 +268,29 @@ default HSN, add+confirm a tag rule, print same-state and
 other-state orders (check split + INV number), refund one (CN
 number), reprint from history (same numbers), correct place of
 supply with reason, and confirm a non-GST shop is unchanged.
+
+## Phase 5 — Automations + email (built 2026-12-23, not pushed)
+
+1. Schema/migration `20261224010000_phase5_automations`:
+   Automation/AutomationRun/EmailMessage, Shop email
+   subject/message/attach-PDF (default off until worker),
+   AutoPrintJob eventKey unique shop+order+event.
+2. Engine: 6 events, conditions payment/country/tag/value/
+   shipping/location, actions create PDF/email/Print station;
+   4 ready rules off; legacy auto-print/auto-email migrated and
+   synced both ways; duplicate delivery = 1 run/doc/email/print;
+   failed-run Retry reuses keys; Test creates nothing, emails
+   nobody, uses no number.
+3. Webhooks: 6 topics self-registered on load, HMAC routes;
+   Resend bounce webhook (RESEND_WEBHOOK_SECRET).
+4. UI: Automations menu replaces Print station (station tab
+   embeds same component, /app/station kept), rule CRUD/toggle/
+   test, recent runs + Retry, email settings/manual send/status.
+   Menu now Home/Orders/Documents/Templates/Automations/Plans/
+   Settings.
+Checks: lint/typecheck zero/smoke/build pass in VM. NOT
+live-verified: migration, webhook registration/delivery for new
+topics, rule execution, email send/bounce, station tab in iframe.
+Manual test: turn on paid→email (test first), create+pay order,
+duplicate webhook resend, refund→credit note, COD print rule,
+manual email, bounce webhook.

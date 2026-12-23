@@ -8,7 +8,7 @@ in one click. Final brand name TBD at launch — all branding lives in
 
 Phases 1–4 are built (see the phase notes below): embedded admin with a
 single Shopify admin menu (`s-app-nav` — Home / Orders / Templates /
-Print history / Print station / Plans / Settings, no in-app sidebar),
+Documents / Templates / Automations / Plans / Settings, no in-app sidebar),
 Orders with COD/prepaid + fulfilment filters, collated print setup
 (documents incl. receipts, proformas, delivery notes and credit
 notes, all paper sizes, sort by courier/COD/SKU/
@@ -65,7 +65,7 @@ On first `npm run dev`, Shopify CLI asks to link/create the app:
 
 Success looks like: the app opens embedded in your dev store admin with
 the single Shopify admin menu (`s-app-nav`: Home / Orders /
-Templates / Print history / Print station / Plans / Settings — there is
+Templates / Documents / Templates / Automations / Plans / Settings — there is
 no second in-app sidebar), and the Orders lists your dev store
 orders. Select a few orders → Print → the **Print N orders** dialog
 opens (templates, paper, More options) → **Print N documents** opens
@@ -630,3 +630,41 @@ and on every GST document.
   `docs/PROGRESS.md`. Migration deploy, transactional allocation
   under concurrency, GraphQL GST fields and the Settings UI still
   need a live run on the dev store.
+
+## Phase 5 (automations + email) — built 2026-12-23, not pushed/live-verified
+
+- **Automations** menu (Print station is a tab inside it; `/app/station`
+  still works): rules are "When this happens, if these conditions
+  match, do this". Events: order created/paid/fulfilled/partly
+  fulfilled/cancelled, refund created. Conditions: payment
+  (COD/prepaid/paid/unpaid), country, tag, order value range,
+  shipping method contains, location ID. Actions: create document
+  PDF, email document, send to Print station.
+- 4 ready-made rules seeded **off** (paid→email invoice,
+  created→print packing slip, refund→create credit note,
+  COD→print packing slip). Legacy Settings auto-print/auto-email
+  toggles migrate to rules; editing either screen keeps the other
+  in step, behaviour unchanged.
+- Idempotent: duplicate webhook deliveries create one run, one
+  document, one email, one print job (unique run/action keys;
+  AutoPrintJob unique per shop+order+event). Runs show last run,
+  success/failure counts, message and Retry (same keys, no
+  duplicates). **Test with an order** reports what would happen —
+  never emails a customer, never uses an invoice number.
+- Webhooks self-register on app load for all six topics
+  (ORDERS_CREATE/PAID/FULFILLED/PARTIALLY_FULFILLED/CANCELLED,
+  REFUNDS_CREATE); HMAC verified by `authenticate.webhook`.
+  No new Shopify permissions (existing order scopes).
+- Email: editable subject/message with `{{ order.name }}`-style
+  placeholders, manual send, delivery status + bounces
+  (Resend webhook `/webhooks/email/bounce`, needs
+  `RESEND_WEBHOOK_SECRET`), provider behind
+  `lib/email-provider.server.ts` (Resend only). PDF attachment is
+  a setting, **off by default until the PDF worker is provisioned**
+  (attached emails wait for the worker-generated PDF). Duplicate
+  warning shown: check Shopify notifications before enabling
+  email rules.
+- Tables: `Automation`, `AutomationRun`, `EmailMessage`
+  (migration `20261224010000_phase5_automations`, idempotent).
+  Recipient email cleared after send/bounce/terminal failure;
+  customers/redact deletes messages+runs for the orders.

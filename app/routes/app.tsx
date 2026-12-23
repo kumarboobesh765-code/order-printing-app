@@ -33,9 +33,9 @@ export default function App() {
           Home
         </s-link>
         <s-link href="/app/orders">Orders</s-link>
-        <s-link href="/app/templates">Templates</s-link>
         <s-link href="/app/documents">Documents</s-link>
-        <s-link href="/app/station">Print station</s-link>
+        <s-link href="/app/templates">Templates</s-link>
+        <s-link href="/app/automations">Automations</s-link>
         <s-link href="/app/plans">Plans</s-link>
         <s-link href="/app/settings">Settings</s-link>
       </s-app-nav>

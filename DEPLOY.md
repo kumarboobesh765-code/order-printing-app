@@ -54,7 +54,8 @@ Service → **Environment** → add/verify:
 | `SHOPIFY_APP_URL` | leave blank for the very first deploy | set in Step 4 |
 | `BILLING_TEST` | `true` | already set by blueprint; set `false` only at public launch |
 | `SUPPORT_EMAIL` | real support inbox | shown on landing/`/privacy`/Settings; no placeholder is shown when unset — set it before launch |
-| `RESEND_API_KEY` | optional | enables auto-email invoices; without it jobs queue pending |
+| `RESEND_API_KEY` | optional | enables document emails; without it jobs queue pending |
+| `RESEND_WEBHOOK_SECRET` | optional | Resend bounce webhook signing secret (`/webhooks/email/bounce`) |
 | `EMAIL_FROM` | optional | invoice-email From address (Resend-verified domain) |
 | `CRON_SECRET` | optional | Bearer secret for `GET /cron/email-retry`; endpoint disabled until set |
 
@@ -109,7 +110,7 @@ First build takes ~3–6 minutes.
    **Order Printing Dev**. If it asks to install/update, accept.
 2. First load may take ~30–60s (free tier waking up). Then:
    - The single Shopify admin menu (`s-app-nav`) shows Home / Orders /
-     Templates / Print history / Print station / Plans /
+     Documents / Templates / Automations / Plans /
      Settings — no second in-app sidebar. Plans offers Free and Basic
      only (Pro is hidden legacy, shown only if the shop is already on
      it).
@@ -173,3 +174,9 @@ First build takes ~3–6 minutes.
 
 ## Phase 1 worker/PDF env (code only)
 Web enqueues via pg-boss; PDFs need the worker running with Chromium. Do not add the Render worker service until the paid plan is approved (see commented block in render.yaml). Env: `CHROMIUM_PATH` (Dockerfile sets /usr/bin/chromium), optional `S3_*` storage (else local ephemeral), `DOCUMENT_STORAGE_DIR`, `DOCUMENT_LINK_SECRET` (falls back to SHOPIFY_API_SECRET). Migration `20261223230000_documents_phase1` is idempotent; undo instructions in its SQL header.
+
+Phase 5 automations: webhook topics self-register on app load
+(orders create/paid/fulfilled/partly-fulfilled/cancelled, refunds
+create) — no Dev Dashboard step, no new permissions. Migration
+`20261224010000_phase5_automations` idempotent. PDF-attached
+emails need the worker; keep "Attach PDF" off until it runs.

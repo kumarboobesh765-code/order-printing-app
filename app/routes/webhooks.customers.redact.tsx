@@ -35,6 +35,20 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         ],
       },
     });
+    const redactAutoDb = db as unknown as {
+      emailMessage: { deleteMany: (a: unknown) => Promise<{ count: number }> };
+      automationRun: { deleteMany: (a: unknown) => Promise<{ count: number }> };
+    };
+    await redactAutoDb.emailMessage.deleteMany({ where: {
+      shopId: shopRow.id, OR: [
+        ...(email ? [{ recipientEmail: email }] : []),
+        ...(orderIds.length ? [{ orderId: { in: orderIds } }] : []),
+      ] } }).catch(() => ({ count: 0 }));
+    if (orderIds.length) {
+      await redactAutoDb.automationRun.deleteMany({
+        where: { shopId: shopRow.id, orderId: { in: orderIds } },
+      }).catch(() => ({ count: 0 }));
+    }
     const snapshotsScrubbed = await redactSnapshotCustomerData(
       shopRow.id,
       orderIds,

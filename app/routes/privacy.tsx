@@ -89,6 +89,13 @@ export default function PrivacyPage() {
           claiming print-station ID, error messages and timestamps.
         </li>
         <li>
+          <strong>Automations and document emails.</strong> Your rules,
+          each run (event, order ID/name, status, message), and email
+          delivery status. A recipient email address is stored only
+          until the email is sent, bounces, or finally fails, then it
+          is cleared.
+        </li>
+        <li>
           <strong>Invoice numbering.</strong> The order ID and the
           custom invoice number assigned to it, so reprints keep the
           same number. GST invoice and credit-note numbers are stored

@@ -73,6 +73,13 @@ model Shop {
   numberSeries      NumberSeries[]
   numberAssignments NumberAssignment[]
   gstOverrides      OrderGstOverride[]
+  automations       Automation[]
+  automationRuns    AutomationRun[]
+  emailMessages     EmailMessage[]
+  // Email settings (Phase 5): merchant subject/message, PDF attachment.
+  emailSubject      String @default("Invoice for order {{ order.name }}")
+  emailMessage      String @default("Hi {{ customer.name }},\n\nThank you for your order {{ order.name }}. Your document is attached as a PDF.\n\n{{ shop.name }}")
+  emailAttachPdf    Boolean @default(false) // on once PDF worker provisioned
   documentRetentionDays Int @default(30) // delete generated files after N days
 }
 
@@ -188,8 +195,13 @@ model AutoPrintJob {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   printedAt   DateTime?
+  // Phase 5: which automation event queued this job, so a later
+  // event (fulfilled) can queue again while duplicate deliveries
+  // of the same event never print twice. Legacy rows: order_created.
+  eventKey    String    @default("legacy:order_created")
+  automationId String?
 
-  @@unique([shopId, orderId])
+  @@unique([shopId, orderId, eventKey])
   @@index([shopId, status, createdAt])
 }
 
@@ -379,4 +391,87 @@ model OrderGstOverride {
 
   @@unique([shopId, orderId])
   @@index([shopId])
+}
+
+// Automation rule (Phase 5): When event, if conditions, do actions.
+// conditionsJson/actionsJson shapes: lib/automations.ts. sourceKey
+// identifies seeded ready-made + migrated legacy rules per shop.
+model Automation {
+  id             String    @id @default(cuid())
+  shopId         String
+  shop           Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  name           String
+  enabled        Boolean   @default(false)
+  event          String    // order_created|order_paid|order_fulfilled|order_partly_fulfilled|order_cancelled|refund_created
+  conditionsJson String    @default("{}")
+  actionsJson    String    @default("[]")
+  sourceKey      String?   // ready:* | legacy:* | null = merchant-created
+  lastRunAt      DateTime?
+  successCount   Int       @default(0)
+  failureCount   Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  runs           AutomationRun[]
+
+  @@unique([shopId, sourceKey])
+  @@index([shopId, enabled, event])
+}
+
+// One execution of one rule for one event occurrence. The unique
+// idempotencyKey makes duplicate webhook deliveries no-ops:
+// 5 deliveries = 1 run = 1 document = 1 email = 1 print job.
+model AutomationRun {
+  id             String     @id @default(cuid())
+  shopId         String
+  shop           Shop       @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  automationId   String
+  automation     Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+  event          String
+  orderId        String
+  orderName      String     @default("")
+  refundId       String?
+  status         String     @default("running") // running|success|failed|skipped|test
+  message        String?
+  attempts       Int        @default(1)
+  idempotencyKey String     @unique
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+  finishedAt     DateTime?
+  emailMessages  EmailMessage[]
+
+  @@index([shopId, createdAt])
+  @@index([automationId, createdAt])
+  @@index([shopId, orderId])
+}
+
+// Outgoing document email (Phase 5): automation + manual sends.
+// Recipient email stored only until sent/bounced/terminal, then
+// cleared (same PII rule as InvoiceEmailJob).
+model EmailMessage {
+  id                String         @id @default(cuid())
+  shopId            String
+  shop              Shop           @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderId           String
+  orderName         String         @default("")
+  automationRunId   String?
+  automationRun     AutomationRun? @relation(fields: [automationRunId], references: [id], onDelete: SetNull)
+  documentId        String?        // PDF Document row attached, when ready
+  documentType      String         @default("invoice")
+  recipientEmail    String?
+  subject           String         @default("")
+  status            String         @default("queued") // queued|waiting_document|sending|sent|failed|bounced|skipped
+  provider          String         @default("resend")
+  providerMessageId String?
+  attempts          Int            @default(0)
+  nextAttemptAt     DateTime?
+  lastError         String?
+  idempotencyKey    String         @unique
+  sentAt            DateTime?
+  bouncedAt         DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  @@index([shopId, status, createdAt])
+  @@index([shopId, orderId])
+  @@index([providerMessageId])
 }

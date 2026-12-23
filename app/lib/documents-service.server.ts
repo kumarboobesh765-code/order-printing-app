@@ -32,7 +32,7 @@ interface PdfDb {
     create: (args: unknown) => Promise<{ id: string }>;
     update: (args: unknown) => Promise<unknown>;
     findFirst: (args: unknown) => Promise<{
-      id: string; status: string; fileKey: string | null;
+      id: string; batchId: string; status: string; fileKey: string | null;
     } | null>;
     findUnique: (args: unknown) => Promise<{
       status: string; fileKey: string | null;
@@ -59,22 +59,37 @@ export interface CreatePdfRequest {
   templateIds: string[]; documents: DocumentType[]; paperSize: PaperSize;
   sortBy: SortBy; pickListMode: PickListMode; byFulfilment: boolean;
   mode: "combined" | "separate" | "single";
+  /** Automation/email idempotency: same key returns existing batch. */
+  idempotencyKey?: string;
+  source?: string;
 }
 export async function createPdfBatch(req: CreatePdfRequest) {
+  if (req.idempotencyKey) {
+    const existing = await pdfDb.document.findUnique({
+      where: { idempotencyKey: req.idempotencyKey } }) as
+      { id: string; status: string; fileKey: string | null; batchId?: string } | null;
+    if (existing) {
+      // Re-read for batchId (narrow interface omits it above).
+      const row = await pdfDb.document.findFirst({ where: { id: existing.id } });
+      return { batchId: row?.batchId ?? "", documentId: existing.id, existing: true };
+    }
+  }
   const batchId = randomUUID();
   const type = req.mode === "separate" ? "zip" : req.mode === "combined" ? "combined" : (req.documents[0] ?? "invoice");
-  const doc = await pdfDb.document.create({ data: {
+  const doc = await pdfDb.document.create(({ data: {
     shopId: req.shopId, batchId, type, status: "queued",
     orderIdsJson: JSON.stringify(req.orderIds),
     contentType: req.mode === "separate" ? "application/zip" : "application/pdf",
     fileName: req.mode === "separate" ? "order-documents.zip" : "order-documents.pdf",
-    idempotencyKey: `pdf:${batchId}`,
-  }});
+    idempotencyKey: req.idempotencyKey ?? `pdf:${batchId}`,
+    source: req.source ?? "manual",
+    orderId: req.orderIds.length === 1 ? req.orderIds[0] : null,
+  } }) as never);
   const payload: PdfJobPayload = { batchId, shopId: req.shopId, shopDomain: req.shopDomain,
     orderIds: req.orderIds, templateIds: req.templateIds, documents: req.documents,
     paperSize: req.paperSize, sortBy: req.sortBy, pickListMode: req.pickListMode,
     byFulfilment: req.byFulfilment, mode: req.mode, documentIds: [doc.id],
-    idempotencyKey: `pdf:${batchId}` };
+    idempotencyKey: req.idempotencyKey ?? `pdf:${batchId}` };
   try { await enqueuePdfJob(payload); }
   catch (e) {
     await pdfDb.document.update({ where: { id: doc.id }, data: { status: "failed",

@@ -1,4 +1,5 @@
-// Self-register the orders/create webhook via Admin GraphQL.
+// Self-register automation webhooks (orders create/paid/fulfilled/
+// partly-fulfilled/cancelled, refunds create) via Admin GraphQL.
 //
 // Why: the Dev Dashboard UI cannot add webhook subscriptions, and running
 // Shopify CLI on Ajith's slow Windows machine just to release a version is
@@ -9,6 +10,7 @@
 // memory (success: 6h, failure: retry after 15min), in-flight deduped.
 // Other subscriptions (e.g. a CLI dev-preview tunnel) are left untouched.
 import { withTimeout } from "./timeout";
+import { AUTOMATION_EVENTS, EVENT_TO_PATH, EVENT_TO_TOPIC } from "./automations";
 
 const GRAPHQL_TIMEOUT_MS = 5_000;
 
@@ -69,131 +71,63 @@ async function graphqlJson<T>(
 }
 
 async function ensure(admin: AdminClient, shopDomain: string): Promise<void> {
-  const callbackUrl = ordersCreateCallbackUrl();
-  if (!callbackUrl) {
-    console.warn(
-      "ensureWebhookSubscription: SHOPIFY_APP_URL missing/not https, skipping",
-    );
+  const appUrl = (process.env.SHOPIFY_APP_URL || "").replace(/\/+$/, "");
+  if (!appUrl.startsWith("https://")) {
+    console.warn("ensureWebhookSubscription: SHOPIFY_APP_URL missing/not https, skipping");
     return;
   }
-
   const cached = cache.get(shopDomain);
-  if (
-    cached &&
-    cached.callbackUrl === callbackUrl &&
-    Date.now() < cached.nextCheckAt
-  ) {
-    return;
-  }
-
+  if (cached && cached.callbackUrl === appUrl && Date.now() < cached.nextCheckAt) return;
   try {
+    const topics = AUTOMATION_EVENTS.map((e) => EVENT_TO_TOPIC[e]);
     const data = await graphqlJson<{
-      webhookSubscriptions: {
-        nodes: Array<{
-          id: string;
-          endpoint: { __typename: string; callbackUrl?: string };
-        }>;
-      };
-    }>(
-      admin,
-      `#graphql
-        query OrdersCreateWebhookSubscriptions {
-          webhookSubscriptions(first: 50, topics: [ORDERS_CREATE]) {
-            nodes {
-              id
-              endpoint {
-                __typename
-                ... on WebhookHttpEndpoint {
-                  callbackUrl
-                }
-              }
-            }
+      webhookSubscriptions: { nodes: Array<{
+        id: string; topic: string;
+        endpoint: { __typename: string; callbackUrl?: string };
+      }> };
+    }>(admin, `#graphql
+        query AutomationWebhookSubscriptions($topics: [WebhookSubscriptionTopic!]) {
+          webhookSubscriptions(first: 100, topics: $topics) {
+            nodes { id topic endpoint { __typename
+              ... on WebhookHttpEndpoint { callbackUrl } } }
           }
-        }`,
-    );
-
-    const existing = data.webhookSubscriptions.nodes.find(
-      (n) =>
-        n.endpoint.__typename === "WebhookHttpEndpoint" &&
-        (n.endpoint.callbackUrl || "").replace(/\/+$/, "") === callbackUrl,
-    );
-    if (existing) {
-      console.log(
-        `orders/create webhook already registered for ${shopDomain}: ${existing.id}`,
-      );
-      cache.set(shopDomain, {
-        callbackUrl,
-        nextCheckAt: Date.now() + SUCCESS_TTL_MS,
-      });
-      return;
-    }
-
-    const created = await graphqlJson<{
-      webhookSubscriptionCreate: {
-        webhookSubscription: { id: string } | null;
-        userErrors: Array<{ field: string[] | null; message: string }>;
-      };
-    }>(
-      admin,
-      `#graphql
-        mutation CreateOrdersCreateWebhook($callbackUrl: URL!) {
-          webhookSubscriptionCreate(
-            topic: ORDERS_CREATE
-            webhookSubscription: { callbackUrl: $callbackUrl, format: JSON }
-          ) {
-            webhookSubscription {
-              id
+        }`, { topics });
+    for (const event of AUTOMATION_EVENTS) {
+      const topic = EVENT_TO_TOPIC[event];
+      const callbackUrl = `${appUrl}${EVENT_TO_PATH[event]}`;
+      const existing = data.webhookSubscriptions.nodes.find((n) =>
+        n.topic === topic && n.endpoint.__typename === "WebhookHttpEndpoint" &&
+        (n.endpoint.callbackUrl || "").replace(/\/+$/, "") === callbackUrl);
+      if (existing) continue;
+      const created = await graphqlJson<{
+        webhookSubscriptionCreate: {
+          webhookSubscription: { id: string } | null;
+          userErrors: Array<{ field: string[] | null; message: string }>;
+        };
+      }>(admin, `#graphql
+          mutation CreateAutomationWebhook($topic: WebhookSubscriptionTopic!, $callbackUrl: URL!) {
+            webhookSubscriptionCreate(topic: $topic,
+              webhookSubscription: { callbackUrl: $callbackUrl, format: JSON }) {
+              webhookSubscription { id }
+              userErrors { field message }
             }
-            userErrors {
-              field
-              message
-            }
-          }
-        }`,
-      { callbackUrl },
-    );
-
-    const { webhookSubscription, userErrors } =
-      created.webhookSubscriptionCreate;
-    if (webhookSubscription) {
-      console.log(
-        `orders/create webhook registered for ${shopDomain}: ${webhookSubscription.id} -> ${callbackUrl}`,
-      );
-      cache.set(shopDomain, {
-        callbackUrl,
-        nextCheckAt: Date.now() + SUCCESS_TTL_MS,
-      });
-      return;
+          }`, { topic, callbackUrl });
+      const { webhookSubscription, userErrors } = created.webhookSubscriptionCreate;
+      const messages = userErrors.map((e) => e.message).join("; ");
+      if (!webhookSubscription && !/already exists|taken|duplicate/i.test(messages)) {
+        throw new Error(`webhookSubscriptionCreate ${topic} failed: ${messages}`);
+      }
+      console.log(`webhook ${topic} registered for ${shopDomain} -> ${callbackUrl}`);
     }
-
-    // Race with a concurrent registration is fine — treat as success.
-    const messages = userErrors.map((e) => e.message).join("; ");
-    if (/already exists|taken|duplicate/i.test(messages)) {
-      console.log(
-        `orders/create webhook already exists for ${shopDomain} (${messages})`,
-      );
-      cache.set(shopDomain, {
-        callbackUrl,
-        nextCheckAt: Date.now() + SUCCESS_TTL_MS,
-      });
-      return;
-    }
-    throw new Error(`webhookSubscriptionCreate failed: ${messages}`);
+    cache.set(shopDomain, { callbackUrl: appUrl, nextCheckAt: Date.now() + SUCCESS_TTL_MS });
   } catch (error) {
-    // Never break page load; retry on a later load after the failure TTL.
-    console.error(
-      `ensureWebhookSubscription failed for ${shopDomain} (will retry):`,
-      error,
-    );
-    cache.set(shopDomain, {
-      callbackUrl,
-      nextCheckAt: Date.now() + FAILURE_TTL_MS,
-    });
+    console.error(`ensureWebhookSubscription failed for ${shopDomain} (will retry):`, error);
+    cache.set(shopDomain, { callbackUrl: appUrl, nextCheckAt: Date.now() + FAILURE_TTL_MS });
   }
 }
 
 /**
- * Ensure the orders/create webhook subscription exists for this shop.
+ * Ensure automation webhook subscriptions exist for this shop.
  * Safe to call on every app load — cached/deduped, never throws.
  */
 /** Forget the cached registration (uninstall / shop redact), so the

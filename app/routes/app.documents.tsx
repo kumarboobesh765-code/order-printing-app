@@ -7,6 +7,7 @@ import { ensureShop } from "../lib/settings.server";
 import { signDownloadToken } from "../lib/storage.server";
 import { enqueuePdfJob } from "../lib/queue.server";
 import { fetchPrintableByIds } from "../lib/orders.server";
+import { queueManualEmail } from "../lib/email-messages.server";
 import { PageIntro, formatDateTime } from "../components/ui";
 
 // Documents: everything generated (PDF/ZIP), search, status, download
@@ -97,10 +98,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const orders = await fetchPrintableByIds(admin, [doc.orderId]);
     const email = orders[0]?.email;
     if (!email) return { error: "That order has no customer email." };
-    await db.invoiceEmailJob.upsert({ where: { shopId_orderId: { shopId: shop.id, orderId: doc.orderId } },
-      create: { shopId: shop.id, orderId: doc.orderId, orderName: doc.orderName ?? "", recipientEmail: email, status: "pending" },
-      update: { recipientEmail: email, status: "pending", attempts: 0, nextAttemptAt: null, lastError: null } });
-    return { ok: "Invoice email queued." };
+    const status = await queueManualEmail({ shopId: shop.id,
+      shopDomain: session.shop, orderId: doc.orderId,
+      orderName: doc.orderName ?? orders[0].name, recipientEmail: email,
+      documentType: "invoice",
+      attachPdf: (shop as { emailAttachPdf?: boolean }).emailAttachPdf ?? false });
+    return { ok: `Invoice email: ${status}.` };
   }
   return { error: "Unknown action." };
 };
