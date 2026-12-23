@@ -1837,6 +1837,7 @@ console.log("phase 4 throttle/cost assertions passed");
   const {
     computePrintedOrderIds,
     filterOrdersByTab,
+    ordersEmptyHeading,
     parseOrdersTab,
     paymentBadge,
     selectAllShown,
@@ -1881,5 +1882,10 @@ console.log("phase 4 throttle/cost assertions passed");
     "COD badge",
   );
   assert.equal(setupSummary(["packing_slip", "invoice"], "A4"), "Packing slip + Invoice · A4", "setup summary");
+  assert.equal(ordersEmptyHeading("to_print", ""), "All caught up. New orders will appear here.", "to print empty exact copy, no emoji");
+  assert.equal(ordersEmptyHeading("cod", ""), "No COD orders to print.", "cod empty copy");
+  assert.equal(ordersEmptyHeading("printed", ""), "No printed orders yet.", "printed empty copy");
+  assert.equal(ordersEmptyHeading("all", ""), "No orders yet.", "all empty copy");
+  assert.equal(ordersEmptyHeading("to_print", "999"), "No orders match", "search empty copy");
   console.log("orders page assertions passed");
 }

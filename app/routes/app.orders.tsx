@@ -21,6 +21,7 @@ import {
   ORDERS_TABS,
   computePrintedOrderIds,
   orderMatchesTab,
+  ordersEmptyHeading,
   parseOrdersTab,
   parseStoredSetup,
   selectAllShown,
@@ -450,8 +451,10 @@ export default function OrdersPage() {
               </s-stack>
             </s-banner>
           ) : data.orders.length === 0 ? (
-            data.search ? (
-              <s-empty-state heading="No orders match">
+            <s-empty-state
+              heading={ordersEmptyHeading(data.tab, data.search)}
+            >
+              {data.search ? (
                 <s-button
                   slot="primary-action"
                   variant="primary"
@@ -459,10 +462,8 @@ export default function OrdersPage() {
                 >
                   Clear
                 </s-button>
-              </s-empty-state>
-            ) : (
-              <s-empty-state heading="All caught up. New orders will appear here." />
-            )
+              ) : null}
+            </s-empty-state>
           ) : (
             <PrintForm
               mode="iframe"
@@ -545,6 +546,28 @@ export default function OrdersPage() {
               )}
             </PrintForm>
           )}
+
+          {/* Print bar stays visible on empty tabs too. */}
+          {!loading && !data.error && data.orders.length === 0 ? (
+            <>
+              {showChange ? (
+                <ChangePanel
+                  setup={setup}
+                  onChange={setSetup}
+                  presets={data.presets}
+                  onSavePreset={savePreset}
+                />
+              ) : null}
+              <PrintBar
+                selectedCount={selected.size}
+                setup={setup}
+                printing={false}
+                onChangeClick={() => setShowChange((v) => !v)}
+                onPrintClick={handlePrintClick}
+              />
+              <div className="orders-page-spacer" />
+            </>
+          ) : null}
         </s-stack>
       </s-section>
     </s-page>

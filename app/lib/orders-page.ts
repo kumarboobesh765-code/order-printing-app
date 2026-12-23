@@ -17,6 +17,21 @@ export function parseOrdersTab(value: string | null): OrdersTab {
     : "to_print";
 }
 
+/** Empty-state heading per tab (exact copy, no emoji). */
+export function ordersEmptyHeading(tab: OrdersTab, search: string): string {
+  if (search) return "No orders match";
+  switch (tab) {
+    case "to_print":
+      return "All caught up. New orders will appear here.";
+    case "cod":
+      return "No COD orders to print.";
+    case "printed":
+      return "No printed orders yet.";
+    case "all":
+      return "No orders yet.";
+  }
+}
+
 export interface PrintedStatusRow {
   orderId: string;
   /** PrintJob.status: printed | reprint | exported */
