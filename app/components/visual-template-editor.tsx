@@ -19,6 +19,7 @@ interface Props {
   settings: TemplateSettings;
   realOrder: PrintOrder | null;
   busy: boolean;
+  localOnly?: boolean;
   onSubmit: (fields: Record<string, string>) => void;
 }
 
@@ -58,7 +59,7 @@ export class VisualEditorErrorBoundary extends Component<
   }
 }
 
-export function VisualTemplateEditor({ template, settings: rawSettings, realOrder, busy, onSubmit }: Props) {
+export function VisualTemplateEditor({ template, settings: rawSettings, realOrder, busy, localOnly, onSubmit }: Props) {
   // Defensive: a malformed/partial saved entry must still open.
   const documentType = isDocumentType(template?.documentType ?? "")
     ? template.documentType : "invoice";
@@ -124,8 +125,9 @@ export function VisualTemplateEditor({ template, settings: rawSettings, realOrde
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 12 }}>
         <input aria-label="Template name" value={name} style={{ ...inputStyle, width: 220 }}
           onChange={(e) => { setName(e.target.value); setDirty(true); dirtyRef.current = true; }} />
-        <s-badge tone="info">Visual · published v{Number.isFinite(Number(template?.publishedVersion)) ? Number(template.publishedVersion) : 1}</s-badge>
-        {dirty ? <s-badge tone="warning">Unsaved changes</s-badge> : null}
+        <span style={{ fontSize: 12, background: "#eaf2ff", borderRadius: 999, padding: "3px 9px" }}>Visual · published v{Number.isFinite(Number(template?.publishedVersion)) ? Number(template.publishedVersion) : 1}</span>
+        {dirty ? <span style={{ fontSize: 12, background: "#fff4d6", borderRadius: 999, padding: "3px 9px" }}>Unsaved changes</span> : null}
+        {localOnly ? <span style={{ fontSize: 12 }}>Not saved yet — Save draft or Publish to keep it.</span> : null}
         <button type="button" onClick={undo} disabled={!past.length}>Undo</button>
         <button type="button" onClick={redo} disabled={!future.length}>Redo</button>
         <span style={{ flex: 1 }} />
@@ -289,17 +291,17 @@ export function VisualTemplateEditor({ template, settings: rawSettings, realOrde
             {versions.map((v) => (
               <div key={v.version} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginTop: 5 }}>
                 <span>v{v.version}{v.savedAt ? ` · ${v.savedAt.slice(0, 10)}` : ""}</span>
-                <button type="button" disabled={busy}
+                <button type="button" disabled={busy || localOnly}
                   onClick={() => submit("visual-restore-version", { version: String(v.version) })}>
                   Restore
                 </button>
               </div>
             ))}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-              <button type="button" disabled={busy} onClick={() => submit("visual-restore-default")}>
+              <button type="button" disabled={busy || localOnly} onClick={() => submit("visual-restore-default")}>
                 Restore default layout
               </button>
-              <button type="button" disabled={busy}
+              <button type="button" disabled={busy || localOnly}
                 onClick={() => { if (window.confirm(
                   "Convert to code? This is one-way: block editing will be removed and the compiled HTML will open in the code editor."))
                   submit("visual-convert-code"); }}>

@@ -4,7 +4,7 @@ import type {
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { Form, useActionData, useFetcher, useLoaderData } from "react-router";
+import { Form, isRouteErrorResponse, useActionData, useFetcher, useLoaderData, useRouteError } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
@@ -49,7 +49,7 @@ import {
   deleteLibraryTemplate,
   duplicateLibraryTemplate,
   updateLibraryTemplate,
-  convertVisualToCode, publishVisualTemplate, restoreVisualDefault,
+  convertVisualToCode, openVisualTemplateLocally, publishVisualTemplate, restoreVisualDefault,
   restoreVisualVersion, saveVisualDraft,
 } from "../lib/template-library";
 import {
@@ -76,7 +76,7 @@ import { eventChecked, eventValue } from "../lib/events";
 import { SAMPLE_ORDER } from "../lib/sample-order";
 import { Hero, PaperOptions, checkedProp, disabledProp } from "../components/ui";
 import { VisualEditorErrorBoundary, VisualTemplateEditor } from "../components/visual-template-editor";
-import { BLOCK_PRESETS, defaultBlockTemplate, normalizeBlockTemplate } from "../lib/block-template";
+import { BLOCK_PRESETS, normalizeBlockTemplate } from "../lib/block-template";
 import { fetchOrdersByIds, fetchQueueOrders } from "../lib/orders.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -180,7 +180,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         name: String(form.get("templateName") ?? preset?.name ?? "Visual template"),
         documentType: preset?.documentType ?? documentType, html: "",
         editorKind: "visual",
-        blockTemplate: preset?.template ?? normalizeBlockTemplate(raw, documentType),
+        blockTemplate: raw ? normalizeBlockTemplate(raw, preset?.documentType ?? documentType) : preset?.template,
         source: "default", apply: true,
         defaultDocuments: shop.defaultDocuments.split(",").filter(Boolean),
       });
@@ -375,6 +375,28 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
 
+/** Whole-page boundary: loader/action/fetcher/render failures on
+ *  Templates show a clear message + retry here instead of React
+ *  Router's bare "Application Error" (fetcher errors bypass the
+ *  editor-level boundary). Native elements only. */
+export function ErrorBoundary() {
+  const error = useRouteError();
+  const message = isRouteErrorResponse(error)
+    ? `${error.status} ${error.statusText}`
+    : error instanceof Error ? error.message : "Something went wrong.";
+  console.error("Templates page failed", error);
+  return (
+    <main style={{ padding: 24, fontFamily: "system-ui, sans-serif" }}>
+      <h1 style={{ fontSize: 20 }}>Templates could not load</h1>
+      <p>Your saved templates have not been changed. Please try again.</p>
+      <p style={{ color: "#5c6270" }}>Details: {message}</p>
+      <button type="button" onClick={() => window.location.reload()}>
+        Try again
+      </button>
+    </main>
+  );
+}
+
 const TOGGLES: Array<{
   key: "showPrices" | "showSku" | "showBarcode" | "showCodAmount" | "showNotes";
   label: string;
@@ -530,26 +552,29 @@ export default function TemplatesPage() {
   };
 
   const [visualTemplateId, setVisualTemplateId] = useState<string | null>(null);
-  const visualTemplate = settings.templateLibrary.find(
+  // Preset/new clicks open a LOCAL template only: no settings change,
+  // no fetcher/action, no revalidation. Persisted on Save/Publish.
+  const [visualDraft, setVisualDraft] = useState<import("../lib/types").SavedCustomTemplate | null>(null);
+  const [visualPresetId, setVisualPresetId] = useState("");
+  const [visualCreated, setVisualCreated] = useState(false);
+  const visualTemplate = visualDraft ?? settings.templateLibrary.find(
     (t) => t.id === visualTemplateId && t.editorKind === "visual") ?? null;
   const submitVisual = (fields: Record<string, string>) => {
-    // Optimistic local mirror; server revalidates + loader refreshes.
+    if (visualDraft && !visualCreated &&
+        (fields.intent === "visual-save-draft" || fields.intent === "visual-publish")) {
+      setVisualCreated(true);
+      submitLibrary({ ...fields, intent: "visual-create",
+        customDocumentType: visualDraft.documentType, presetId: visualPresetId });
+      return;
+    }
     submitLibrary(fields);
   };
   const createVisual = (presetId?: string) => {
-    const preset = BLOCK_PRESETS.find((x) => x.id === presetId);
-    const doc = preset?.documentType ?? customDoc;
-    const id = newTemplateId();
-    setSettings((prev) => addLibraryTemplate(prev, {
-      id, name: preset?.name ?? `Visual ${DOCUMENT_LABELS[doc].toLowerCase()}`,
-      documentType: doc, html: "", editorKind: "visual",
-      blockTemplate: preset?.template ?? defaultBlockTemplate(doc),
-      source: "default", defaultDocuments: data.defaultDocuments,
-    }).settings);
-    setVisualTemplateId(id); setCustomDoc(doc);
-    submitLibrary({ intent: "visual-create", templateId: id,
-      templateName: preset?.name ?? `Visual ${DOCUMENT_LABELS[doc].toLowerCase()}`,
-      customDocumentType: doc, presetId: presetId ?? "" });
+    const local = openVisualTemplateLocally({
+      id: newTemplateId(), presetId, documentType: customDoc });
+    setVisualDraft(local); setVisualPresetId(presetId ?? "");
+    setVisualCreated(false); setVisualTemplateId(local.id);
+    setCustomDoc(local.documentType);
   };
   const scrollToEditor = () =>
     editorSectionRef.current?.scrollIntoView({
@@ -1658,6 +1683,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                         </s-button>
                         {template.editorKind === "visual" ? (
                           <s-button type="button" onClick={() => {
+                            setVisualDraft(null); setVisualCreated(true);
                             setVisualTemplateId(template.id);
                             setCustomDoc(template.documentType);
                           }}>Edit visual</s-button>
@@ -1712,7 +1738,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
             <VisualEditorErrorBoundary key={visualTemplate.id}>
               <VisualTemplateEditor key={visualTemplate.id} template={visualTemplate}
                 settings={settings} realOrder={data.realOrder}
-                busy={libraryFetcher.state !== "idle"} onSubmit={submitVisual} />
+                busy={libraryFetcher.state !== "idle"} localOnly={Boolean(visualDraft) && !visualCreated} onSubmit={submitVisual} />
             </VisualEditorErrorBoundary>
           ) : (
             <s-paragraph color="subdued">

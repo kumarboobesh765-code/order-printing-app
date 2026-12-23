@@ -10,7 +10,7 @@
 
 import { sanitizeCustomHtml } from "./custom-template.ts";
 import {
-  MAX_BLOCK_VERSIONS, compileBlockTemplate, defaultBlockTemplate,
+  BLOCK_PRESETS, MAX_BLOCK_VERSIONS, compileBlockTemplate, defaultBlockTemplate,
   normalizeBlockTemplate, validateBlockTemplate,
   type BlockTemplate,
 } from "./block-template.ts";
@@ -64,6 +64,30 @@ export function uniqueTemplateName(
     if (!taken.has(candidate.toLowerCase())) return candidate;
   }
   return base;
+}
+
+/** Open the visual editor purely client-side: build a local template
+ *  object from a preset (or the default layout) WITHOUT touching
+ *  settings or the server. It is only persisted on Save draft /
+ *  Publish, so a preset click can never trigger an action,
+ *  revalidation, or Application Error. */
+export function openVisualTemplateLocally(input: {
+  id: string; presetId?: string; documentType: DocumentType; now?: string;
+}): SavedCustomTemplate {
+  const preset = BLOCK_PRESETS.find((x) => x.id === input.presetId);
+  const documentType = preset?.documentType ?? input.documentType;
+  const blockTemplate = normalizeBlockTemplate(
+    preset?.template ?? defaultBlockTemplate(documentType), documentType);
+  const now = input.now ?? new Date().toISOString();
+  return {
+    id: input.id, editorKind: "visual", blockTemplate,
+    draftBlockTemplate: blockTemplate,
+    blockVersions: [{ version: 1, savedAt: now, template: blockTemplate }],
+    publishedVersion: 1,
+    name: preset?.name ?? `Visual ${DOCUMENT_LABELS[documentType].toLowerCase()}`,
+    documentType, html: compileBlockTemplate(blockTemplate),
+    source: "default", createdAt: now, updatedAt: now,
+  };
 }
 
 export interface NewTemplateInput {
