@@ -39,6 +39,7 @@ import {
 } from "../app/lib/orders.server.ts";
 import { resolveSupportContact } from "../app/lib/support.ts";
 import { buildZip, crc32, zipSafeName } from "../app/lib/zip.ts";
+import { pdfPageSpec, remoteImageUrlAllowed, isPrivateIp, retentionCutoff, shouldRunInBackground, documentFileName } from "../app/lib/pdf.ts";
 
 const settings = {
   ...DEFAULT_TEMPLATE_SETTINGS,
@@ -867,7 +868,7 @@ assert.ok(
 for (const [href, label] of [
   ["/app/orders", "Orders"],
   ["/app/templates", "Templates"],
-  ["/app/history", "Print history"],
+  ["/app/documents", "Documents"],
   ["/app/station", "Print station"],
   ["/app/plans", "Plans"],
   ["/app/settings", "Settings"],
@@ -3189,3 +3190,21 @@ console.log("phase 4 throttle/cost assertions passed");
 
   console.log("print dialog assertions passed");
 }
+
+// Phase 1 PDF helpers
+assert.equal(pdfPageSpec("a4").widthMm, 210);
+assert.equal(pdfPageSpec("thermal_4x6").heightMm, 152.4);
+assert.equal(pdfPageSpec("receipt_80mm").heightMm, null);
+assert.equal(remoteImageUrlAllowed("https://cdn.example.com/logo.png"), true);
+assert.equal(remoteImageUrlAllowed("http://cdn.example.com/logo.png"), false);
+assert.equal(remoteImageUrlAllowed("https://127.0.0.1/logo.png"), false);
+assert.equal(remoteImageUrlAllowed("https://192.168.1.5/logo.png"), false);
+assert.equal(remoteImageUrlAllowed("https://169.254.169.254/latest/meta-data"), false);
+assert.equal(remoteImageUrlAllowed("https://localhost/logo.png"), false);
+assert.equal(isPrivateIp("10.0.0.5"), true);
+assert.equal(isPrivateIp("8.8.8.8"), false);
+assert.equal(shouldRunInBackground(21), true);
+assert.equal(shouldRunInBackground(20), false);
+assert.equal(documentFileName("#1001", "packing_slip", "Classic"), "1001-packing-slip-Classic.pdf");
+assert.ok(retentionCutoff(30, new Date("2026-12-23T00:00:00Z")) < new Date("2026-12-01T00:00:00Z"));
+console.log("phase1 pdf assertions passed");

@@ -18,13 +18,16 @@
     "graphql-codegen": "graphql-codegen",
     "vite": "vite",
     "typecheck": "react-router typegen && tsc --noEmit",
-    "test:smoke": "node --experimental-strip-types scripts/smoke-documents.mjs"
+    "test:smoke": "node --experimental-strip-types scripts/smoke-documents.mjs",
+    "worker": "tsx worker/index.ts"
   },
   "type": "module",
   "engines": {
     "node": "^22.20.0 || >=24.5.0"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1196.0",
+    "@aws-sdk/s3-request-presigner": "^3.1196.0",
     "@prisma/client": "^6.19.0",
     "@react-router/dev": "^7.18.8",
     "@react-router/fs-routes": "^7.18.8",
@@ -35,11 +38,14 @@
     "@shopify/shopify-app-session-storage-prisma": "^11.0.8",
     "code-128-encoder": "^3.1.1",
     "isbot": "^5.1.31",
+    "pg-boss": "^12.43.0",
     "prisma": "^6.19.0",
+    "puppeteer-core": "^26.3.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-router": "^7.18.8",
+    "tsx": "^4.23.16",
     "vite-tsconfig-paths": "^6.0.4"
   },
   "devDependencies": {

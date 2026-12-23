@@ -1,0 +1,130 @@
+import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { Form, Link, useLoaderData, useSearchParams } from "react-router";
+import { authenticate } from "../shopify.server";
+import { boundary } from "@shopify/shopify-app-react-router/server";
+import db from "../db.server";
+import { ensureShop } from "../lib/settings.server";
+import { signDownloadToken } from "../lib/storage.server";
+import { enqueuePdfJob } from "../lib/queue.server";
+import { fetchPrintableByIds } from "../lib/orders.server";
+import { PageIntro, formatDateTime } from "../components/ui";
+
+// Documents: everything generated (PDF/ZIP), search, status, download
+// (expiring signed link), retry failed, resend invoice email.
+// Print history remains available below via /app/history.
+export const loader = async ({ request }: LoaderFunctionArgs) => {
+  const { session } = await authenticate.admin(request);
+  const shop = await ensureShop(session.shop);
+  const url = new URL(request.url);
+  const q = (url.searchParams.get("q") ?? "").trim();
+  const status = url.searchParams.get("status") ?? "";
+  const docs = await db.document.findMany({
+    where: { shopId: shop.id,
+      ...(status ? { status } : {}),
+      ...(q ? { OR: [{ orderName: { contains: q } }, { type: { contains: q } }, { templateName: { contains: q } }] } : {}) },
+    orderBy: { createdAt: "desc" }, take: 100,
+  });
+  const batches = new Map<string, { total: number; ready: number }>();
+  for (const d of docs) {
+    const b = batches.get(d.batchId) ?? { total: 0, ready: 0 };
+    b.total++; if (d.status === "ready") b.ready++;
+    batches.set(d.batchId, b);
+  }
+  return { q, status, docs: docs.map((d) => ({
+    id: d.id, type: d.type, orderName: d.orderName, templateName: d.templateName,
+    status: d.status, failureReason: d.failureReason, attempts: d.attempts,
+    fileName: d.fileName, fileSize: d.fileSize, createdAt: d.createdAt.toISOString(),
+    batch: batches.get(d.batchId),
+    downloadUrl: d.status === "ready" && d.fileKey
+      ? `/documents/download/${d.id}?token=${signDownloadToken(d.id, shop.id)}` : null,
+  })) };
+};
+
+export const action = async ({ request }: ActionFunctionArgs) => {
+  const { admin, session } = await authenticate.admin(request);
+  const shop = await ensureShop(session.shop);
+  const form = await request.formData();
+  const intent = String(form.get("intent") ?? "");
+  const id = String(form.get("documentId") ?? "");
+  const doc = await db.document.findFirst({ where: { id, shopId: shop.id } });
+  if (!doc) return { error: "Document not found for this shop." };
+  if (intent === "retry") {
+    // Re-queue the batch; ready children are reused, no duplicates.
+    await db.document.update({ where: { id: doc.id }, data: { status: "queued", failureReason: null } });
+    try {
+      await enqueuePdfJob({ batchId: doc.batchId, shopId: shop.id, shopDomain: session.shop,
+        orderIds: doc.orderId ? [doc.orderId] : [], templateIds: doc.templateId ? [doc.templateId] : [],
+        documents: [], paperSize: "a4", sortBy: "age", pickListMode: "consolidated",
+        byFulfilment: false, mode: doc.type === "zip" ? "separate" : "combined",
+        documentIds: [doc.id], idempotencyKey: `pdf:${doc.batchId}:retry:${Date.now()}` });
+      return { ok: "Queued again — refresh in a moment." };
+    } catch (e) { return { error: e instanceof Error ? e.message : "Queue unavailable." }; }
+  }
+  if (intent === "resend-email") {
+    if (!doc.orderId) return { error: "This document has no single order to email." };
+    const orders = await fetchPrintableByIds(admin, [doc.orderId]);
+    const email = orders[0]?.email;
+    if (!email) return { error: "That order has no customer email." };
+    await db.invoiceEmailJob.upsert({ where: { shopId_orderId: { shopId: shop.id, orderId: doc.orderId } },
+      create: { shopId: shop.id, orderId: doc.orderId, orderName: doc.orderName ?? "", recipientEmail: email, status: "pending" },
+      update: { recipientEmail: email, status: "pending", attempts: 0, nextAttemptAt: null, lastError: null } });
+    return { ok: "Invoice email queued." };
+  }
+  return { error: "Unknown action." };
+};
+
+export default function DocumentsPage() {
+  const data = useLoaderData<typeof loader>();
+  const [params] = useSearchParams();
+  return (
+    <s-page heading="Documents">
+      <PageIntro title="Documents" text="Generated PDFs and ZIPs. Download links expire after 1 hour; files are deleted after your retention period in Settings." />
+      <s-section>
+        <Form method="get">
+          <s-stack direction="inline" gap="base" alignItems="end">
+            <s-text-field label="Search order, type or template" name="q" value={data.q} />
+            <s-select label="Status" name="status" value={data.status}>
+              <s-option value="">All</s-option>
+              <s-option value="queued">Queued</s-option>
+              <s-option value="rendering">Generating</s-option>
+              <s-option value="ready">Ready</s-option>
+              <s-option value="failed">Failed</s-option>
+              <s-option value="expired">Expired</s-option>
+            </s-select>
+            <s-button type="submit" variant="primary">Search</s-button>
+          </s-stack>
+        </Form>
+        {data.docs.length === 0 ? (
+          <s-paragraph>No documents yet. Select orders and choose Download PDF, or {params.get("q") ? "clear the search." : "generate one from Orders."}</s-paragraph>
+        ) : (
+          <s-stack gap="base">
+            {data.docs.map((d) => (
+              <s-box key={d.id} padding="base" borderWidth="base" borderRadius="base">
+                <s-stack gap="small-100">
+                  <s-text type="strong">{d.fileName ?? d.type} {d.orderName ? `· ${d.orderName}` : ""}</s-text>
+                  <s-text>{d.type.replaceAll("_", " ")} · {d.status} · {formatDateTime(d.createdAt)}
+                    {d.batch && d.batch.total > 1 ? ` · batch ${d.batch.ready}/${d.batch.total} ready` : ""}
+                    {d.fileSize ? ` · ${Math.round(d.fileSize / 1024)} KB` : ""}</s-text>
+                  {d.failureReason ? <s-banner tone="critical">{d.failureReason}</s-banner> : null}
+                  <s-stack direction="inline" gap="small-100">
+                    {d.downloadUrl ? <a href={d.downloadUrl}>Download</a> : null}
+                    {d.status === "failed" ? (
+                      <Form method="post"><input type="hidden" name="intent" value="retry" />
+                        <input type="hidden" name="documentId" value={d.id} />
+                        <s-button type="submit">Retry</s-button></Form>) : null}
+                    {d.type === "invoice" && d.status === "ready" ? (
+                      <Form method="post"><input type="hidden" name="intent" value="resend-email" />
+                        <input type="hidden" name="documentId" value={d.id} />
+                        <s-button type="submit">Resend invoice email</s-button></Form>) : null}
+                  </s-stack>
+                </s-stack>
+              </s-box>
+            ))}
+          </s-stack>
+        )}
+        <s-paragraph><Link to="/app/history">Print history and reprints</Link></s-paragraph>
+      </s-section>
+    </s-page>
+  );
+}
+export const headers: HeadersFunction = (h) => boundary.headers(h);

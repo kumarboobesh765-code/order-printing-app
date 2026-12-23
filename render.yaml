@@ -43,3 +43,22 @@ services:
       # Bearer secret for GET /cron/email-retry (optional):
       - key: CRON_SECRET
         sync: false
+
+      # Phase 1 PDF storage (optional; local fallback is ephemeral):
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_REGION
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+# Phase 1 worker (DO NOT enable until paid plan approved — no free worker):
+#  - type: worker
+#    name: order-printing-worker
+#    runtime: docker
+#    plan: standard # 2GB for Chromium (~$25/mo, verify current pricing)
+#    dockerCommand: npm run worker
+#    envVars: same DATABASE_URL/SHOPIFY_*/S3_* as web

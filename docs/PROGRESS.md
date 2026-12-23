@@ -143,3 +143,6 @@ test orders on `order-printing-dev.myshopify.com`, run the flow
 checklist above, get CI on GitHub and green. Then stop and wait
 for Ajith's Phase 0 confirmation before planning Phase 1 (real
 PDFs + background jobs, with paid-service prices for approval).
+
+## Phase 1 (2026-12-23, code only — no paid services)
+Built: pg-boss queue, worker entry, Chromium PDF renderer, Document model+migration, Documents page, signed downloads, storage interface (S3/local), retention cleanup, Orders PDF buttons, system Noto fonts via Docker, SSRF guards. NOT provisioned: paid Render worker (needs ~2GB/$25 approval), R2 bucket, live PDF test (no Chromium/DB in VM; prisma generate still network-blocked, typecheck stale-client errors). Next: approve worker cost or test locally with Chromium+Postgres, then 500-order background test.

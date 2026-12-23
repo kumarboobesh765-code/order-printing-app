@@ -46,6 +46,7 @@ import {
 import { presetTemplateIdsFromFiltersJson } from "../lib/print-dialog";
 import { PrintForm, type PrintPreparedInfo } from "../components/print-form";
 import { ExportButton } from "../components/export-button";
+import { PdfButtons } from "../components/pdf-buttons";
 import { ORDERS_PAGE_CSS, OrderList } from "../components/orders/order-list";
 import { OrdersTopBar } from "../components/orders/orders-top-bar";
 import { PrintDialog } from "../components/orders/print-dialog";
@@ -492,6 +493,15 @@ export default function OrdersPage() {
               <ExportButton
                 orderIds={[...selected]}
                 documents={[]}
+                templateIds={setup.templateIds}
+                paperSize={setup.paperSize}
+                sortBy={setup.sortBy}
+                pickListMode={setup.pickListMode}
+                byFulfilment={setup.byFulfilment}
+                disabled={selected.size === 0 || setup.templateIds.length === 0}
+              />
+              <PdfButtons
+                orderIds={[...selected]}
                 templateIds={setup.templateIds}
                 paperSize={setup.paperSize}
                 sortBy={setup.sortBy}

@@ -170,3 +170,6 @@ First build takes ~3–6 minutes.
 - **No support email shown**: set `SUPPORT_EMAIL` in Render
   Environment and redeploy; there is deliberately no placeholder.
 - **Blank frame in admin**: free tier asleep — wait 60s, refresh.
+
+## Phase 1 worker/PDF env (code only)
+Web enqueues via pg-boss; PDFs need the worker running with Chromium. Do not add the Render worker service until the paid plan is approved (see commented block in render.yaml). Env: `CHROMIUM_PATH` (Dockerfile sets /usr/bin/chromium), optional `S3_*` storage (else local ephemeral), `DOCUMENT_STORAGE_DIR`, `DOCUMENT_LINK_SECRET` (falls back to SHOPIFY_API_SECRET). Migration `20261223230000_documents_phase1` is idempotent; undo instructions in its SQL header.

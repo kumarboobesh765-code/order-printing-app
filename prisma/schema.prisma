@@ -67,6 +67,8 @@ model Shop {
   autoPrintJobs     AutoPrintJob[]
   invoiceEmailJobs  InvoiceEmailJob[]
   invoiceNumbers    InvoiceNumberAssignment[]
+  documents         Document[]
+  documentRetentionDays Int @default(30) // delete generated files after N days
 }
 
 // Custom invoice numbering: one stable number per order, allocated on
@@ -201,4 +203,39 @@ model InvoiceEmailJob {
   @@unique([shopId, orderId])
   @@index([shopId, status, createdAt])
   @@index([status, nextAttemptAt])
+}
+
+// Generated PDF/ZIP document (Phase 1). One row per file; order ID/name
+// only, no customer PII. Unique idempotencyKey prevents duplicates on
+// webhook/job retries and worker restarts.
+model Document {
+  id             String    @id @default(cuid())
+  shopId         String
+  shop           Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  batchId        String
+  type           String    // invoice|packing_slip|pick_list|credit_note|combined|zip
+  number         String?   // invoice number when applicable
+  orderId        String?
+  orderName      String?
+  refundId       String?
+  templateId     String?
+  templateName   String?
+  templateVersion String?
+  status         String    @default("queued") // queued|rendering|ready|failed|expired
+  fileKey        String?
+  fileName       String?
+  contentType    String    @default("application/pdf")
+  fileSize       Int?
+  source         String    @default("manual") // manual|automation|email
+  failureReason  String?
+  attempts       Int       @default(0)
+  idempotencyKey String    @unique
+  expiresAt      DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([shopId, createdAt])
+  @@index([shopId, status])
+  @@index([batchId])
+  @@index([expiresAt])
 }

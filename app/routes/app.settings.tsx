@@ -58,6 +58,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       pickListMode: shop.pickListMode,
       byFulfilment: shop.printByFulfilment,
       autoEmailInvoice: shop.autoEmailInvoice,
+      documentRetentionDays: (shop as {documentRetentionDays?: number}).documentRetentionDays ?? 30,
       autoPrintEnabled: shop.autoPrintEnabled,
       autoPrintDocuments: shop.autoPrintDocuments.split(","),
       autoPrintPaperSize: shop.autoPrintPaperSize,
@@ -116,6 +117,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data.pickListMode = String(form.get("pickListMode") ?? "consolidated");
     data.printByFulfilment = form.get("byFulfilment") === "on";
     data.autoEmailInvoice = form.get("autoEmailInvoice") === "on";
+    const retention = Number(form.get("documentRetentionDays"));
+    if (Number.isFinite(retention)) data.documentRetentionDays = Math.min(365, Math.max(1, Math.floor(retention)));
   }
   if (form.has("autoPrintPaperSize")) {
     const autoPrintDocuments = form.getAll("autoPrintDocuments").map(String);
@@ -296,6 +299,13 @@ export default function SettingsPage() {
                 onChange={(e) => setAutoEmailInvoice(eventChecked(e))}
               />
 
+              <s-text-field
+                label="Delete generated PDF files after (days)"
+                name="documentRetentionDays"
+                type="number"
+                value={String(d.documentRetentionDays ?? 30)}
+                details="Ordinary generated files only. Default 30 days."
+              />
               <s-stack direction="inline" gap="small-100">
                 <s-button type="submit" variant="primary">
                   Save settings

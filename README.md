@@ -489,3 +489,11 @@ in `app/routes/webhooks.*.tsx`, all HMAC-verified via
 Verify the compliance-topic subscriptions are present in the Dev
 Dashboard app configuration before launch; only `orders/create` is
 self-registered by the app.
+
+## Phase 1: PDFs and background jobs (code only, no paid services yet)
+- pg-boss Postgres queue (no Redis); worker process `npm run worker` (separate service in production, not yet provisioned — paid plan needs approval).
+- Chromium PDFs from existing templates (puppeteer-core + `CHROMIUM_PATH`), page numbers, repeated table headers, A4/A5/Letter/4x6/80mm+, system Noto fonts (Docker fonts-noto-core) (₹/Hindi/Tamil/European).
+- Orders → More: Download PDF / One combined PDF / Separate PDFs in ZIP. Always queued; >20 documents shows background progress on Documents page.
+- Documents page: search/status/download (1-hour signed links)/retry/resend invoice email; print history linked inside.
+- Storage interface: S3-compatible (`S3_BUCKET/S3_ENDPOINT/S3_REGION/S3_ACCESS_KEY_ID/S3_SECRET_ACCESS_KEY`, e.g. R2) or local `DOCUMENT_STORAGE_DIR` dev fallback (ephemeral on Render).
+- Retention: Settings days (default 30), daily cleanup in worker. Remote template images: HTTPS only, private IPs blocked, 2MB/5s limits, no network in Chromium.
