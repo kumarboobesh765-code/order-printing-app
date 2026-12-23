@@ -256,8 +256,11 @@ export default function Index() {
             planName={data.planName}
           />
           <s-text color="subdued">
-            Batches up to 500 orders. No surprise charges — the free plan
-            hard-stops at its limit.
+            Auto-print is included on every plan, including Free (50
+            orders/mo, small app branding). Basic removes branding and
+            the limit; Pro adds unlimited printers, print rules, and
+            reprint history. No surprise charges — Free hard-stops at
+            its limit.
           </s-text>
           <s-button variant="tertiary" href="/app/plans">
             View plans &amp; settings

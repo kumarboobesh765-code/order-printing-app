@@ -6,7 +6,7 @@ import { ensureShop } from "../lib/settings.server";
 import { isCodOrder } from "../lib/orders.server";
 import { attemptInvoiceEmail, retryDueInvoiceEmails } from "../lib/email.server";
 
-// orders/create: enqueue auto-print (Growth) + auto-email invoice jobs.
+// orders/create: enqueue auto-print (all plans) + auto-email jobs.
 // HMAC verified by authenticate.webhook. Idempotent via unique
 // (shopId, orderId) upserts — Shopify may deliver more than once.
 export const action = async ({ request }: ActionFunctionArgs) => {
@@ -32,7 +32,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const shop = await ensureShop(shopDomain);
   const orderName = order.name ?? `#${order.id ?? ""}`;
 
-  // Auto-print queue (Growth plan + enabled + payment filter match)
+  // Auto-print queue (plan allows it + enabled + payment filter match)
   const plan = effectivePlan(shop); // honours DEV_PLAN_OVERRIDE
   if (shop.autoPrintEnabled && plan.autoPrint) {
     const isCod = isCodOrder({

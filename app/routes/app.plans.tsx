@@ -10,6 +10,7 @@ import {
   BILLING_PLAN_NAMES,
   PLANS,
   TRIAL_DAYS,
+  normalizePlanHandle,
   planByHandle,
 } from "../config/plans";
 import {
@@ -67,7 +68,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { cancelled: true, error: null };
     }
 
-    const handle = intent === "growth" ? "growth" : "starter";
+    // Legacy intents (starter/growth) normalise to basic/pro.
+    const handle = normalizePlanHandle(intent) === "pro" ? "pro" : "basic";
     // Throws a redirect to Shopify's subscription approval page.
     await billing.request({
       plan: BILLING_PLAN_NAMES[handle],
@@ -95,7 +97,7 @@ export default function PlansPage() {
     <s-page heading="Plans">
       <s-section
         heading="Choose your plan"
-        subheading={`Paid plans start with a ${data.trialDays}-day free trial. The Free plan hard-stops at its limit — never a surprise charge.`}
+        subheading={`Auto-print is included on every plan, including Free. Paid plans start with a ${data.trialDays}-day free trial. The Free plan hard-stops at its limit — never a surprise charge.`}
       >
         <s-stack gap="base">
           {actionData?.error ? (
@@ -132,18 +134,15 @@ export default function PlansPage() {
                     <s-text type="strong">
                       {plan.priceUsd === 0
                         ? "Free"
-                        : `$${plan.priceUsd}/mo`}
+                        : `$${plan.priceUsd.toFixed(2)}/mo`}
                     </s-text>
-                    <s-text color="subdued">
-                      {plan.monthlyOrderLimit === null
-                        ? "Unlimited printed orders"
-                        : `${plan.monthlyOrderLimit} printed orders/mo`}{" "}
-                      · {plan.maxBatchSize}-order batches · reprints always
-                      free
-                    </s-text>
-                    {plan.autoPrint ? (
-                      <s-badge tone="info">Auto-print print station</s-badge>
-                    ) : null}
+                    <s-stack gap="small-500">
+                      {plan.features.map((feature) => (
+                        <s-text key={feature} color="subdued">
+                          ✓ {feature}
+                        </s-text>
+                      ))}
+                    </s-stack>
                     {isCurrent ? (
                       <s-badge tone="success">Current plan</s-badge>
                     ) : plan.handle === "free" ? (

@@ -18,24 +18,25 @@ const shopify = shopifyApp({
   authPathPrefix: "/auth",
   sessionStorage: new PrismaSessionStorage(prisma),
   distribution: AppDistribution.AppStore,
-  // Phase 2 billing: Starter $12.99 / Growth $24.99 every 30 days, 14-day
-  // trial. Free plan has no subscription — limits hard-stop instead.
+  // Billing (2026-12-23 pricing): Basic $6.99 / Pro $14.99 every 30
+  // days, 14-day trial. Free plan (auto-print included, 50 orders/mo)
+  // has no subscription — limits hard-stop instead.
   billing: {
-    [BILLING_PLAN_NAMES.starter]: {
+    [BILLING_PLAN_NAMES.basic]: {
       trialDays: TRIAL_DAYS,
       lineItems: [
         {
-          amount: PLANS.find((p) => p.handle === "starter")!.priceUsd,
+          amount: PLANS.find((p) => p.handle === "basic")!.priceUsd,
           currencyCode: "USD",
           interval: BillingInterval.Every30Days,
         },
       ],
     },
-    [BILLING_PLAN_NAMES.growth]: {
+    [BILLING_PLAN_NAMES.pro]: {
       trialDays: TRIAL_DAYS,
       lineItems: [
         {
-          amount: PLANS.find((p) => p.handle === "growth")!.priceUsd,
+          amount: PLANS.find((p) => p.handle === "pro")!.priceUsd,
           currencyCode: "USD",
           interval: BillingInterval.Every30Days,
         },

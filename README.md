@@ -99,15 +99,23 @@ npm run typecheck
 
 ## Phase 2 (billing, auto-print, auto-email)
 
-- Plans: Free 50 printed orders/mo hard stop, Starter $12.99 (1,000/mo),
-  Growth $24.99 (unlimited + auto-print), 14-day trial, Shopify Billing.
+- Plans (2026-12-23): Free $0 (50 printed orders/mo hard stop,
+  auto-print included, 1 printer, small app branding on documents, no
+  merchant logo), Basic $6.99/mo (unlimited orders, bulk print, logo,
+  no branding, 1 printer), Pro $14.99/mo (unlimited printers, print
+  rules placeholder/gating, reprint history). Paid plans: 14-day
+  trial, Shopify Billing. Legacy Starter/Growth handles and
+  subscription names map to Basic/Pro (`starter`->`basic`,
+  `growth`->`pro`) so existing DB rows keep working.
   `BILLING_TEST` env: test charges unless set to `false` (launch only).
   Billing API needs public (Shopify App Store) distribution in Dev
   Dashboard; before that, Plans shows a "Billing isn't available yet"
   banner instead of erroring. For pre-launch testing of paid features,
-  set `DEV_PLAN_OVERRIDE=starter|growth` (dev only — ignored when
-  `BILLING_TEST=false`, never persisted; remove to restore real plan).
-- Auto-print (Growth): `orders/create` webhook queues jobs; the Print
+  set `DEV_PLAN_OVERRIDE=basic|pro` (legacy `starter|growth` accepted;
+  dev only — ignored when `BILLING_TEST=false`, never persisted;
+  remove to restore real plan).
+- Auto-print (all plans incl. Free): `orders/create` webhook queues
+  jobs; the Print
   station page (`/app/station`) polls and prints while left open.
   Jobs are atomically claimed (queued -> printing) before printing and
   marked done on print success, so reloads/next orders never reprint;

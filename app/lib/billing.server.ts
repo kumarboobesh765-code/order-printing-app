@@ -4,6 +4,8 @@
 import db from "../db.server";
 import {
   BILLING_PLAN_NAMES,
+  LEGACY_BILLING_PLAN_NAMES,
+  normalizePlanHandle,
   planByHandle,
   planHandleForBillingName,
   type Plan,
@@ -16,9 +18,10 @@ import { withTimeout } from "./timeout";
 export const BILLING_UNAVAILABLE_MESSAGE =
   "Billing isn't available yet — app distribution must be set to Public (Shopify App Store) in Dev Dashboard";
 
-/** Dev-only plan override for testing paid features (e.g. Growth
- *  auto-print) before public distribution enables the Billing API.
- *  Set DEV_PLAN_OVERRIDE=starter|growth. Hard-disabled when
+/** Dev-only plan override for testing paid features (e.g. Pro
+ *  print rules) before public distribution enables the Billing API.
+ *  Set DEV_PLAN_OVERRIDE=basic|pro (legacy starter|growth also
+ *  accepted). Hard-disabled when
  *  BILLING_TEST=false (public launch), so it can never grant a paid
  *  plan in production. Never persisted to the DB: removing the env
  *  var restores the real subscription plan on the next sync. */
@@ -35,11 +38,12 @@ export function devPlanOverride(): Plan | null {
     }
     return null;
   }
-  if (raw !== "starter" && raw !== "growth") {
+  const handle = normalizePlanHandle(raw);
+  if (handle === "free") {
     if (overrideLoggedFor !== `invalid:${raw}`) {
       overrideLoggedFor = `invalid:${raw}`;
       console.warn(
-        `DEV_PLAN_OVERRIDE=${raw} ignored: expected "starter" or "growth"`,
+        `DEV_PLAN_OVERRIDE=${raw} ignored: expected "basic" or "pro" (legacy "starter"/"growth" also accepted)`,
       );
     }
     return null;
@@ -47,10 +51,10 @@ export function devPlanOverride(): Plan | null {
   if (overrideLoggedFor !== raw) {
     overrideLoggedFor = raw;
     console.warn(
-      `DEV_PLAN_OVERRIDE active: plan forced to "${raw}" without a Shopify subscription (dev/test only)`,
+      `DEV_PLAN_OVERRIDE active: plan forced to "${handle}" without a Shopify subscription (dev/test only)`,
     );
   }
-  return planByHandle(raw);
+  return planByHandle(handle);
 }
 
 /** Effective plan for a shop without a billing round-trip: dev
@@ -123,7 +127,14 @@ export async function syncPlanFromBilling(
     // we keep the stored plan (catch below).
     const { appSubscriptions } = await withTimeout(
       billing.check({
-        plans: [BILLING_PLAN_NAMES.starter, BILLING_PLAN_NAMES.growth],
+        plans: [
+          BILLING_PLAN_NAMES.basic,
+          BILLING_PLAN_NAMES.pro,
+          // Legacy subscriptions (pre-2026-12-23 pricing) still sync
+          // to the equivalent tier instead of dropping to Free.
+          LEGACY_BILLING_PLAN_NAMES.starter,
+          LEGACY_BILLING_PLAN_NAMES.growth,
+        ],
         isTest: billingIsTest,
       }),
       BILLING_TIMEOUT_MS,
@@ -132,8 +143,16 @@ export async function syncPlanFromBilling(
     const active = appSubscriptions.filter((s) => s.status === "ACTIVE");
     // Highest tier wins if both somehow exist.
     const chosen =
-      active.find((s) => s.name === BILLING_PLAN_NAMES.growth) ??
-      active.find((s) => s.name === BILLING_PLAN_NAMES.starter) ??
+      active.find(
+        (s) =>
+          s.name === BILLING_PLAN_NAMES.pro ||
+          s.name === LEGACY_BILLING_PLAN_NAMES.growth,
+      ) ??
+      active.find(
+        (s) =>
+          s.name === BILLING_PLAN_NAMES.basic ||
+          s.name === LEGACY_BILLING_PLAN_NAMES.starter,
+      ) ??
       null;
     const handle = planHandleForBillingName(chosen?.name);
     await db.shop.update({

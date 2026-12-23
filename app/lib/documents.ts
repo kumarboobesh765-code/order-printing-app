@@ -17,6 +17,25 @@ import type {
   TemplateSettings,
 } from "./types.ts";
 
+/** Plan-driven document branding (2026-12-23 pricing): Free shows a
+ *  small app-branding footer and no merchant logo; Basic/Pro show the
+ *  merchant logo and no app branding. Defaults preserve the old
+ *  behaviour for callers that don't pass plan options (previews/tests). */
+export interface DocumentBrandingOptions {
+  showAppBranding?: boolean;
+  showMerchantLogo?: boolean;
+}
+
+export function brandingOptionsForPlan(plan: {
+  appBranding: boolean;
+  merchantLogo: boolean;
+}): Required<DocumentBrandingOptions> {
+  return {
+    showAppBranding: plan.appBranding,
+    showMerchantLogo: plan.merchantLogo,
+  };
+}
+
 export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -201,6 +220,7 @@ function docHeader(
   order: PrintOrder,
   settings: TemplateSettings,
   subtitle = "",
+  brandingOpts: DocumentBrandingOptions = {},
 ): string {
   const addressLines = settings.storeAddress
     .split("\n")
@@ -208,7 +228,7 @@ function docHeader(
     .filter(Boolean);
   return `<header class="doc-header">
     <div class="store-block">
-      ${settings.logoUrl ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
+      ${settings.logoUrl && brandingOpts.showMerchantLogo !== false ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
       <div class="store">${escapeHtml(settings.storeName || "Store")}</div>
       ${addressLines.map((l) => `<div class="muted">${escapeHtml(l)}</div>`).join("")}
       ${settings.taxNumber ? `<div class="muted tax-line">Tax / GST No: <span class="tax-number">${escapeHtml(settings.taxNumber)}</span></div>` : ""}
@@ -254,11 +274,15 @@ function noteBox(order: PrintOrder, settings: TemplateSettings): string {
   return `<div class="note"><div class="note-label">Order note</div><div>${escapeHtml(order.note)}</div></div>`;
 }
 
-function docFooter(order: PrintOrder, settings: TemplateSettings): string {
+function docFooter(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+): string {
   return `<footer class="doc-footer">
     ${settings.showBarcode ? `<div class="codes"><div class="code-block">${barcodeSvg(order.name)}</div><div class="code-block">${qrSvg(order.id)}</div></div>` : ""}
     ${settings.footerText ? `<div class="footer-text">${escapeHtml(settings.footerText)}</div>` : ""}
-    <div class="printed-with">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>
+    ${brandingOpts.showAppBranding !== false ? `<div class="printed-with">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>` : ""}
   </footer>`;
 }
 
@@ -330,10 +354,14 @@ export function invoiceTotals(order: PrintOrder): InvoiceTotalRow[] {
   return rows;
 }
 
-export function renderInvoice(order: PrintOrder, settings: TemplateSettings): string {
+export function renderInvoice(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+): string {
   const totals = invoiceTotals(order);
   return `<section class="doc doc-invoice">
-    ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings)}
+    ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, "", brandingOpts)}
     ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">
       ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
@@ -351,7 +379,7 @@ export function renderInvoice(order: PrintOrder, settings: TemplateSettings): st
         : ""
     }
     ${noteBox(order, settings)}
-    ${docFooter(order, settings)}
+    ${docFooter(order, settings, brandingOpts)}
   </section>`;
 }
 
@@ -359,6 +387,7 @@ export function renderPackingSlip(
   order: PrintOrder,
   settings: TemplateSettings,
   fulfilmentId?: string,
+  brandingOpts: DocumentBrandingOptions = {},
 ): string {
   const fulfilment = fulfilmentId
     ? order.fulfillments.find((f) => f.id === fulfilmentId)
@@ -372,36 +401,38 @@ export function renderPackingSlip(
       : "";
   const slipSettings = { ...settings, showPrices: false };
   return `<section class="doc doc-packing-slip">
-    ${docHeader("Packing Slip", order, settings, subtitle)}
+    ${docHeader("Packing Slip", order, settings, subtitle, brandingOpts)}
     ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
     ${itemsTable(items, order, slipSettings, { checkbox: true })}
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} in this parcel — tick each line as you pack it.</div>
     ${noteBox(order, settings)}
-    ${docFooter(order, settings)}
+    ${docFooter(order, settings, brandingOpts)}
   </section>`;
 }
 
 export function renderPickListPerOrder(
   order: PrintOrder,
   settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
 ): string {
   const slipSettings = { ...settings, showPrices: false };
   const totalUnits = order.items.reduce((sum, i) => sum + i.quantity, 0);
   return `<section class="doc doc-pick-list">
-    ${docHeader("Pick List", order, settings, order.courier ? `Courier: ${order.courier}` : "")}
+    ${docHeader("Pick List", order, settings, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
     ${paymentBanner(order, settings)}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
     ${itemsTable(order.items, order, slipSettings, { checkbox: true })}
     <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} to pick for this order.</div>
     ${noteBox(order, settings)}
-    ${docFooter(order, settings)}
+    ${docFooter(order, settings, brandingOpts)}
   </section>`;
 }
 
 export function renderPickListConsolidated(
   orders: PrintOrder[],
   settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
 ): string {
   const lines = consolidatePickList(orders);
   const totalUnits = lines.reduce((sum, l) => sum + l.totalQuantity, 0);
@@ -420,7 +451,7 @@ export function renderPickListConsolidated(
   return `<section class="doc doc-pick-list">
     <header class="doc-header">
       <div class="store-block">
-        ${settings.logoUrl ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
+        ${settings.logoUrl && brandingOpts.showMerchantLogo !== false ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
         <div class="store">${escapeHtml(settings.storeName || "Store")}</div>
         ${settings.storeAddress ? `<div class="muted">${escapeHtml(settings.storeAddress)}</div>` : ""}
       </div>
@@ -437,7 +468,7 @@ export function renderPickListConsolidated(
     <div class="units-line">Pick ${totalUnits} units across ${lines.length} line${lines.length === 1 ? "" : "s"}, then pack per order.</div>
     <footer class="doc-footer">
       ${settings.footerText ? `<div class="footer-text">${escapeHtml(settings.footerText)}</div>` : ""}
-      <div class="printed-with">Printed with ${escapeHtml(branding.appName)}</div>
+      ${brandingOpts.showAppBranding !== false ? `<div class="printed-with">Printed with ${escapeHtml(branding.appName)}</div>` : ""}
     </footer>
   </section>`;
 }
@@ -546,6 +577,7 @@ export function renderBatchDocuments(
   orders: PrintOrder[],
   options: PrintOptions,
   settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
 ): RenderedDocument[] {
   const sorted = sortOrders(orders, options.sortBy);
   const docs: RenderedDocument[] = [];
@@ -556,7 +588,7 @@ export function renderBatchDocuments(
       orderName: "ALL",
       documentType: "pick_list",
       fulfilmentId: null,
-      html: renderPickListConsolidated(sorted, settings),
+      html: renderPickListConsolidated(sorted, settings, brandingOpts),
     });
   }
 
@@ -567,7 +599,7 @@ export function renderBatchDocuments(
         orderName: order.name,
         documentType: "pick_list",
         fulfilmentId: null,
-        html: renderPickListPerOrder(order, settings),
+        html: renderPickListPerOrder(order, settings, brandingOpts),
       });
     }
     if (options.documents.includes("packing_slip")) {
@@ -578,7 +610,7 @@ export function renderBatchDocuments(
             orderName: order.name,
             documentType: "packing_slip",
             fulfilmentId: fulfilment.id,
-            html: renderPackingSlip(order, settings, fulfilment.id),
+            html: renderPackingSlip(order, settings, fulfilment.id, brandingOpts),
           });
         }
       } else {
@@ -587,7 +619,7 @@ export function renderBatchDocuments(
           orderName: order.name,
           documentType: "packing_slip",
           fulfilmentId: null,
-          html: renderPackingSlip(order, settings),
+          html: renderPackingSlip(order, settings, undefined, brandingOpts),
         });
       }
     }
@@ -597,7 +629,7 @@ export function renderBatchDocuments(
         orderName: order.name,
         documentType: "invoice",
         fulfilmentId: null,
-        html: renderInvoice(order, settings),
+        html: renderInvoice(order, settings, brandingOpts),
       });
     }
   }

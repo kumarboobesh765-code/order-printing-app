@@ -214,8 +214,8 @@ export default function SettingsPage() {
       </s-section>
 
       <s-section
-        heading="Auto-print (Growth)"
-        subheading="New orders queue to the Print station page and print automatically while it stays open."
+        heading="Auto-print"
+        subheading="Included on every plan, including Free (50 orders/mo). New orders queue to the Print station page and print automatically while it stays open."
       >
         <Form method="post">
           <s-stack gap="base">
@@ -285,6 +285,35 @@ export default function SettingsPage() {
         </Form>
       </s-section>
 
+      <s-section
+        heading="Print rules (Pro)"
+        subheading="Route documents by location, order tag, or shipping method to different printers."
+      >
+        <s-stack gap="base">
+          {data.plan.printRules ? (
+            <s-text color="subdued">
+              Print rules are included in your Pro plan and are coming
+              soon — unlimited printers will be managed here. Auto-print
+              keeps using your single print station until then.
+            </s-text>
+          ) : (
+            <>
+              <s-text color="subdued">
+                Print rules and unlimited printers are Pro features.
+                Your {data.plan.name} plan includes auto-print to{" "}
+                {data.plan.printerLimit === 1
+                  ? "1 printer"
+                  : "unlimited printers"}
+                .
+              </s-text>
+              <s-button variant="secondary" href="/app/plans">
+                Upgrade to Pro
+              </s-button>
+            </>
+          )}
+        </s-stack>
+      </s-section>
+
       <s-section slot="aside" heading="Plan & usage">
         <s-stack gap="base">
           <UsageMeter
@@ -313,17 +342,11 @@ export default function SettingsPage() {
                       ) : null}
                     </s-stack>
                     <s-text color="subdued">
-                      ${plan.priceUsd}/mo ·{" "}
-                      {plan.monthlyOrderLimit === null
-                        ? "unlimited orders"
-                        : `${plan.monthlyOrderLimit} orders/mo`}{" "}
-                      · {plan.maxBatchSize}-order batches
+                      {plan.priceUsd === 0
+                        ? "Free"
+                        : `$${plan.priceUsd.toFixed(2)}/mo`}{" "}
+                      · {plan.features.join(" · ")}
                     </s-text>
-                    {plan.autoPrint ? (
-                      <s-stack direction="inline" gap="small-100">
-                        <s-badge tone="info">Auto-print</s-badge>
-                      </s-stack>
-                    ) : null}
                   </s-stack>
                 </s-stack>
               );

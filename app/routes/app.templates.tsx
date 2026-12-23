@@ -9,11 +9,13 @@ import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import {
+  brandingOptionsForPlan,
   printCss,
   renderInvoice,
   renderPackingSlip,
   renderPrintDocument,
 } from "../lib/documents";
+import { effectivePlan } from "../lib/billing.server";
 import {
   ensureShop,
   parseTemplateSettings,
@@ -86,7 +88,11 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     where: { shopId: shop.id },
     orderBy: { createdAt: "desc" },
   });
+  const plan = effectivePlan(shop);
   return {
+    planName: plan.name,
+    appBranding: plan.appBranding,
+    merchantLogo: plan.merchantLogo,
     settings: parseTemplateSettings(shop.templateSettingsJson),
     presets: presets.map((p) => ({
       id: p.id,
@@ -111,7 +117,11 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           orderName: SAMPLE_ORDER.name,
           documentType: "invoice",
           fulfilmentId: null,
-          html: renderInvoice(SAMPLE_ORDER, settings),
+          html: renderInvoice(
+            SAMPLE_ORDER,
+            settings,
+            brandingOptionsForPlan(effectivePlan(shop)),
+          ),
         },
       ],
       {
@@ -266,11 +276,11 @@ export default function TemplatesPage() {
   .doc:last-child { margin-bottom: 0; }
 </style></head>
 <body class="paper-${previewPaper}">
-${renderInvoice(sample, settings)}
-${renderPackingSlip(sample, settings)}
+${renderInvoice(sample, settings, { showAppBranding: data.appBranding, showMerchantLogo: data.merchantLogo })}
+${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBranding, showMerchantLogo: data.merchantLogo })}
 </body>
 </html>`;
-  }, [settings, previewPayment, previewPaper]);
+  }, [settings, previewPayment, previewPaper, data.appBranding, data.merchantLogo]);
 
   return (
     <s-page heading="Templates" inlineSize="large">
@@ -285,6 +295,13 @@ ${renderPackingSlip(sample, settings)}
               Applies to invoices, packing slips, and pick lists. No HTML or
               Liquid needed — the preview updates as you type.
             </s-paragraph>
+            {data.appBranding ? (
+              <s-banner tone="info" heading="Free plan branding">
+                Documents on the Free plan carry a small app-branding
+                footer and do not show your logo. Basic ($6.99/mo) adds
+                your logo and removes the branding.
+              </s-banner>
+            ) : null}
             {actionData?.saved ? (
               <s-banner tone="success" heading={savedMessage(actionData.intent)} />
             ) : null}

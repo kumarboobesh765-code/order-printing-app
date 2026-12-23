@@ -20,7 +20,8 @@ import { retryDueInvoiceEmails } from "../lib/email.server";
 import { PrintForm } from "../components/print-form";
 import { disabledProp, loadingProp } from "../components/ui";
 
-// Print Station (Growth): leave this page open in the warehouse. New
+// Print Station (all plans, incl. Free): leave this page open in
+// the warehouse. New
 // orders arrive via orders/create into AutoPrintJob. The loader
 // atomically claims the oldest queued batch (queued -> printing)
 // before anything prints, so reloads / next orders / a second
@@ -42,7 +43,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       take: 100,
     });
     return {
-      isGrowth: plan.autoPrint,
+      autoPrintAllowed: plan.autoPrint,
       autoPrintEnabled: shop.autoPrintEnabled,
       claimToken: null as string | null,
       claimedNow: false,
@@ -56,7 +57,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     take: 50,
   });
   return {
-    isGrowth: true,
+    autoPrintAllowed: true,
     autoPrintEnabled: true,
     claimToken: batch.claimToken,
     claimedNow: batch.claimedNow,
@@ -159,14 +160,14 @@ export default function StationPage() {
     formRef.current?.querySelector("form")?.requestSubmit();
   }, [data.claimedNow, printableKey]);
 
-  if (!data.isGrowth) {
+  if (!data.autoPrintAllowed) {
     return (
       <s-page heading="Print station">
-        <s-section heading="Auto-print is a Growth feature">
+        <s-section heading="Auto-print is not on your plan">
           <s-stack gap="base">
             <s-text>
               New orders print automatically to this station — no clicking
-              through the queue. Upgrade to Growth to enable it.
+              through the queue. See Plans to enable it.
             </s-text>
             <s-button variant="primary" href="/app/plans">
               View plans

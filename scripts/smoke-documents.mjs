@@ -353,3 +353,62 @@ assert.ok(receipt.includes('class="paper-receipt_80mm"'));
 assert.ok(receipt.includes("80mm receipt"), "receipt paper label");
 assert.ok(printCss("receipt_80mm", "#111827").includes("body.paper-receipt_80mm .addresses"));
 console.log("80mm receipt paper passed");
+
+// --- Pricing 2026-12-23: Free auto-print + Basic $6.99 / Pro $14.99 ---
+import {
+  PLANS,
+  normalizePlanHandle,
+  planByHandle,
+  planHandleForBillingName,
+  checkPrintLimit,
+} from "../app/config/plans.ts";
+import { brandingOptionsForPlan } from "../app/lib/documents.ts";
+
+assert.deepEqual(
+  PLANS.map((p) => [p.handle, p.name, p.priceUsd, p.monthlyOrderLimit, p.autoPrint, p.printerLimit]),
+  [
+    ["free", "Free", 0, 50, true, 1],
+    ["basic", "Basic", 6.99, null, true, 1],
+    ["pro", "Pro", 14.99, null, true, null],
+  ],
+  "new pricing tiers",
+);
+assert.equal(planByHandle("free").appBranding, true);
+assert.equal(planByHandle("free").merchantLogo, false);
+assert.equal(planByHandle("basic").appBranding, false);
+assert.equal(planByHandle("basic").merchantLogo, true);
+assert.equal(planByHandle("pro").printRules, true);
+assert.equal(planByHandle("pro").reprintHistory, true);
+assert.equal(planByHandle("basic").reprintHistory, false);
+// Legacy DB handles / override values / billing names keep working.
+assert.equal(normalizePlanHandle("starter"), "basic");
+assert.equal(normalizePlanHandle("growth"), "pro");
+assert.equal(planByHandle("starter").handle, "basic");
+assert.equal(planByHandle("growth").priceUsd, 14.99);
+assert.equal(planByHandle("nonsense").handle, "free");
+assert.equal(planHandleForBillingName("Basic"), "basic");
+assert.equal(planHandleForBillingName("Pro"), "pro");
+assert.equal(planHandleForBillingName("Starter"), "basic");
+assert.equal(planHandleForBillingName("Growth"), "pro");
+assert.equal(planHandleForBillingName(null), "free");
+// Free hard-stop at 50; Basic/Pro unlimited.
+assert.equal(checkPrintLimit(planByHandle("free"), 49, 1).allowed, true);
+assert.equal(checkPrintLimit(planByHandle("free"), 50, 1).allowed, false);
+assert.equal(checkPrintLimit(planByHandle("basic"), 100000, 500).allowed, true);
+assert.equal(checkPrintLimit(planByHandle("pro"), 100000, 500).allowed, true);
+
+// Branding footer on Free documents only; merchant logo paid-only.
+const logoSettings = { ...settings, logoUrl: "https://example.com/logo.png" };
+const freeInvoice = renderInvoice(codOrder, logoSettings, brandingOptionsForPlan(planByHandle("free")));
+assert.ok(freeInvoice.includes("Printed with"), "Free keeps app branding footer");
+assert.ok(!freeInvoice.includes("logo.png"), "Free hides merchant logo");
+for (const handle of ["basic", "pro", "starter", "growth"]) {
+  const paidInvoice = renderInvoice(codOrder, logoSettings, brandingOptionsForPlan(planByHandle(handle)));
+  assert.ok(!paidInvoice.includes("Printed with"), `${handle} has no app branding`);
+  assert.ok(paidInvoice.includes("logo.png"), `${handle} shows merchant logo`);
+}
+const freeBatch = renderBatchDocuments([codOrder], options, logoSettings, brandingOptionsForPlan(planByHandle("free")));
+assert.ok(freeBatch.every((d) => d.html.includes("Printed with")), "Free branding on every document incl. pick list");
+const proBatch = renderBatchDocuments([codOrder], options, logoSettings, brandingOptionsForPlan(planByHandle("pro")));
+assert.ok(proBatch.every((d) => !d.html.includes("Printed with")), "Pro branding on no document");
+console.log("pricing/branding/legacy-mapping assertions passed");

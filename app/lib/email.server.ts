@@ -10,7 +10,8 @@
 // duplicate sends; failures retry with backoff up to MAX_ATTEMPTS.
 import db from "../db.server";
 import { unauthenticated } from "../shopify.server";
-import { renderInvoice, printCss } from "./documents";
+import { brandingOptionsForPlan, renderInvoice, printCss } from "./documents";
+import { effectivePlan } from "./billing.server";
 import { fetchOrdersByIds } from "./orders.server";
 import { parseTemplateSettings } from "./settings.server";
 
@@ -65,7 +66,7 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
     const [order] = await fetchOrdersByIds(admin, [job.orderId]);
     if (!order) throw new Error("Order could not be loaded from Shopify");
     const settings = parseTemplateSettings(job.shop.templateSettingsJson);
-    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${printCss("a4", settings.accentColour)}</style></head><body>${renderInvoice(order, settings)}</body></html>`;
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${printCss("a4", settings.accentColour)}</style></head><body>${renderInvoice(order, settings, brandingOptionsForPlan(effectivePlan(job.shop)))}</body></html>`;
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {

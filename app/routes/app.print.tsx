@@ -1,11 +1,15 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
-import { renderBatchDocuments, renderPrintDocument } from "../lib/documents";
+import {
+  brandingOptionsForPlan,
+  renderBatchDocuments,
+  renderPrintDocument,
+} from "../lib/documents";
 import { fetchOrdersByIds } from "../lib/orders.server";
 import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
 import { MAX_BATCH_SIZE } from "../config/plans";
-import { syncPlanFromBilling } from "../lib/billing.server";
+import { effectivePlan, syncPlanFromBilling } from "../lib/billing.server";
 import { isPaperSize } from "../lib/types";
 import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/types";
 
@@ -52,18 +56,26 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return new Response("No orders selected.", { status: 400 });
   }
 
-  // Plan limit hard stop (reprints are always free). Never auto-charge:
-  // the merchant upgrades explicitly on the Plans page.
-  if (!isReprint) {
-    const plan = await syncPlanFromBilling(billing, shop);
-    if (plan.monthlyOrderLimit !== null) {
-      const usage = await getMonthlyUsage(shop.id);
-      if (usage + orderIds.length > plan.monthlyOrderLimit) {
-        return new Response(
-          `${plan.name} plan limit reached: ${usage} of ${plan.monthlyOrderLimit} printed orders used this month. Upgrade on the Plans page to print more — reprints stay free.`,
-          { status: 403 },
-        );
-      }
+  // Plan limit hard stop (reprints don't count against usage).
+  // Never auto-charge: the merchant upgrades explicitly on Plans.
+  // Fresh billing sync for normal prints; reprints use the stored /
+  // dev-override plan (no billing round-trip) for branding + gating.
+  const plan = isReprint
+    ? effectivePlan(shop)
+    : await syncPlanFromBilling(billing, shop);
+  if (isReprint && !plan.reprintHistory) {
+    return new Response(
+      "Reprint history is a Pro feature. Upgrade to Pro on the Plans page to reprint from history.",
+      { status: 403 },
+    );
+  }
+  if (!isReprint && plan.monthlyOrderLimit !== null) {
+    const usage = await getMonthlyUsage(shop.id);
+    if (usage + orderIds.length > plan.monthlyOrderLimit) {
+      return new Response(
+        `${plan.name} plan limit reached: ${usage} of ${plan.monthlyOrderLimit} printed orders used this month. Upgrade on the Plans page to print more.`,
+        { status: 403 },
+      );
     }
   }
 
@@ -79,7 +91,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     isReprint && fulfilmentId
       ? { ...options, byFulfilment: true }
       : options;
-  let docs = renderBatchDocuments(orders, effectiveOptions, parseTemplateSettings(shop.templateSettingsJson));
+  let docs = renderBatchDocuments(
+    orders,
+    effectiveOptions,
+    parseTemplateSettings(shop.templateSettingsJson),
+    brandingOptionsForPlan(plan),
+  );
   if (isReprint && fulfilmentId) {
     docs = docs.filter((d) => d.fulfilmentId === fulfilmentId);
   }

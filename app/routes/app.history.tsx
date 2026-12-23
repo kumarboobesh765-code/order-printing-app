@@ -4,6 +4,7 @@ import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { ensureShop } from "../lib/settings.server";
+import { effectivePlan } from "../lib/billing.server";
 import { PrintForm } from "../components/print-form";
 import {
   documentLabel,
@@ -25,6 +26,7 @@ function parseOrderIds(json: string): string[] {
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
+  const plan = effectivePlan(shop);
   const jobs = await db.printJob.findMany({
     where: { shopId: shop.id },
     orderBy: { createdAt: "desc" },
@@ -32,6 +34,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     include: { items: { orderBy: { position: "asc" } } },
   });
   return {
+    planName: plan.name,
+    reprintHistory: plan.reprintHistory,
     jobs: jobs.map((job) => ({
       id: job.id,
       createdAt: job.createdAt.toISOString(),
@@ -70,7 +74,21 @@ export default function HistoryPage() {
         Print orders
       </s-button>
 
-      {data.jobs.length === 0 ? (
+      {!data.reprintHistory ? (
+        <s-section heading="Reprint history is a Pro feature">
+          <s-stack gap="base">
+            <s-text>
+              Your {data.planName} plan prints and auto-prints new orders.
+              Upgrade to Pro ($14.99/mo) for print history with
+              single-document reprints, unlimited printers, and print
+              rules.
+            </s-text>
+            <s-button variant="primary" href="/app/plans">
+              View plans
+            </s-button>
+          </s-stack>
+        </s-section>
+      ) : data.jobs.length === 0 ? (
         <s-section heading="Print jobs">
           <s-empty-state heading="No print jobs yet">
             <s-text slot="subheading">
@@ -91,7 +109,7 @@ export default function HistoryPage() {
         <>
           <s-section
             heading="Print jobs"
-            subheading="Printer jammed? Reprint any single document below — no need to reprint the whole batch. Reprints do not count against plan usage."
+            subheading="Printer jammed? Reprint any single document below — no need to reprint the whole batch. Reprints do not count against plan usage (Pro)."
           >
             <s-stack direction="inline" gap="small-100" alignItems="center">
               <s-badge tone="info">
