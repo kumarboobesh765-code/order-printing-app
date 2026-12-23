@@ -4,9 +4,14 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
 import { authenticate } from "../shopify.server";
+import { ensureWebhookSubscription } from "../lib/webhooks.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
+  // Self-register orders/create webhook (Dev Dashboard UI can't add
+  // subscriptions; avoids Shopify CLI on a slow machine). Cached per
+  // shop and never throws, so page load is unaffected after first check.
+  await ensureWebhookSubscription(admin, session.shop);
   return { apiKey: process.env.SHOPIFY_API_KEY || "" };
 };
 

@@ -104,8 +104,10 @@ npm run typecheck
   `BILLING_TEST` env: test charges unless set to `false` (launch only).
 - Auto-print (Growth): `orders/create` webhook queues jobs; the Print
   station page (`/app/station`) polls and prints while left open.
-  Registering the webhook needs a new app version release in the Dev
-  Dashboard (see `shopify.app.toml.example`).
+  The app self-registers the `orders/create` webhook via Admin GraphQL
+  on load (`app/lib/webhooks.server.ts`, cached per shop) — no Dev
+  Dashboard version release or Shopify CLI needed. The TOML subscription
+  in `shopify.app.toml.example` remains as documentation/fallback.
 - Auto-email invoice: optional Resend. Set `RESEND_API_KEY` (+ optional
   `EMAIL_FROM`) in Render env; without it jobs queue as pending.
 - Barcode (Code128, order name) + QR are real/scannable.
