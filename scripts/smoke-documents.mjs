@@ -4,12 +4,16 @@ import assert from "node:assert";
 import {
   consolidatePickList,
   estimatePages,
+  printCss,
   renderBatchDocuments,
+  renderInvoice,
+  renderPackingSlip,
+  renderPickListPerOrder,
   renderPrintDocument,
   sortOrders,
 } from "../app/lib/documents.ts";
 import { DEFAULT_TEMPLATE_SETTINGS } from "../app/lib/types.ts";
-import { isCodOrder } from "../app/lib/orders.server.ts";
+import { isCodOrder, mapLineItem } from "../app/lib/orders.server.ts";
 
 const settings = {
   ...DEFAULT_TEMPLATE_SETTINGS,
@@ -150,3 +154,97 @@ for (const [status, gateways, tags, expected, label] of codCases) {
   );
 }
 console.log("COD classification cases passed");
+
+// --- Design polish: banners, accent, totals, thermal, toggles ---
+const accentSettings = { ...settings, accentColour: "#2563eb", storeName: "Test <Store>", footerText: "Thanks <b>you</b>" };
+const codInvoice = renderInvoice(codOrder, accentSettings);
+assert.ok(codInvoice.includes('class="cod"'), "COD banner block");
+assert.ok(codInvoice.includes("COD — COLLECT"));
+assert.ok(codInvoice.includes("1,499"), "COD collect amount shown");
+assert.ok(!codInvoice.includes("PREPAID"), "COD invoice has no prepaid banner");
+assert.ok(codInvoice.includes("Grand total"));
+assert.ok(codInvoice.includes("Free"), "zero shipping renders as Free");
+assert.ok(!codInvoice.includes(">Discounts<"), "zero discounts line hidden");
+assert.ok(codInvoice.includes("Test &lt;Store&gt;"), "store name escaped");
+assert.ok(codInvoice.includes("Thanks &lt;b&gt;you&lt;/b&gt;"), "footer text escaped");
+assert.ok(codInvoice.includes('class="barcode"'), "real barcode svg");
+assert.ok(codInvoice.includes('class="qr"'), "real QR svg");
+assert.ok(codInvoice.includes("Printed with"), "printed-with footer line");
+
+// Accent colour flows into print CSS; invalid values fall back safely.
+assert.ok(printCss("a4", "#2563eb").includes("#2563eb"));
+assert.ok(printCss("a4", "red; } body{display:none").includes("#111827"));
+assert.ok(!printCss("a4", "red; } body{display:none").includes("display:none"));
+
+// Prepaid: subtle banner on invoice + slip, never a collect amount.
+const prepaidInvoice = renderInvoice(prepaidOrder, settings);
+const prepaidSlip = renderPackingSlip(prepaidOrder, settings);
+for (const doc of [prepaidInvoice, prepaidSlip]) {
+  assert.ok(doc.includes("PREPAID — paid online, do not collect payment"));
+  assert.ok(!doc.includes("COD — COLLECT"));
+}
+assert.ok(!renderPickListPerOrder(prepaidOrder, settings).includes("PREPAID"), "pick list skips prepaid banner");
+assert.ok(renderPickListPerOrder(codOrder, settings).includes("COD — COLLECT"), "pick list flags COD");
+
+// Discounted order: totals box lines + line totals sum to subtotal.
+const discounted = order({
+  subtotal: "1600.00",
+  totalDiscounts: "400.00",
+  totalShipping: "49.00",
+  totalTax: "0.00",
+  total: "1249.00",
+  codAmount: "1249.00",
+  items: [
+    { title: "Hoodie", variantTitle: null, sku: "HD-1", quantity: 2, unitPrice: "800.00", lineTotal: "1600.00" },
+  ],
+});
+const discountedInvoice = renderInvoice(discounted, settings);
+assert.ok(discountedInvoice.includes(">Discounts<"));
+assert.ok(discountedInvoice.includes("-₹400.00") || discountedInvoice.includes("-400"));
+assert.ok(discountedInvoice.includes("1,249"), "grand total after discount + shipping");
+const lineSum = discounted.items.reduce((sum, i) => sum + Number(i.lineTotal), 0);
+assert.equal(lineSum, Number(discounted.subtotal), "line totals sum to subtotal");
+
+// showPrices off hides prices + totals; showBarcode off hides codes.
+const noPrices = renderInvoice(codOrder, { ...settings, showPrices: false, showBarcode: false });
+assert.ok(!noPrices.includes("Grand total"));
+assert.ok(!noPrices.includes("Unit price"));
+assert.ok(!noPrices.includes('class="barcode"'));
+assert.ok(noPrices.includes("COD — COLLECT"), "COD amount still shown without prices");
+
+// Thermal compact variant is keyed off the body paper class.
+assert.ok(thermal.includes('class="paper-thermal_4x6"'));
+assert.ok(html.includes('class="paper-a4"'));
+assert.ok(printCss("thermal_4x6", "#111827").includes("body.paper-thermal_4x6 .addresses"));
+console.log("design/banner/totals/thermal assertions passed");
+
+// Line-price regression: discounted totals are authoritative, not the
+// pre-discount original unit price (live QA #1002 mismatch).
+const discountedLine = mapLineItem({
+  title: "Hoodie",
+  variantTitle: null,
+  sku: "HD-1",
+  quantity: 2,
+  originalUnitPriceSet: { shopMoney: { amount: "1000.00" } },
+  discountedUnitPriceSet: { shopMoney: { amount: "800.00" } },
+  discountedTotalSet: { shopMoney: { amount: "1600.00" } },
+  originalTotalSet: { shopMoney: { amount: "2000.00" } },
+});
+assert.equal(discountedLine.lineTotal, "1600.00");
+assert.equal(discountedLine.unitPrice, "800.00");
+// Partial fulfilment quantity prorates the discounted total.
+const partialLine = mapLineItem(
+  {
+    title: "Hoodie",
+    variantTitle: null,
+    sku: "HD-1",
+    quantity: 2,
+    originalUnitPriceSet: { shopMoney: { amount: "1000.00" } },
+    discountedUnitPriceSet: { shopMoney: { amount: "800.00" } },
+    discountedTotalSet: { shopMoney: { amount: "1600.00" } },
+  },
+  1,
+);
+assert.equal(partialLine.lineTotal, "800.00");
+assert.equal(partialLine.unitPrice, "800.00");
+console.log("mapLineItem discounted-price regression passed");

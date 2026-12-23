@@ -1,0 +1,157 @@
+// Shared presentation helpers for the admin pages (Polaris web components).
+//
+// React 18 renders boolean props on custom elements as attributes with the
+// literal value, e.g. checked={false} -> checked="false". Polaris boolean
+// attributes are presence-based, so a present-but-"false" attribute can read
+// as true. Spread these helpers so false means the attribute is absent:
+//   <s-checkbox {...checkedProp(isChecked)} />
+//   <s-button {...disabledProp(isDisabled)} {...loadingProp(isLoading)} />
+
+export function checkedProp(
+  checked: boolean,
+): { checked: true } | Record<string, never> {
+  return checked ? { checked: true } : {};
+}
+
+export function disabledProp(
+  disabled: boolean,
+): { disabled: true } | Record<string, never> {
+  return disabled ? { disabled: true } : {};
+}
+
+export function loadingProp(
+  loading: boolean,
+): { loading: true } | Record<string, never> {
+  return loading ? { loading: true } : {};
+}
+
+export function indeterminateProp(
+  indeterminate: boolean,
+): { indeterminate: true } | Record<string, never> {
+  return indeterminate ? { indeterminate: true } : {};
+}
+
+/** Read value/checked off a Polaris form-control event target. */
+export function eventValue(event: unknown): string {
+  return String((event as { target: { value?: unknown } }).target.value ?? "");
+}
+
+export function eventChecked(event: unknown): boolean {
+  return Boolean((event as { target: { checked?: unknown } }).target.checked);
+}
+
+/** "2026-12-23T10:30:00.000Z" -> "2026-12-23 10:30" (as before, no TZ shift). */
+export function formatDateTime(iso: string): string {
+  return iso.slice(0, 16).replace("T", " ");
+}
+
+export function formatDate(iso: string): string {
+  return iso.slice(0, 10);
+}
+
+/** Format a decimal-string amount with its currency, e.g. "₹999.00". */
+export function formatMoney(
+  amount: string | null | undefined,
+  currency: string,
+): string {
+  if (amount === null || amount === undefined || amount === "") return "—";
+  const value = Number(amount);
+  if (!Number.isFinite(value)) return `${currency} ${amount}`;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: "currency",
+      currency,
+    }).format(value);
+  } catch {
+    return `${currency} ${value.toFixed(2)}`;
+  }
+}
+
+export function paperLabel(paperSize: string): string {
+  if (paperSize === "thermal_4x6") return "4×6 thermal";
+  return paperSize.toUpperCase();
+}
+
+export function documentLabel(documentType: string): string {
+  return documentType
+    .split("_")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+/** "pick_list,packing_slip" -> "Pick list, Packing slip" */
+export function documentListLabel(documentTypes: string): string {
+  return documentTypes.split(",").map(documentLabel).join(", ");
+}
+
+/** "PARTIALLY_FULFILLED" -> "Partially fulfilled" */
+export function statusLabel(status: string): string {
+  const words = status.toLowerCase().replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function fulfilmentTone(
+  status: string,
+): "success" | "warning" | "info" | "neutral" {
+  const s = status.toUpperCase();
+  if (s === "FULFILLED") return "success";
+  if (s.includes("PARTIAL")) return "warning";
+  if (s === "UNFULFILLED") return "info";
+  return "neutral";
+}
+
+/** Usage meter + caption for a plan limit (null limit = unlimited). */
+export function UsageMeter({
+  usage,
+  limit,
+  planName,
+}: {
+  usage: number;
+  limit: number | null;
+  planName?: string;
+}) {
+  if (limit === null) {
+    return (
+      <s-stack gap="small-100">
+        {planName ? (
+          <s-stack direction="inline" gap="small-100" alignItems="center">
+            <s-badge tone="info">{planName}</s-badge>
+            <s-text>{usage} printed orders this month · unlimited</s-text>
+          </s-stack>
+        ) : (
+          <s-text>{usage} printed orders this month · unlimited</s-text>
+        )}
+      </s-stack>
+    );
+  }
+  const remaining = Math.max(0, limit - usage);
+  const tone =
+    usage >= limit ? "critical" : usage >= limit * 0.8 ? "warning" : "success";
+  return (
+    <s-stack gap="small-100">
+      {planName ? (
+        <s-stack direction="inline" gap="small-100" alignItems="center">
+          <s-badge tone="info">{planName}</s-badge>
+          <s-text>
+            {usage} / {limit} printed orders this month
+          </s-text>
+        </s-stack>
+      ) : (
+        <s-text>
+          {usage} / {limit} printed orders this month
+        </s-text>
+      )}
+      <s-progress
+        value={Math.min(usage, limit)}
+        max={limit}
+        tone={tone}
+        accessibilityLabel={`Monthly usage: ${usage} of ${limit} printed orders`}
+      />
+      <s-text color="subdued">
+        {remaining > 0
+          ? `${remaining} orders left this month.`
+          : "Limit reached — printing pauses until next month or an upgrade. You are never auto-charged."}
+      </s-text>
+    </s-stack>
+  );
+}

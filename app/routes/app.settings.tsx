@@ -1,15 +1,22 @@
+import { useState } from "react";
 import type {
   ActionFunctionArgs,
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { Form, Link, useActionData, useLoaderData } from "react-router";
+import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { branding } from "../config/branding";
 import { PLANS, planByHandle } from "../config/plans";
 import db from "../db.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
+import {
+  UsageMeter,
+  checkedProp,
+  eventChecked,
+  eventValue,
+} from "../components/ui";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -38,7 +45,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   await db.shop.update({
     where: { id: shop.id },
     data: {
-      defaultDocuments: documents.length ? documents.join(",") : "packing_slip,invoice",
+      defaultDocuments: documents.length
+        ? documents.join(",")
+        : "packing_slip,invoice",
       defaultPaperSize: String(form.get("paperSize") ?? "a4"),
       defaultSort: String(form.get("sortBy") ?? "age"),
       pickListMode: String(form.get("pickListMode") ?? "consolidated"),
@@ -51,110 +60,177 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
 
-const inputStyle = {
-  padding: "6px 8px",
-  border: "1px solid #c9cccf",
-  borderRadius: 6,
-} as const;
-
 export default function SettingsPage() {
   const data = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const d = data.defaults;
+  const [documents, setDocuments] = useState<string[]>(d.documents);
+  const [paperSize, setPaperSize] = useState(d.paperSize);
+  const [sortBy, setSortBy] = useState(d.sortBy);
+  const [pickListMode, setPickListMode] = useState(d.pickListMode);
+  const [byFulfilment, setByFulfilment] = useState(d.byFulfilment);
+  const [autoEmailInvoice, setAutoEmailInvoice] = useState(d.autoEmailInvoice);
+
+  const toggleDocument = (doc: string, checked: boolean) =>
+    setDocuments((prev) =>
+      checked
+        ? [...prev.filter((x) => x !== doc), doc]
+        : prev.filter((x) => x !== doc),
+    );
+
   return (
     <s-page heading="Settings">
-      <s-section heading="Print defaults">
-        {actionData?.saved ? <s-banner tone="success">Saved.</s-banner> : null}
-        <Form method="post">
-          <div style={{ display: "grid", gap: 12, maxWidth: 460 }}>
-            <fieldset style={{ border: "none", padding: 0, margin: 0 }}>
-              <legend>Default documents</legend>
-              {(
-                [
-                  ["pick_list", "Pick list"],
-                  ["packing_slip", "Packing slip"],
-                  ["invoice", "Invoice"],
-                ] as const
-              ).map(([doc, label]) => (
-                <label key={doc} style={{ display: "block" }}>
-                  <input
-                    type="checkbox"
+      <s-section
+        heading="Print defaults"
+        subheading="These defaults pre-fill the orders queue every time you print. You can still change them per batch."
+      >
+        <s-stack gap="base">
+          {actionData?.saved ? (
+            <s-banner tone="success" heading="Settings saved">
+              Your print defaults are up to date.
+            </s-banner>
+          ) : null}
+          <Form method="post">
+            <s-stack gap="base">
+              <s-stack gap="small-100">
+                <s-text type="strong">Default documents</s-text>
+                {(
+                  [
+                    ["pick_list", "Pick list"],
+                    ["packing_slip", "Packing slip"],
+                    ["invoice", "Invoice"],
+                  ] as const
+                ).map(([doc, label]) => (
+                  <s-checkbox
+                    key={doc}
+                    label={label}
                     name="documents"
                     value={doc}
-                    defaultChecked={d.documents.includes(doc)}
-                  />{" "}
-                  {label}
-                </label>
-              ))}
-            </fieldset>
-            <label>
-              Default paper
-              <br />
-              <select name="paperSize" defaultValue={d.paperSize} style={inputStyle}>
-                <option value="a4">A4</option>
-                <option value="letter">Letter</option>
-                <option value="thermal_4x6">4×6 thermal</option>
-              </select>
-            </label>
-            <label>
-              Default sort
-              <br />
-              <select name="sortBy" defaultValue={d.sortBy} style={inputStyle}>
-                <option value="age">Order age (oldest first)</option>
-                <option value="courier">Courier</option>
-                <option value="cod">COD first</option>
-                <option value="sku">First SKU</option>
-              </select>
-            </label>
-            <label>
-              Pick list mode
-              <br />
-              <select name="pickListMode" defaultValue={d.pickListMode} style={inputStyle}>
-                <option value="consolidated">Consolidated (totals)</option>
-                <option value="per_order">Per order</option>
-              </select>
-            </label>
-            <label>
-              <input type="checkbox" name="byFulfilment" defaultChecked={d.byFulfilment} />{" "}
-              Print by fulfilment by default (partial shipments)
-            </label>
-            <label>
-              <input type="checkbox" name="autoEmailInvoice" defaultChecked={d.autoEmailInvoice} />{" "}
-              Auto-email PDF invoice to customer (coming in Phase 2 — toggle saved now)
-            </label>
-            <button type="submit" style={{ cursor: "pointer", fontWeight: 700, padding: "8px 16px", justifySelf: "start" }}>
-              Save settings
-            </button>
-          </div>
-        </Form>
+                    {...checkedProp(documents.includes(doc))}
+                    onChange={(e) => toggleDocument(doc, eventChecked(e))}
+                  />
+                ))}
+              </s-stack>
+
+              <s-grid
+                gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))"
+                gap="base"
+              >
+                <s-select
+                  label="Default paper"
+                  name="paperSize"
+                  value={paperSize}
+                  onChange={(e) => setPaperSize(eventValue(e))}
+                >
+                  <s-option value="a4">A4</s-option>
+                  <s-option value="letter">Letter</s-option>
+                  <s-option value="thermal_4x6">4×6 thermal</s-option>
+                </s-select>
+                <s-select
+                  label="Default sort"
+                  name="sortBy"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(eventValue(e))}
+                >
+                  <s-option value="age">Order age (oldest first)</s-option>
+                  <s-option value="courier">Courier</s-option>
+                  <s-option value="cod">COD first</s-option>
+                  <s-option value="sku">First SKU</s-option>
+                </s-select>
+                <s-select
+                  label="Pick list mode"
+                  name="pickListMode"
+                  value={pickListMode}
+                  onChange={(e) => setPickListMode(eventValue(e))}
+                >
+                  <s-option value="consolidated">
+                    Consolidated (totals)
+                  </s-option>
+                  <s-option value="per_order">Per order</s-option>
+                </s-select>
+              </s-grid>
+
+              <s-divider />
+
+              <s-switch
+                label="Print by fulfilment by default (partial shipments)"
+                name="byFulfilment"
+                value="on"
+                {...checkedProp(byFulfilment)}
+                onChange={(e) => setByFulfilment(eventChecked(e))}
+              />
+              <s-switch
+                label="Auto-email PDF invoice to customer (coming in Phase 2 — toggle saved now)"
+                name="autoEmailInvoice"
+                value="on"
+                {...checkedProp(autoEmailInvoice)}
+                onChange={(e) => setAutoEmailInvoice(eventChecked(e))}
+              />
+
+              <s-stack direction="inline" gap="small-100">
+                <s-button type="submit" variant="primary">
+                  Save settings
+                </s-button>
+                <s-button variant="tertiary" href="/app/templates">
+                  Edit templates
+                </s-button>
+              </s-stack>
+            </s-stack>
+          </Form>
+        </s-stack>
       </s-section>
+
       <s-section slot="aside" heading="Plan & usage">
-        <s-paragraph>
-          <strong>{data.plan.name}</strong> · {data.usage}
-          {data.plan.monthlyOrderLimit !== null
-            ? ` / ${data.plan.monthlyOrderLimit}`
-            : ""}{" "}
-          printed orders this month on {data.shopDomain}.
-        </s-paragraph>
-        <s-unordered-list>
-          {PLANS.map((plan) => (
-            <s-list-item key={plan.handle}>
-              {plan.name}: ${plan.priceUsd}/mo ·{" "}
-              {plan.monthlyOrderLimit === null
-                ? "unlimited orders"
-                : `${plan.monthlyOrderLimit} orders/mo`}{" "}
-              · {plan.maxBatchSize}-order batches
-              {plan.autoPrint ? " · auto-print (Phase 2)" : ""}
-            </s-list-item>
-          ))}
-        </s-unordered-list>
-        <s-paragraph>
-          Billing arrives in Phase 2. The free plan hard-stops at its limit —
-          never a surprise charge. Template setup help: {branding.supportEmail}
-        </s-paragraph>
-        <s-paragraph>
-          <Link to="/app/templates">Edit templates</Link>
-        </s-paragraph>
+        <s-stack gap="base">
+          <UsageMeter
+            usage={data.usage}
+            limit={data.plan.monthlyOrderLimit}
+            planName={data.plan.name}
+          />
+          <s-text color="subdued">Usage for {data.shopDomain}.</s-text>
+
+          <s-stack gap="small-100">
+            {PLANS.map((plan, index) => {
+              const isCurrent = plan.handle === data.plan.handle;
+              return (
+                <s-stack key={plan.handle} gap="small-100">
+                  {index > 0 ? <s-divider /> : null}
+                  <s-stack gap="small-500">
+                    <s-stack
+                      direction="inline"
+                      gap="small-100"
+                      alignItems="center"
+                      justifyContent="space-between"
+                    >
+                      <s-text type="strong">{plan.name}</s-text>
+                      {isCurrent ? (
+                        <s-badge tone="success">Current plan</s-badge>
+                      ) : null}
+                    </s-stack>
+                    <s-text color="subdued">
+                      ${plan.priceUsd}/mo ·{" "}
+                      {plan.monthlyOrderLimit === null
+                        ? "unlimited orders"
+                        : `${plan.monthlyOrderLimit} orders/mo`}{" "}
+                      · {plan.maxBatchSize}-order batches
+                    </s-text>
+                    {plan.autoPrint ? (
+                      <s-stack direction="inline" gap="small-100">
+                        <s-badge tone="info">Auto-print (Phase 2)</s-badge>
+                      </s-stack>
+                    ) : null}
+                  </s-stack>
+                </s-stack>
+              );
+            })}
+          </s-stack>
+
+          <s-text color="subdued">
+            Billing arrives in Phase 2. The free plan hard-stops at its limit —
+            never a surprise charge. Template setup help:{" "}
+            {branding.supportEmail}
+          </s-text>
+        </s-stack>
       </s-section>
     </s-page>
   );

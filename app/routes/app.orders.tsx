@@ -4,7 +4,7 @@ import type {
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { Form, Link, useLoaderData, useSearchParams } from "react-router";
+import { Form, useLoaderData, useSearchParams } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { MAX_BATCH_SIZE } from "../config/plans";
@@ -13,7 +13,25 @@ import { estimatePages } from "../lib/documents";
 import { fetchOrders } from "../lib/orders.server";
 import { ensureShop } from "../lib/settings.server";
 import { PrintForm } from "../components/print-form";
-import type { DocumentType, PaperSize, PickListMode, SortBy } from "../lib/types";
+import {
+  checkedProp,
+  disabledProp,
+  eventChecked,
+  eventValue,
+  formatDate,
+  formatMoney,
+  fulfilmentTone,
+  indeterminateProp,
+  loadingProp,
+  paperLabel,
+  statusLabel,
+} from "../components/ui";
+import type {
+  DocumentType,
+  PaperSize,
+  PickListMode,
+  SortBy,
+} from "../lib/types";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -85,7 +103,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         data: {
           shopId: shop.id,
           name,
-          documentTypes: form.getAll("documents").join(",") || "packing_slip,invoice",
+          documentTypes:
+            form.getAll("documents").join(",") || "packing_slip,invoice",
           paperSize: String(form.get("paperSize") ?? "a4"),
           sortBy: String(form.get("sortBy") ?? "age"),
           pickListMode: String(form.get("pickListMode") ?? "consolidated"),
@@ -104,21 +123,31 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
 
-const inputStyle = {
-  padding: "6px 8px",
-  border: "1px solid #c9cccf",
-  borderRadius: 6,
-} as const;
-
 export default function OrdersPage() {
   const data = useLoaderData<typeof loader>();
   const [searchParams] = useSearchParams();
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [documents, setDocuments] = useState<DocumentType[]>(data.defaults.documents);
-  const [paperSize, setPaperSize] = useState<PaperSize>(data.defaults.paperSize);
+  const [documents, setDocuments] = useState<DocumentType[]>(
+    data.defaults.documents,
+  );
+  const [paperSize, setPaperSize] = useState<PaperSize>(
+    data.defaults.paperSize,
+  );
   const [sortBy, setSortBy] = useState<SortBy>(data.defaults.sortBy);
-  const [pickListMode, setPickListMode] = useState<PickListMode>(data.defaults.pickListMode);
+  const [pickListMode, setPickListMode] = useState<PickListMode>(
+    data.defaults.pickListMode,
+  );
   const [byFulfilment, setByFulfilment] = useState(data.defaults.byFulfilment);
+  const [presetId, setPresetId] = useState("");
+  const [presetName, setPresetName] = useState("");
+  // Filter controls are controlled so the Polaris value attributes always
+  // match what the GET form submits.
+  const [filterFulfilment, setFilterFulfilment] = useState(
+    data.filters.fulfilmentStatus,
+  );
+  const [filterPayment, setFilterPayment] = useState(data.filters.payment);
+  const [filterSearch, setFilterSearch] = useState(data.filters.search);
+  const [filterTag, setFilterTag] = useState(data.filters.tag);
 
   const pages = useMemo(
     () =>
@@ -132,21 +161,24 @@ export default function OrdersPage() {
     [selected.size, documents, paperSize, sortBy, pickListMode, byFulfilment],
   );
 
-  const toggleOrder = (id: string) =>
+  const toggleOrder = (id: string, checked: boolean) =>
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
+      if (!checked) next.delete(id);
       else if (next.size < MAX_BATCH_SIZE) next.add(id);
       return next;
     });
 
-  const toggleDocument = (doc: DocumentType) =>
+  const toggleDocument = (doc: DocumentType, checked: boolean) =>
     setDocuments((prev) =>
-      prev.includes(doc) ? prev.filter((d) => d !== doc) : [...prev, doc],
+      checked
+        ? [...prev.filter((d) => d !== doc), doc]
+        : prev.filter((d) => d !== doc),
     );
 
-  const applyPreset = (presetId: string) => {
-    const preset = data.presets.find((p) => p.id === presetId);
+  const applyPreset = (id: string) => {
+    setPresetId(id);
+    const preset = data.presets.find((p) => p.id === id);
     if (!preset) return;
     setDocuments(preset.documentTypes.split(",") as DocumentType[]);
     setPaperSize(preset.paperSize as PaperSize);
@@ -155,45 +187,83 @@ export default function OrdersPage() {
     setByFulfilment(preset.byFulfilment);
   };
 
+  const selectableCount = Math.min(data.orders.length, MAX_BATCH_SIZE);
+  const allSelected = selectableCount > 0 && selected.size === selectableCount;
+  const someSelected = selected.size > 0 && !allSelected;
+
   return (
     <s-page heading="Orders queue">
-      <s-section heading="Filter orders">
-        <Form method="get" style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
-          <label>
-            Fulfilment
-            <br />
-            <select name="fulfilment" defaultValue={data.filters.fulfilmentStatus} style={inputStyle}>
-              <option value="unfulfilled">Unfulfilled</option>
-              <option value="partial">Partially fulfilled</option>
-              <option value="fulfilled">Fulfilled</option>
-              <option value="any">Any</option>
-            </select>
-          </label>
-          <label>
-            Payment
-            <br />
-            <select name="payment" defaultValue={data.filters.payment} style={inputStyle}>
-              <option value="any">COD + prepaid</option>
-              <option value="cod">COD only</option>
-              <option value="prepaid">Prepaid only</option>
-            </select>
-          </label>
-          <label>
-            Search
-            <br />
-            <input name="q" defaultValue={data.filters.search} placeholder="#1001 or customer" style={inputStyle} />
-          </label>
-          <label>
-            Tag
-            <br />
-            <input name="tag" defaultValue={data.filters.tag} placeholder="e.g. cod" style={inputStyle} />
-          </label>
-          <button type="submit" style={{ ...inputStyle, cursor: "pointer" }}>
-            Apply filters
-          </button>
-          {searchParams.toString() ? <Link to="/app/orders">Clear</Link> : null}
+      {data.error ? (
+        <s-banner
+          slot="supplemental-start"
+          tone="critical"
+          heading="Could not load orders"
+        >
+          {data.error}
+        </s-banner>
+      ) : null}
+
+      <s-section
+        heading="Filter orders"
+        subheading="Narrow the queue, then select the orders to print as one collated batch."
+      >
+        <Form method="get">
+          <s-stack gap="base">
+            <s-grid
+              gridTemplateColumns="repeat(auto-fit, minmax(170px, 1fr))"
+              gap="base"
+              alignItems="end"
+            >
+              <s-select
+                label="Fulfilment"
+                name="fulfilment"
+                value={filterFulfilment}
+                onChange={(e) => setFilterFulfilment(eventValue(e))}
+              >
+                <s-option value="unfulfilled">Unfulfilled</s-option>
+                <s-option value="partial">Partially fulfilled</s-option>
+                <s-option value="fulfilled">Fulfilled</s-option>
+                <s-option value="any">Any</s-option>
+              </s-select>
+              <s-select
+                label="Payment"
+                name="payment"
+                value={filterPayment}
+                onChange={(e) => setFilterPayment(eventValue(e))}
+              >
+                <s-option value="any">COD + prepaid</s-option>
+                <s-option value="cod">COD only</s-option>
+                <s-option value="prepaid">Prepaid only</s-option>
+              </s-select>
+              <s-search-field
+                label="Search"
+                name="q"
+                value={filterSearch}
+                placeholder="#1001 or customer"
+                onInput={(e) => setFilterSearch(eventValue(e))}
+                onChange={(e) => setFilterSearch(eventValue(e))}
+              />
+              <s-text-field
+                label="Tag"
+                name="tag"
+                value={filterTag}
+                placeholder="e.g. cod"
+                onInput={(e) => setFilterTag(eventValue(e))}
+                onChange={(e) => setFilterTag(eventValue(e))}
+              />
+            </s-grid>
+            <s-stack direction="inline" gap="small-100">
+              <s-button type="submit" variant="primary" icon="search">
+                Apply filters
+              </s-button>
+              {searchParams.toString() ? (
+                <s-button variant="tertiary" href="/app/orders">
+                  Clear
+                </s-button>
+              ) : null}
+            </s-stack>
+          </s-stack>
         </Form>
-        {data.error ? <s-banner tone="critical">{data.error}</s-banner> : null}
       </s-section>
 
       {/* Print setup + selection: submitted with the App Bridge session
@@ -201,193 +271,357 @@ export default function OrdersPage() {
       <PrintForm>
         {(printing) => (
           <>
-        <s-section heading="Print setup">
-          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
-            <fieldset style={{ border: "none", padding: 0, margin: 0 }}>
-              <legend>Documents</legend>
-              {(
-                [
-                  ["pick_list", "Pick list"],
-                  ["packing_slip", "Packing slip"],
-                  ["invoice", "Invoice"],
-                ] as Array<[DocumentType, string]>
-              ).map(([doc, label]) => (
-                <label key={doc} style={{ display: "block" }}>
-                  <input
-                    type="checkbox"
-                    name="documents"
-                    value={doc}
-                    checked={documents.includes(doc)}
-                    onChange={() => toggleDocument(doc)}
-                  />{" "}
-                  {label}
-                </label>
-              ))}
-            </fieldset>
-            <label>
-              Paper
-              <br />
-              <select name="paperSize" value={paperSize} onChange={(e) => setPaperSize(e.target.value as PaperSize)} style={inputStyle}>
-                <option value="a4">A4</option>
-                <option value="letter">Letter</option>
-                <option value="thermal_4x6">4×6 thermal</option>
-              </select>
-            </label>
-            <label>
-              Sort parcels by
-              <br />
-              <select name="sortBy" value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)} style={inputStyle}>
-                <option value="age">Order age (oldest first)</option>
-                <option value="courier">Courier</option>
-                <option value="cod">COD first</option>
-                <option value="sku">First SKU</option>
-              </select>
-            </label>
-            <label>
-              Pick list
-              <br />
-              <select name="pickListMode" value={pickListMode} onChange={(e) => setPickListMode(e.target.value as PickListMode)} style={inputStyle}>
-                <option value="consolidated">Consolidated (totals)</option>
-                <option value="per_order">Per order</option>
-              </select>
-            </label>
-            <label style={{ alignSelf: "end" }}>
-              <input
-                type="checkbox"
-                name="byFulfilment"
-                checked={byFulfilment}
-                onChange={(e) => setByFulfilment(e.target.checked)}
-              />{" "}
-              Print by fulfilment (partial shipments print only shipped items)
-            </label>
-            {data.presets.length > 0 ? (
-              <label>
-                Saved preset
-                <br />
-                <select defaultValue="" onChange={(e) => applyPreset(e.target.value)} style={inputStyle}>
-                  <option value="">Choose…</option>
-                  {data.presets.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-          </div>
-          <s-paragraph>
-            {selected.size} of up to {MAX_BATCH_SIZE} orders selected ·{" "}
-            {documents.length} document type{documents.length === 1 ? "" : "s"} ·{" "}
-            ≈{pages} page{pages === 1 ? "" : "s"} collated in parcel order
-            (pick list first).
-          </s-paragraph>
-          <button
-            type="submit"
-            disabled={printing || selected.size === 0 || documents.length === 0}
-            style={{ ...inputStyle, cursor: "pointer", fontWeight: 700 }}
-          >
-            {printing
-              ? "Preparing print…"
-              : `Print ${selected.size > 0 ? `${selected.size} orders` : "selected orders"}`}
-          </button>
-        </s-section>
-
-        <s-section heading={`Orders (${data.orders.length})`}>
-          <label>
-            <input
-              type="checkbox"
-              checked={data.orders.length > 0 && selected.size === Math.min(data.orders.length, MAX_BATCH_SIZE)}
-              onChange={(e) =>
-                setSelected(
-                  e.target.checked
-                    ? new Set(data.orders.slice(0, MAX_BATCH_SIZE).map((o) => o.id))
-                    : new Set(),
-                )
-              }
-            />{" "}
-            Select all (max {MAX_BATCH_SIZE})
-          </label>
-          {data.orders.length === 0 && !data.error ? (
-            <s-paragraph>No orders match these filters.</s-paragraph>
-          ) : (
-            <table style={{ width: "100%", borderCollapse: "collapse", marginTop: 8 }}>
-              <thead>
-                <tr>
-                  <th></th>
-                  <th style={{ textAlign: "left" }}>Order</th>
-                  <th style={{ textAlign: "left" }}>Date</th>
-                  <th style={{ textAlign: "left" }}>Customer</th>
-                  <th style={{ textAlign: "left" }}>Items</th>
-                  <th style={{ textAlign: "left" }}>Total</th>
-                  <th style={{ textAlign: "left" }}>Payment</th>
-                  <th style={{ textAlign: "left" }}>Fulfilment</th>
-                  <th style={{ textAlign: "left" }}>Courier</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.orders.map((order) => (
-                  <tr key={order.id} style={{ borderTop: "1px solid #e3e3e3" }}>
-                    <td>
-                      <input
-                        type="checkbox"
-                        name="orderIds"
-                        value={order.id}
-                        checked={selected.has(order.id)}
-                        onChange={() => toggleOrder(order.id)}
+            <s-section
+              heading="Print setup"
+              subheading="Documents print collated in parcel order, pick list first."
+            >
+              <s-stack gap="base">
+                <s-grid
+                  gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))"
+                  gap="base"
+                  alignItems="start"
+                >
+                  <s-stack gap="small-100">
+                    <s-text type="strong">Documents</s-text>
+                    {(
+                      [
+                        ["pick_list", "Pick list"],
+                        ["packing_slip", "Packing slip"],
+                        ["invoice", "Invoice"],
+                      ] as Array<[DocumentType, string]>
+                    ).map(([doc, label]) => (
+                      <s-checkbox
+                        key={doc}
+                        label={label}
+                        name="documents"
+                        value={doc}
+                        {...checkedProp(documents.includes(doc))}
+                        onChange={(e) => toggleDocument(doc, eventChecked(e))}
                       />
-                    </td>
-                    <td>{order.name}</td>
-                    <td>{order.createdAt.slice(0, 10)}</td>
-                    <td>{order.customerName ?? "—"}</td>
-                    <td>{order.itemCount}</td>
-                    <td>
-                      {order.currency} {order.total}
-                    </td>
-                    <td>
-                      {order.isCod
-                        ? `COD ${order.currency} ${order.codAmount ?? order.total}`
-                        : order.financialStatus}
-                    </td>
-                    <td>
-                      {order.fulfilmentStatus}
-                      {order.fulfilmentCount > 0 ? ` (${order.fulfilmentCount})` : ""}
-                    </td>
-                    <td>{order.courier ?? "—"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </s-section>
+                    ))}
+                  </s-stack>
+                  <s-select
+                    label="Paper"
+                    name="paperSize"
+                    value={paperSize}
+                    onChange={(e) => setPaperSize(eventValue(e) as PaperSize)}
+                  >
+                    <s-option value="a4">A4</s-option>
+                    <s-option value="letter">Letter</s-option>
+                    <s-option value="thermal_4x6">4×6 thermal</s-option>
+                  </s-select>
+                  <s-select
+                    label="Sort parcels by"
+                    name="sortBy"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(eventValue(e) as SortBy)}
+                  >
+                    <s-option value="age">Order age (oldest first)</s-option>
+                    <s-option value="courier">Courier</s-option>
+                    <s-option value="cod">COD first</s-option>
+                    <s-option value="sku">First SKU</s-option>
+                  </s-select>
+                  <s-select
+                    label="Pick list"
+                    name="pickListMode"
+                    value={pickListMode}
+                    onChange={(e) =>
+                      setPickListMode(eventValue(e) as PickListMode)
+                    }
+                  >
+                    <s-option value="consolidated">
+                      Consolidated (totals)
+                    </s-option>
+                    <s-option value="per_order">Per order</s-option>
+                  </s-select>
+                  {data.presets.length > 0 ? (
+                    <s-select
+                      label="Saved preset"
+                      value={presetId}
+                      placeholder="Choose…"
+                      onChange={(e) => applyPreset(eventValue(e))}
+                    >
+                      <s-option value="">Choose…</s-option>
+                      {data.presets.map((p) => (
+                        <s-option key={p.id} value={p.id}>
+                          {p.name}
+                        </s-option>
+                      ))}
+                    </s-select>
+                  ) : null}
+                </s-grid>
+
+                <s-switch
+                  label="Print by fulfilment (partial shipments print only shipped items)"
+                  name="byFulfilment"
+                  value="on"
+                  {...checkedProp(byFulfilment)}
+                  onChange={(e) => setByFulfilment(eventChecked(e))}
+                />
+
+                <s-divider />
+
+                <s-stack
+                  direction="inline"
+                  gap="base"
+                  alignItems="center"
+                  justifyContent="space-between"
+                >
+                  <s-stack
+                    direction="inline"
+                    gap="small-100"
+                    alignItems="center"
+                  >
+                    <s-badge tone={selected.size > 0 ? "info" : "neutral"}>
+                      {selected.size} of up to {MAX_BATCH_SIZE} selected
+                    </s-badge>
+                    <s-text color="subdued">
+                      {documents.length} document type
+                      {documents.length === 1 ? "" : "s"} · ≈{pages} page
+                      {pages === 1 ? "" : "s"} collated in parcel order (pick
+                      list first)
+                    </s-text>
+                  </s-stack>
+                  <s-button
+                    type="submit"
+                    variant="primary"
+                    icon="print"
+                    {...loadingProp(printing)}
+                    {...disabledProp(
+                      printing || selected.size === 0 || documents.length === 0,
+                    )}
+                  >
+                    {printing
+                      ? "Preparing print…"
+                      : `Print ${selected.size > 0 ? `${selected.size} orders` : "selected orders"}`}
+                  </s-button>
+                </s-stack>
+                {selected.size === 0 ? (
+                  <s-text color="subdued">
+                    Select at least one order below to enable printing.
+                  </s-text>
+                ) : documents.length === 0 ? (
+                  <s-text color="subdued">
+                    Choose at least one document type to enable printing.
+                  </s-text>
+                ) : null}
+              </s-stack>
+            </s-section>
+
+            <s-section
+              heading={`Orders (${data.orders.length})`}
+              subheading={
+                data.orders.length > 0
+                  ? `${selected.size} selected for this batch`
+                  : undefined
+              }
+            >
+              {data.orders.length === 0 && !data.error ? (
+                <s-empty-state heading="No orders match these filters">
+                  <s-text slot="subheading">
+                    Try a different fulfilment status, payment type, search, or
+                    tag — or clear the filters to see the full queue.
+                  </s-text>
+                  <s-button
+                    slot="primary-action"
+                    variant="primary"
+                    href="/app/orders"
+                  >
+                    Clear filters
+                  </s-button>
+                </s-empty-state>
+              ) : (
+                <s-stack gap="base">
+                  <s-checkbox
+                    label={`Select all (max ${MAX_BATCH_SIZE})`}
+                    {...checkedProp(allSelected)}
+                    {...indeterminateProp(someSelected)}
+                    onChange={(e) =>
+                      setSelected(
+                        eventChecked(e)
+                          ? new Set(
+                              data.orders
+                                .slice(0, MAX_BATCH_SIZE)
+                                .map((o) => o.id),
+                            )
+                          : new Set(),
+                      )
+                    }
+                  />
+                  <s-table>
+                    <s-table-header-row>
+                      <s-table-header listSlot="inline">
+                        <s-text color="subdued">Select</s-text>
+                      </s-table-header>
+                      <s-table-header listSlot="primary">Order</s-table-header>
+                      <s-table-header>Date</s-table-header>
+                      <s-table-header>Customer</s-table-header>
+                      <s-table-header format="numeric">Items</s-table-header>
+                      <s-table-header format="currency">Total</s-table-header>
+                      <s-table-header>Payment</s-table-header>
+                      <s-table-header>Fulfilment</s-table-header>
+                      <s-table-header>Courier</s-table-header>
+                    </s-table-header-row>
+                    <s-table-body>
+                      {data.orders.map((order) => (
+                        <s-table-row key={order.id}>
+                          <s-table-cell>
+                            <s-checkbox
+                              label={`Select order ${order.name}`}
+                              labelAccessibilityVisibility="exclusive"
+                              name="orderIds"
+                              value={order.id}
+                              {...checkedProp(selected.has(order.id))}
+                              onChange={(e) =>
+                                toggleOrder(order.id, eventChecked(e))
+                              }
+                            />
+                          </s-table-cell>
+                          <s-table-cell>
+                            <s-text type="strong">{order.name}</s-text>
+                          </s-table-cell>
+                          <s-table-cell>
+                            {formatDate(order.createdAt)}
+                          </s-table-cell>
+                          <s-table-cell>
+                            {order.customerName ?? "—"}
+                          </s-table-cell>
+                          <s-table-cell>{order.itemCount}</s-table-cell>
+                          <s-table-cell>
+                            {formatMoney(order.total, order.currency)}
+                          </s-table-cell>
+                          <s-table-cell>
+                            {order.isCod ? (
+                              <s-stack
+                                direction="inline"
+                                gap="small-100"
+                                alignItems="center"
+                              >
+                                <s-badge tone="warning">COD</s-badge>
+                                <s-text>
+                                  {formatMoney(
+                                    order.codAmount ?? order.total,
+                                    order.currency,
+                                  )}
+                                </s-text>
+                              </s-stack>
+                            ) : order.financialStatus.toUpperCase() ===
+                              "PAID" ? (
+                              <s-badge tone="success">Paid</s-badge>
+                            ) : (
+                              <s-badge tone="caution">
+                                {statusLabel(order.financialStatus)}
+                              </s-badge>
+                            )}
+                          </s-table-cell>
+                          <s-table-cell>
+                            <s-badge
+                              tone={fulfilmentTone(order.fulfilmentStatus)}
+                            >
+                              {statusLabel(order.fulfilmentStatus)}
+                              {order.fulfilmentCount > 0
+                                ? ` (${order.fulfilmentCount})`
+                                : ""}
+                            </s-badge>
+                          </s-table-cell>
+                          <s-table-cell>{order.courier ?? "—"}</s-table-cell>
+                        </s-table-row>
+                      ))}
+                    </s-table-body>
+                  </s-table>
+                </s-stack>
+              )}
+            </s-section>
           </>
         )}
       </PrintForm>
 
-      <s-section heading="Save this setup as a preset">
-        <Form method="post" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input type="hidden" name="intent" value="save-preset" />
-          {documents.map((doc) => (
-            <input key={doc} type="hidden" name="documents" value={doc} />
-          ))}
-          <input type="hidden" name="paperSize" value={paperSize} />
-          <input type="hidden" name="sortBy" value={sortBy} />
-          <input type="hidden" name="pickListMode" value={pickListMode} />
-          {byFulfilment ? <input type="hidden" name="byFulfilment" value="on" /> : null}
-          <input name="presetName" placeholder="e.g. Morning COD batch" style={inputStyle} />
-          <button type="submit" style={{ ...inputStyle, cursor: "pointer" }}>
-            Save preset
-          </button>
-        </Form>
-        {data.presets.map((preset) => (
-          <Form method="post" key={preset.id} style={{ display: "inline-block", marginRight: 8, marginTop: 8 }}>
-            <input type="hidden" name="intent" value="delete-preset" />
-            <input type="hidden" name="presetId" value={preset.id} />
-            <span>{preset.name} </span>
-            <button type="submit" style={{ cursor: "pointer" }}>
-              Delete
-            </button>
+      <s-section
+        heading="Save this setup as a preset"
+        subheading="Reuse this document, paper, and sort combination in one click next time."
+      >
+        <s-stack gap="base">
+          <Form method="post">
+            <input type="hidden" name="intent" value="save-preset" />
+            {documents.map((doc) => (
+              <input key={doc} type="hidden" name="documents" value={doc} />
+            ))}
+            <input type="hidden" name="paperSize" value={paperSize} />
+            <input type="hidden" name="sortBy" value={sortBy} />
+            <input type="hidden" name="pickListMode" value={pickListMode} />
+            {byFulfilment ? (
+              <input type="hidden" name="byFulfilment" value="on" />
+            ) : null}
+            <s-stack direction="inline" gap="small-100" alignItems="end">
+              <s-text-field
+                label="Preset name"
+                name="presetName"
+                value={presetName}
+                placeholder="e.g. Morning COD batch"
+                onInput={(e) => setPresetName(eventValue(e))}
+                onChange={(e) => setPresetName(eventValue(e))}
+              />
+              <s-button type="submit" variant="secondary" icon="plus">
+                Save preset
+              </s-button>
+            </s-stack>
           </Form>
-        ))}
+
+          {data.presets.length > 0 ? (
+            <s-stack gap="small-100">
+              <s-text type="strong">Saved presets</s-text>
+              {data.presets.map((preset, index) => (
+                <s-stack key={preset.id} gap="small-100">
+                  {index > 0 ? <s-divider /> : null}
+                  <s-stack
+                    direction="inline"
+                    gap="base"
+                    alignItems="center"
+                    justifyContent="space-between"
+                  >
+                    <s-stack
+                      direction="inline"
+                      gap="small-100"
+                      alignItems="center"
+                    >
+                      <s-text type="strong">{preset.name}</s-text>
+                      <s-badge tone="neutral">
+                        {paperLabel(preset.paperSize)}
+                      </s-badge>
+                      <s-text color="subdued">
+                        {preset.documentTypes
+                          .replace(/,/g, ", ")
+                          .replace(/_/g, " ")}
+                        {preset.byFulfilment ? " · by fulfilment" : ""}
+                      </s-text>
+                    </s-stack>
+                    <Form method="post">
+                      <input
+                        type="hidden"
+                        name="intent"
+                        value="delete-preset"
+                      />
+                      <input type="hidden" name="presetId" value={preset.id} />
+                      <s-button
+                        type="submit"
+                        variant="tertiary"
+                        tone="critical"
+                        icon="delete"
+                        accessibilityLabel={`Delete preset ${preset.name}`}
+                      >
+                        Delete
+                      </s-button>
+                    </Form>
+                  </s-stack>
+                </s-stack>
+              ))}
+            </s-stack>
+          ) : (
+            <s-text color="subdued">
+              No presets saved yet — name this setup above to reuse it.
+            </s-text>
+          )}
+        </s-stack>
       </s-section>
     </s-page>
   );

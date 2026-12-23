@@ -38,7 +38,9 @@ model Session {
 model Shop {
   id                String          @id @default(cuid())
   shopDomain        String          @unique
-  planHandle        String          @default("free") // free|starter|growth (Phase 2 billing)
+  planHandle        String          @default("free") // free|starter|growth (synced from Shopify Billing)
+  billingSubscriptionId String?     // gid://shopify/AppSubscription/... when subscribed
+  billingStatus     String?         // ACTIVE|CANCELLED|... last synced status
   // No-code template settings JSON: { logoUrl, storeName, taxNumber,
   // accentColour, showPrices, showSku, showBarcode, showCodAmount, showNotes,
   // footerText } — see app/lib/settings.server.ts for defaults.
@@ -49,7 +51,12 @@ model Shop {
   defaultSort       String          @default("age") // courier|cod|sku|age
   pickListMode      String          @default("consolidated") // consolidated|per_order
   printByFulfilment Boolean         @default(false)
-  autoEmailInvoice  Boolean         @default(false) // Phase 2 placeholder toggle
+  autoEmailInvoice  Boolean         @default(false) // email invoice on orders/create (needs RESEND_API_KEY to send)
+  // Auto-print print-station queue (Growth plan)
+  autoPrintEnabled  Boolean         @default(false)
+  autoPrintDocuments String         @default("packing_slip,invoice") // csv
+  autoPrintPaperSize String         @default("a4") // a4|letter|thermal_4x6
+  autoPrintPayment  String          @default("any") // any|cod|prepaid
   installedAt       DateTime        @default(now())
   uninstalledAt     DateTime?
   createdAt         DateTime        @default(now())
@@ -57,6 +64,8 @@ model Shop {
   printJobs         PrintJob[]
   templatePresets   TemplatePreset[]
   savedPresets      SavedPreset[]
+  autoPrintJobs     AutoPrintJob[]
+  invoiceEmailJobs  InvoiceEmailJob[]
 }
 
 model PrintJob {
@@ -127,4 +136,45 @@ model SavedPreset {
   updatedAt     DateTime @updatedAt
 
   @@index([shopId])
+}
+
+// Auto-print queue: orders/create webhook enqueues (Growth + enabled);
+// the Print Station page polls, prints, and marks done. Order ID/name only.
+model AutoPrintJob {
+  id          String    @id @default(cuid())
+  shopId      String
+  shop        Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderId     String // gid://shopify/Order/...
+  orderName   String // e.g. #1001 (not PII)
+  status      String    @default("queued") // queued|printing|done|failed|skipped
+  documentTypes String  @default("packing_slip,invoice") // csv snapshot of settings
+  paperSize   String    @default("a4")
+  attempts    Int       @default(0)
+  lastError   String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  printedAt   DateTime?
+
+  @@unique([shopId, orderId])
+  @@index([shopId, status, createdAt])
+}
+
+// Auto-email invoice queue. Recipient email is stored only until sent
+// (cleared on success) — the one PII exception, needed to deliver.
+model InvoiceEmailJob {
+  id             String    @id @default(cuid())
+  shopId         String
+  shop           Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderId        String
+  orderName      String
+  recipientEmail String?
+  status         String    @default("pending") // pending|sent|failed|skipped
+  attempts       Int       @default(0)
+  lastError      String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  sentAt         DateTime?
+
+  @@unique([shopId, orderId])
+  @@index([shopId, status, createdAt])
 }

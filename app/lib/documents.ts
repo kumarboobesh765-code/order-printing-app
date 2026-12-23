@@ -4,6 +4,9 @@
 // route serves it and triggers window.print(). Phase 2 may swap in a real
 // PDF engine behind the same interface.
 
+import Code128Encoder from "code-128-encoder";
+import QRCode from "qrcode";
+import { branding } from "../config/branding.ts";
 import type {
   DocumentType,
   PaperSize,
@@ -36,54 +39,49 @@ export function formatMoney(amount: string, currency: string): string {
   }
 }
 
-/** Deterministic SVG barcode (visual placeholder bars from the value).
- *  Not a scannable Code 128 yet — swap in a real encoder in Phase 2.
- *  The human-readable value is printed under the bars. */
+/** Real scannable Code 128 barcode (order name, e.g. #1001) as inline SVG.
+ *  Quiet zones included so warehouse scanners can read it off paper. */
 export function barcodeSvg(value: string, height = 44): string {
-  const clean = value.replace(/[^A-Za-z0-9#-]/g, "") || "ORDER";
-  let x = 0;
-  let bars = "";
-  // Start guard
-  bars += `<rect x="0" y="0" width="2" height="${height}"/><rect x="4" y="0" width="1" height="${height}"/>`;
-  x = 8;
-  for (const ch of clean) {
-    const code = ch.charCodeAt(0);
-    for (let i = 0; i < 5; i++) {
-      const w = ((code >> i) & 1) === 1 ? 3 : 1;
-      if (i % 2 === 0) bars += `<rect x="${x}" y="0" width="${w}" height="${height}"/>`;
-      x += w + 1;
-    }
-    x += 2;
+  const clean = value.replace(/[^\x20-\x7E]/g, "") || "ORDER";
+  let bits: string;
+  try {
+    bits = new Code128Encoder().encode(clean, { output: "bars" });
+  } catch {
+    bits = new Code128Encoder().encode("ORDER", { output: "bars" });
   }
-  bars += `<rect x="${x}" y="0" width="1" height="${height}"/><rect x="${x + 3}" y="0" width="2" height="${height}"/>`;
-  const width = x + 6;
-  return `<svg class="barcode" viewBox="0 0 ${width} ${height}" width="${Math.min(width * 1.6, 260)}" height="${height}" role="img" aria-label="Barcode ${escapeHtml(clean)}" fill="#111">${bars}</svg><div class="barcode-value">${escapeHtml(clean)}</div>`;
+  const quiet = 10;
+  const width = bits.length + quiet * 2;
+  let rects = "";
+  let runStart: number | null = null;
+  for (let i = 0; i <= bits.length; i++) {
+    if (bits[i] === "1" && runStart === null) runStart = i;
+    if (bits[i] !== "1" && runStart !== null) {
+      rects += `<rect x="${quiet + runStart}" y="0" width="${i - runStart}" height="${height}"/>`;
+      runStart = null;
+    }
+  }
+  return `<svg class="barcode" viewBox="0 0 ${width} ${height}" width="${Math.min(width * 1.6, 280)}" height="${height}" role="img" aria-label="Barcode ${escapeHtml(clean)}" fill="#111" shape-rendering="crispEdges"><rect x="0" y="0" width="${width}" height="${height}" fill="#fff"/>${rects}</svg><div class="barcode-value">${escapeHtml(clean)}</div>`;
 }
 
-/** Deterministic QR-style placeholder grid (not a real QR code yet). */
-export function qrPlaceholderSvg(value: string, size = 72): string {
-  const cells = 21;
-  const cell = size / cells;
-  let seed = 0;
-  for (const ch of value) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
-  const rand = () => {
-    seed = (seed * 1103515245 + 12345) >>> 0;
-    return seed / 0xffffffff;
-  };
+/** Real QR code (order GID / admin URL) as inline SVG with quiet zone. */
+export function qrSvg(value: string, size = 72): string {
+  const qr = QRCode.create(value || "ORDER", { errorCorrectionLevel: "M" });
+  const modules = qr.modules;
+  const quiet = 4;
+  const total = modules.size + quiet * 2;
   let rects = "";
-  const finder = (fx: number, fy: number) =>
-    `<rect x="${fx * cell}" y="${fy * cell}" width="${7 * cell}" height="${7 * cell}" fill="none" stroke="#111" stroke-width="${cell}"/><rect x="${(fx + 2) * cell}" y="${(fy + 2) * cell}" width="${3 * cell}" height="${3 * cell}"/>`;
-  for (let y = 0; y < cells; y++) {
-    for (let x = 0; x < cells; x++) {
-      const inFinder =
-        (x < 8 && y < 8) || (x >= cells - 8 && y < 8) || (x < 8 && y >= cells - 8);
-      if (!inFinder && rand() > 0.52) {
-        rects += `<rect x="${x * cell}" y="${y * cell}" width="${cell}" height="${cell}"/>`;
+  for (let y = 0; y < modules.size; y++) {
+    for (let x = 0; x < modules.size; x++) {
+      if (modules.data[y * modules.size + x]) {
+        rects += `<rect x="${x + quiet}" y="${y + quiet}" width="1" height="1"/>`;
       }
     }
   }
-  return `<svg class="qr" viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" role="img" aria-label="Order QR code" fill="#111">${finder(0, 0)}${finder(cells - 7, 0)}${finder(0, cells - 7)}${rects}</svg>`;
+  return `<svg class="qr" viewBox="0 0 ${total} ${total}" width="${size}" height="${size}" role="img" aria-label="Order QR code" fill="#111" shape-rendering="crispEdges"><rect x="0" y="0" width="${total}" height="${total}" fill="#fff"/>${rects}</svg>`;
 }
+
+/** Back-compat alias (Phase 1 placeholder name). */
+export const qrPlaceholderSvg = qrSvg;
 
 export function sortOrders(orders: PrintOrder[], sortBy: SortBy): PrintOrder[] {
   const sorted = [...orders];
@@ -168,23 +166,34 @@ function itemsTable(
     .map(
       (item) => `<tr>
         ${opts.checkbox ? '<td class="check">☐</td>' : ""}
-        <td>${escapeHtml(item.title)}${item.variantTitle ? `<div class="muted">${escapeHtml(item.variantTitle)}</div>` : ""}</td>
-        ${settings.showSku ? `<td>${escapeHtml(item.sku ?? "—")}</td>` : ""}
-        <td class="num">${item.quantity}</td>
-        ${settings.showPrices ? `<td class="num">${formatMoney(item.unitPrice, order.currency)}</td><td class="num">${formatMoney(item.lineTotal, order.currency)}</td>` : ""}
+        <td class="item-cell"><span class="item-title">${escapeHtml(item.title)}</span>${item.variantTitle ? `<div class="muted">${escapeHtml(item.variantTitle)}</div>` : ""}</td>
+        ${settings.showSku ? `<td class="sku">${escapeHtml(item.sku ?? "—")}</td>` : ""}
+        <td class="num qty">${item.quantity}</td>
+        ${settings.showPrices ? `<td class="num">${formatMoney(item.unitPrice, order.currency)}</td><td class="num line-total">${formatMoney(item.lineTotal, order.currency)}</td>` : ""}
       </tr>`,
     )
     .join("");
   return `<table class="items">
     <thead><tr>
-      ${opts.checkbox ? "<th></th>" : ""}
+      ${opts.checkbox ? '<th class="check" aria-label="Picked"></th>' : ""}
       <th>Item</th>
       ${settings.showSku ? "<th>SKU</th>" : ""}
       <th class="num">Qty</th>
-      ${settings.showPrices ? '<th class="num">Price</th><th class="num">Total</th>' : ""}
+      ${settings.showPrices ? '<th class="num">Unit price</th><th class="num">Line total</th>' : ""}
     </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
+}
+
+function formatDocDate(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(d);
 }
 
 function docHeader(
@@ -193,64 +202,96 @@ function docHeader(
   settings: TemplateSettings,
   subtitle = "",
 ): string {
+  const addressLines = settings.storeAddress
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
   return `<header class="doc-header">
-    <div>
+    <div class="store-block">
       ${settings.logoUrl ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
       <div class="store">${escapeHtml(settings.storeName || "Store")}</div>
-      ${settings.storeAddress ? `<div class="muted">${escapeHtml(settings.storeAddress)}</div>` : ""}
-      ${settings.taxNumber ? `<div class="muted">Tax/GST No: ${escapeHtml(settings.taxNumber)}</div>` : ""}
+      ${addressLines.map((l) => `<div class="muted">${escapeHtml(l)}</div>`).join("")}
+      ${settings.taxNumber ? `<div class="muted tax-line">Tax / GST No: <span class="tax-number">${escapeHtml(settings.taxNumber)}</span></div>` : ""}
     </div>
     <div class="doc-title">
-      <h1>${title}</h1>
+      <h1>${escapeHtml(title)}</h1>
       <div class="order-name">${escapeHtml(order.name)}</div>
-      <div class="muted">${escapeHtml(order.createdAt.slice(0, 10))}</div>
-      ${subtitle ? `<div class="muted">${escapeHtml(subtitle)}</div>` : ""}
+      <div class="muted">${escapeHtml(formatDocDate(order.createdAt))}</div>
+      ${subtitle ? `<div class="doc-subtitle">${escapeHtml(subtitle)}</div>` : ""}
     </div>
   </header>`;
 }
 
-function codBanner(order: PrintOrder, settings: TemplateSettings): string {
-  if (!order.isCod || !settings.showCodAmount) return "";
-  return `<div class="cod">COD — COLLECT ${formatMoney(order.codAmount ?? order.total, order.currency)}</div>`;
+/**
+ * Payment banner. COD must be unmissable at the doorstep (dark block, huge
+ * amount); prepaid gets a quiet confirmation so nobody collects twice.
+ * Pick lists only get the COD variant — warehouse staff don't need prepaid
+ * reassurance, but they do need to flag cash parcels.
+ */
+function paymentBanner(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  opts: { prepaid?: boolean } = {},
+): string {
+  if (order.isCod) {
+    if (!settings.showCodAmount) return "";
+    return `<div class="cod"><span class="cod-label">COD — COLLECT</span><span class="cod-amount">${formatMoney(order.codAmount ?? order.total, order.currency)}</span></div>`;
+  }
+  if (!opts.prepaid) return "";
+  return `<div class="prepaid">PREPAID — paid online, do not collect payment</div>`;
 }
 
 function addressBlock(label: string, lines: string[]): string {
   if (lines.length === 0) return "";
-  return `<div class="address"><div class="address-label">${label}</div>${lines
+  const [first, ...rest] = lines;
+  return `<div class="address"><div class="address-label">${escapeHtml(label)}</div><div class="address-name">${escapeHtml(first)}</div>${rest
     .map((l) => `<div>${escapeHtml(l)}</div>`)
     .join("")}</div>`;
 }
 
+function noteBox(order: PrintOrder, settings: TemplateSettings): string {
+  if (!settings.showNotes || !order.note) return "";
+  return `<div class="note"><div class="note-label">Order note</div><div>${escapeHtml(order.note)}</div></div>`;
+}
+
 function docFooter(order: PrintOrder, settings: TemplateSettings): string {
   return `<footer class="doc-footer">
-    ${settings.showBarcode ? `<div class="codes">${barcodeSvg(order.name)}${qrPlaceholderSvg(order.id)}</div>` : ""}
-    ${settings.footerText ? `<div class="muted">${escapeHtml(settings.footerText)}</div>` : ""}
+    ${settings.showBarcode ? `<div class="codes"><div class="code-block">${barcodeSvg(order.name)}</div><div class="code-block">${qrSvg(order.id)}</div></div>` : ""}
+    ${settings.footerText ? `<div class="footer-text">${escapeHtml(settings.footerText)}</div>` : ""}
+    <div class="printed-with">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>
   </footer>`;
 }
 
 export function renderInvoice(order: PrintOrder, settings: TemplateSettings): string {
-  const totals: Array<[string, string]> = [
-    ["Subtotal", order.subtotal],
-    ["Discounts", `-${order.totalDiscounts}`],
-    ["Shipping", order.totalShipping],
-    ["Tax", order.totalTax],
-    ["Total", order.total],
-  ];
-  return `<section class="doc">
+  const totals: Array<[string, string, string?]> = [["Subtotal", order.subtotal]];
+  if (Number(order.totalDiscounts) > 0) {
+    totals.push(["Discounts", `-${order.totalDiscounts}`, "discount"]);
+  }
+  totals.push([
+    "Shipping",
+    order.totalShipping,
+    Number(order.totalShipping) === 0 ? "free" : undefined,
+  ]);
+  if (Number(order.totalTax) > 0) totals.push(["Tax", order.totalTax]);
+  return `<section class="doc doc-invoice">
     ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings)}
-    ${codBanner(order, settings)}
+    ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">
       ${addressBlock("Bill to", order.billingAddress.length ? order.billingAddress : order.shippingAddress)}
       ${addressBlock("Ship to", order.shippingAddress)}
     </div>
     ${itemsTable(order.items, order, settings)}
-    <table class="totals">${totals
-      .map(
-        ([label, amount], i) =>
-          `<tr class="${i === totals.length - 1 ? "grand" : ""}"><td>${label}</td><td class="num">${formatMoney(amount, order.currency)}</td></tr>`,
-      )
-      .join("")}</table>
-    ${settings.showNotes && order.note ? `<div class="note">Note: ${escapeHtml(order.note)}</div>` : ""}
+    ${
+      settings.showPrices
+        ? `<div class="totals-wrap"><table class="totals">${totals
+            .map(
+              ([label, amount, kind]) =>
+                `<tr${kind ? ` class="${kind}"` : ""}><td>${label}</td><td class="num">${kind === "free" ? "Free" : formatMoney(amount, order.currency)}</td></tr>`,
+            )
+            .join("")}<tr class="grand"><td>Grand total</td><td class="num">${formatMoney(order.total, order.currency)}</td></tr></table></div>`
+        : ""
+    }
+    ${noteBox(order, settings)}
     ${docFooter(order, settings)}
   </section>`;
 }
@@ -264,18 +305,20 @@ export function renderPackingSlip(
     ? order.fulfillments.find((f) => f.id === fulfilmentId)
     : undefined;
   const items = fulfilment ? fulfilment.items : order.items;
+  const totalUnits = items.reduce((sum, i) => sum + i.quantity, 0);
   const subtitle = fulfilment
     ? `Partial shipment${fulfilment.trackingCompany ? ` · ${fulfilment.trackingCompany}` : ""}${fulfilment.trackingNumber ? ` · ${fulfilment.trackingNumber}` : ""}`
     : order.courier
       ? `Courier: ${order.courier}`
       : "";
   const slipSettings = { ...settings, showPrices: false };
-  return `<section class="doc">
+  return `<section class="doc doc-packing-slip">
     ${docHeader("Packing Slip", order, settings, subtitle)}
-    ${codBanner(order, settings)}
+    ${paymentBanner(order, settings, { prepaid: true })}
     <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
     ${itemsTable(items, order, slipSettings, { checkbox: true })}
-    ${settings.showNotes && order.note ? `<div class="note">Note: ${escapeHtml(order.note)}</div>` : ""}
+    <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} in this parcel — tick each line as you pack it.</div>
+    ${noteBox(order, settings)}
     ${docFooter(order, settings)}
   </section>`;
 }
@@ -285,10 +328,14 @@ export function renderPickListPerOrder(
   settings: TemplateSettings,
 ): string {
   const slipSettings = { ...settings, showPrices: false };
-  return `<section class="doc">
+  const totalUnits = order.items.reduce((sum, i) => sum + i.quantity, 0);
+  return `<section class="doc doc-pick-list">
     ${docHeader("Pick List", order, settings, order.courier ? `Courier: ${order.courier}` : "")}
-    ${codBanner(order, settings)}
+    ${paymentBanner(order, settings)}
+    <div class="addresses">${addressBlock("Ship to", order.shippingAddress)}</div>
     ${itemsTable(order.items, order, slipSettings, { checkbox: true })}
+    <div class="units-line">${totalUnits} unit${totalUnits === 1 ? "" : "s"} to pick for this order.</div>
+    ${noteBox(order, settings)}
     ${docFooter(order, settings)}
   </section>`;
 }
@@ -299,33 +346,40 @@ export function renderPickListConsolidated(
 ): string {
   const lines = consolidatePickList(orders);
   const totalUnits = lines.reduce((sum, l) => sum + l.totalQuantity, 0);
+  const codCount = orders.filter((o) => o.isCod).length;
   const rows = lines
     .map(
       (line) => `<tr>
         <td class="check">☐</td>
-        ${settings.showSku ? `<td>${escapeHtml(line.sku)}</td>` : ""}
-        <td>${escapeHtml(line.title)}${line.variantTitle ? `<div class="muted">${escapeHtml(line.variantTitle)}</div>` : ""}</td>
+        ${settings.showSku ? `<td class="sku">${escapeHtml(line.sku)}</td>` : ""}
+        <td class="item-cell"><span class="item-title">${escapeHtml(line.title)}</span>${line.variantTitle ? `<div class="muted">${escapeHtml(line.variantTitle)}</div>` : ""}</td>
         <td class="num">${line.orderCount}</td>
-        <td class="num"><strong>${line.totalQuantity}</strong></td>
+        <td class="num qty"><strong>${line.totalQuantity}</strong></td>
       </tr>`,
     )
     .join("");
-  return `<section class="doc">
+  return `<section class="doc doc-pick-list">
     <header class="doc-header">
-      <div>
+      <div class="store-block">
         ${settings.logoUrl ? `<img class="logo" src="${escapeHtml(settings.logoUrl)}" alt="" />` : ""}
         <div class="store">${escapeHtml(settings.storeName || "Store")}</div>
+        ${settings.storeAddress ? `<div class="muted">${escapeHtml(settings.storeAddress)}</div>` : ""}
       </div>
       <div class="doc-title">
         <h1>Pick List</h1>
-        <div class="muted">${orders.length} orders · ${totalUnits} units · ${new Date().toISOString().slice(0, 10)}</div>
+        <div class="order-name">${orders.length} orders · ${totalUnits} units</div>
+        <div class="muted">${escapeHtml(formatDocDate(new Date().toISOString()))}${codCount ? ` · ${codCount} COD` : ""}</div>
       </div>
     </header>
     <table class="items">
-      <thead><tr><th></th>${settings.showSku ? "<th>SKU</th>" : ""}<th>Item</th><th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
+      <thead><tr><th class="check" aria-label="Picked"></th>${settings.showSku ? "<th>SKU</th>" : ""}<th>Item</th><th class="num">Orders</th><th class="num">Pick qty</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    ${settings.footerText ? `<footer class="doc-footer"><div class="muted">${escapeHtml(settings.footerText)}</div></footer>` : ""}
+    <div class="units-line">Pick ${totalUnits} units across ${lines.length} line${lines.length === 1 ? "" : "s"}, then pack per order.</div>
+    <footer class="doc-footer">
+      ${settings.footerText ? `<div class="footer-text">${escapeHtml(settings.footerText)}</div>` : ""}
+      <div class="printed-with">Printed with ${escapeHtml(branding.appName)}</div>
+    </footer>
   </section>`;
 }
 
@@ -341,33 +395,75 @@ export function printCss(paperSize: PaperSize, accentColour: string): string {
   return `
     @page { size: ${paper.page}; margin: ${paper.margin}; }
     * { box-sizing: border-box; }
-    body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #111; font-size: ${paper.fontSize}; margin: 0; }
-    .doc { page-break-after: always; padding: 4px; }
-    .doc:last-child { page-break-after: auto; }
-    .doc-header { display: flex; justify-content: space-between; gap: 16px; border-bottom: 3px solid ${accent}; padding-bottom: 10px; margin-bottom: 12px; }
-    .logo { max-height: 48px; max-width: 180px; }
-    .store { font-size: 1.25em; font-weight: 700; }
-    .doc-title { text-align: right; }
-    .doc-title h1 { margin: 0; font-size: 1.5em; color: ${accent}; }
-    .order-name { font-size: 1.2em; font-weight: 700; }
-    .muted { color: #555; font-size: 0.9em; }
-    .cod { background: #111; color: #fff; font-weight: 800; font-size: 1.35em; text-align: center; padding: 8px; margin: 10px 0; letter-spacing: 0.5px; }
-    .addresses { display: flex; gap: 32px; margin-bottom: 12px; }
-    .address-label { font-weight: 700; text-transform: uppercase; font-size: 0.8em; color: #555; margin-bottom: 2px; }
-    table.items, table.totals { width: 100%; border-collapse: collapse; margin: 8px 0; }
-    table.items th, table.items td { border-bottom: 1px solid #ddd; padding: 6px 4px; text-align: left; vertical-align: top; }
-    table.items th { border-bottom: 2px solid ${accent}; }
-    .num { text-align: right !important; }
-    .check { width: 22px; font-size: 1.1em; }
-    table.totals { width: 45%; margin-left: auto; }
-    table.totals td { padding: 4px; }
-    table.totals tr.grand td { font-weight: 800; font-size: 1.15em; border-top: 2px solid ${accent}; }
-    .note { border: 1px dashed #999; padding: 8px; margin: 10px 0; }
-    .doc-footer { margin-top: 16px; text-align: center; }
-    .codes { display: flex; justify-content: center; align-items: flex-start; gap: 20px; margin-bottom: 6px; }
-    .barcode-value { font-size: 0.85em; letter-spacing: 2px; }
-    .no-print { margin: 12px; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: #16181d; font-size: ${paper.fontSize}; line-height: 1.45; margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .doc { page-break-after: always; break-after: page; padding: 4px 2px; }
+    .doc:last-child { page-break-after: auto; break-after: auto; }
+    .doc-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 24px; border-bottom: 3px solid ${accent}; padding-bottom: 12px; margin-bottom: 14px; }
+    .store-block { min-width: 0; }
+    .logo { max-height: 52px; max-width: 190px; object-fit: contain; display: block; margin-bottom: 6px; }
+    .store { font-size: 1.35em; font-weight: 800; letter-spacing: -0.01em; line-height: 1.2; }
+    .tax-number { font-weight: 700; color: #16181d; }
+    .doc-title { text-align: right; flex-shrink: 0; }
+    .doc-title h1 { margin: 0 0 2px; font-size: 1.55em; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: ${accent}; line-height: 1.15; }
+    .order-name { font-size: 1.25em; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .doc-subtitle { display: inline-block; margin-top: 4px; padding: 2px 8px; border: 1px solid #d4d7dd; border-radius: 999px; font-size: 0.85em; font-weight: 600; color: #3f444d; }
+    .muted { color: #5c6270; font-size: 0.92em; }
+    .cod { display: flex; align-items: center; justify-content: center; gap: 14px; flex-wrap: wrap; background: #111827; color: #fff; border-left: 8px solid ${accent}; border-radius: 6px; padding: 12px 16px; margin: 12px 0 14px; text-align: center; }
+    .cod-label { font-weight: 800; font-size: 1.15em; letter-spacing: 0.08em; }
+    .cod-amount { font-weight: 900; font-size: 1.9em; line-height: 1; letter-spacing: 0.01em; font-variant-numeric: tabular-nums; }
+    .prepaid { background: #eef7ee; color: #1e5c2e; border: 1px solid #bfe0c6; border-radius: 6px; font-weight: 700; font-size: 0.95em; text-align: center; padding: 7px 12px; margin: 12px 0 14px; letter-spacing: 0.03em; }
+    .addresses { display: flex; gap: 14px; margin-bottom: 14px; }
+    .address { flex: 1 1 0; min-width: 0; border: 1px solid #e1e4ea; border-radius: 8px; padding: 10px 12px; background: #fbfcfd; overflow-wrap: break-word; }
+    .address-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: ${accent}; margin-bottom: 4px; }
+    .address-name { font-weight: 700; }
+    table.items { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-variant-numeric: tabular-nums; }
+    table.items thead th { background: #f1f3f6; border-bottom: 2px solid ${accent}; padding: 7px 8px; text-align: left; font-size: 0.78em; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: #3f444d; }
+    table.items tbody td { border-bottom: 1px solid #e6e8ed; padding: 8px; text-align: left; vertical-align: top; }
+    table.items tbody tr:nth-child(even) td { background: #fafbfc; }
+    .item-title { font-weight: 650; }
+    .sku { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.88em; color: #3f444d; white-space: nowrap; }
+    .num { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .qty { font-weight: 800; font-size: 1.05em; }
+    .line-total { font-weight: 700; }
+    .check { width: 26px; font-size: 1.15em; line-height: 1.2; }
+    .totals-wrap { display: flex; justify-content: flex-end; margin-top: 4px; }
+    table.totals { width: 320px; max-width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+    table.totals td { padding: 5px 8px; color: #3f444d; }
+    table.totals tr.discount td { color: #1e7a34; font-weight: 600; }
+    table.totals tr.grand td { font-weight: 900; font-size: 1.22em; color: #16181d; border-top: 2px solid ${accent}; background: #f7f8fa; padding-top: 8px; padding-bottom: 8px; }
+    table.totals tr.grand td.num { color: ${accent}; }
+    .units-line { color: #5c6270; font-size: 0.92em; margin: 2px 0 10px; }
+    .note { border: 1px dashed #b9bec9; border-left: 4px solid ${accent}; border-radius: 6px; padding: 9px 12px; margin: 12px 0; background: #fffdf5; overflow-wrap: break-word; }
+    .note-label { font-weight: 800; text-transform: uppercase; letter-spacing: 0.09em; font-size: 0.72em; color: #5c6270; margin-bottom: 2px; }
+    .doc-footer { margin-top: 18px; padding-top: 12px; border-top: 1px solid #e1e4ea; text-align: center; }
+    .codes { display: flex; justify-content: center; align-items: flex-start; gap: 28px; margin-bottom: 8px; }
+    .code-block { text-align: center; }
+    .barcode-value { font-size: 0.85em; letter-spacing: 2px; font-variant-numeric: tabular-nums; margin-top: 2px; }
+    .footer-text { font-weight: 600; margin-bottom: 2px; overflow-wrap: break-word; }
+    .printed-with { color: #8a909c; font-size: 0.8em; }
+    .no-print { margin: 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .no-print button { font-size: 15px; font-weight: 700; padding: 10px 20px; border: 0; border-radius: 8px; background: ${accent}; color: #fff; cursor: pointer; }
     @media print { .no-print { display: none; } }
+    /* 4x6 thermal: compact, stacked, big COD amount survives the small label. */
+    body.paper-thermal_4x6 .doc { padding: 0; }
+    body.paper-thermal_4x6 .doc-header { gap: 10px; padding-bottom: 7px; margin-bottom: 8px; border-bottom-width: 2px; }
+    body.paper-thermal_4x6 .logo { max-height: 30px; max-width: 110px; margin-bottom: 3px; }
+    body.paper-thermal_4x6 .store { font-size: 1.1em; }
+    body.paper-thermal_4x6 .doc-title h1 { font-size: 1.15em; }
+    body.paper-thermal_4x6 .order-name { font-size: 1.1em; }
+    body.paper-thermal_4x6 .cod { padding: 8px; gap: 8px; margin: 8px 0; border-left-width: 5px; }
+    body.paper-thermal_4x6 .cod-amount { font-size: 1.6em; }
+    body.paper-thermal_4x6 .prepaid { padding: 5px 8px; margin: 8px 0; }
+    body.paper-thermal_4x6 .addresses { flex-direction: column; gap: 8px; margin-bottom: 8px; }
+    body.paper-thermal_4x6 .address { padding: 7px 9px; }
+    body.paper-thermal_4x6 table.items thead th { padding: 5px 5px; }
+    body.paper-thermal_4x6 table.items tbody td { padding: 5px; }
+    body.paper-thermal_4x6 .sku { white-space: normal; overflow-wrap: anywhere; }
+    body.paper-thermal_4x6 table.totals { width: 100%; }
+    body.paper-thermal_4x6 .codes { gap: 14px; }
+    body.paper-thermal_4x6 .barcode { max-width: 58mm; height: auto; }
+    body.paper-thermal_4x6 .qr { width: 56px; height: 56px; }
+    body.paper-thermal_4x6 .doc-footer { margin-top: 10px; padding-top: 8px; }
   `;
 }
 
@@ -460,9 +556,9 @@ export function renderPrintDocument(
 <title>${escapeHtml(title)}</title>
 <style>${printCss(options.paperSize, settings.accentColour)}</style>
 </head>
-<body>
+<body class="paper-${options.paperSize}">
 <div class="no-print">
-  <button onclick="window.print()" style="font-size:16px;padding:10px 20px;">Print ${docs.length} document${docs.length === 1 ? "" : "s"}</button>
+  <button onclick="window.print()">Print ${docs.length} document${docs.length === 1 ? "" : "s"}</button>
   <span>Paper: ${options.paperSize === "thermal_4x6" ? "4×6 thermal" : options.paperSize.toUpperCase()} — check printer paper size matches.</span>
 </div>
 ${docs.map((d) => d.html).join("\n")}

@@ -38,7 +38,9 @@ const ORDER_FIELDS = `
       sku
       quantity
       originalUnitPriceSet { shopMoney { amount } }
+      discountedUnitPriceSet { shopMoney { amount } }
       discountedTotalSet { shopMoney { amount } }
+      originalTotalSet { shopMoney { amount } }
     }
   }
   fulfillments(first: 20) {
@@ -52,7 +54,11 @@ const ORDER_FIELDS = `
           title
           variantTitle
           sku
+          quantity
           originalUnitPriceSet { shopMoney { amount } }
+          discountedUnitPriceSet { shopMoney { amount } }
+          discountedTotalSet { shopMoney { amount } }
+          originalTotalSet { shopMoney { amount } }
         }
       }
     }
@@ -66,7 +72,9 @@ interface RawLineItem {
   sku: string | null;
   quantity: number;
   originalUnitPriceSet: Money;
+  discountedUnitPriceSet?: Money;
   discountedTotalSet?: Money;
+  originalTotalSet?: Money;
 }
 interface RawAddress {
   name: string | null;
@@ -128,18 +136,40 @@ function formatAddress(address: RawAddress | null): string[] {
   ].filter((line): line is string => Boolean(line));
 }
 
-function mapLineItem(item: RawLineItem, quantity = item.quantity): PrintLineItem {
-  const unitPrice = amount(item.originalUnitPriceSet);
+/**
+ * Line pricing must match Shopify's invoice math: the discounted total is
+ * authoritative (line totals sum to the order subtotal), and the unit price
+ * shown is the discounted unit price — NOT originalUnitPriceSet, which is
+ * pre-discount and made live invoice lines disagree with the order total
+ * (QA #1002: lines summed to more than the ₹3,997 total). For partial
+ * fulfilment quantities, prorate the discounted total.
+ */
+export function mapLineItem(
+  item: RawLineItem,
+  quantity = item.quantity,
+): PrintLineItem {
+  const discountedTotal = item.discountedTotalSet
+    ? Number(amount(item.discountedTotalSet))
+    : null;
+  const lineTotal =
+    discountedTotal !== null && item.quantity > 0
+      ? (discountedTotal * (quantity / item.quantity)).toFixed(2)
+      : (
+          Number(
+            amount(item.discountedUnitPriceSet ?? item.originalUnitPriceSet),
+          ) * quantity
+        ).toFixed(2);
+  const unitPrice =
+    quantity > 0
+      ? (Number(lineTotal) / quantity).toFixed(2)
+      : amount(item.discountedUnitPriceSet ?? item.originalUnitPriceSet);
   return {
     title: item.title,
     variantTitle: item.variantTitle,
     sku: item.sku,
     quantity,
     unitPrice,
-    lineTotal:
-      item.discountedTotalSet && quantity === item.quantity
-        ? amount(item.discountedTotalSet)
-        : (Number(unitPrice) * quantity).toFixed(2),
+    lineTotal,
   };
 }
 

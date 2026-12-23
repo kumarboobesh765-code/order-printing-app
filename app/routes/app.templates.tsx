@@ -1,3 +1,4 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ActionFunctionArgs,
   HeadersFunction,
@@ -7,29 +8,47 @@ import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
-import { renderInvoice, renderPrintDocument } from "../lib/documents";
+import {
+  printCss,
+  renderInvoice,
+  renderPackingSlip,
+  renderPrintDocument,
+} from "../lib/documents";
 import {
   ensureShop,
   parseTemplateSettings,
   templateSettingsFromForm,
 } from "../lib/settings.server";
-import type { PrintOrder } from "../lib/types";
+import type { PaperSize, PrintOrder, TemplateSettings } from "../lib/types";
 
+// Sample order for the live preview. Fixed date so server and client render
+// the same preview HTML (no hydration drift).
 const SAMPLE_ORDER: PrintOrder = {
   id: "gid://shopify/Order/1001",
   name: "#1001",
-  createdAt: new Date().toISOString(),
+  createdAt: "2026-12-23T10:00:00Z",
   fulfilmentStatus: "UNFULFILLED",
   financialStatus: "PENDING",
   isCod: true,
-  codAmount: "1499.00",
+  codAmount: "1448.00",
   currency: "INR",
   tags: ["cod"],
-  note: "Gift wrap please",
+  note: "Gift wrap please — call before delivery.",
   customerName: "Sample Customer",
   email: null,
-  shippingAddress: ["Sample Customer", "12 MG Road", "Bengaluru, Karnataka 560001", "India"],
-  billingAddress: [],
+  shippingAddress: [
+    "Sample Customer",
+    "12 MG Road",
+    "Bengaluru, Karnataka 560001",
+    "India",
+    "+91 98765 43210",
+  ],
+  billingAddress: [
+    "Sample Customer",
+    "4 Residency Road",
+    "Bengaluru, Karnataka 560025",
+    "India",
+  ],
   courier: "Delhivery",
   items: [
     {
@@ -52,9 +71,9 @@ const SAMPLE_ORDER: PrintOrder = {
   fulfillments: [],
   subtotal: "1499.00",
   totalTax: "0.00",
-  totalShipping: "0.00",
-  totalDiscounts: "0.00",
-  total: "1499.00",
+  totalShipping: "49.00",
+  totalDiscounts: "100.00",
+  total: "1448.00",
 };
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -102,7 +121,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       settings,
       "Template preview",
     );
-    return { previewHtml: html, saved: false };
+    return { previewHtml: html, saved: false, intent };
   }
 
   if (intent === "save-preset") {
@@ -117,14 +136,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         },
       });
     }
-    return { previewHtml: null, saved: true };
+    return { previewHtml: null, saved: true, intent };
   }
 
   if (intent === "delete-preset") {
     await db.templatePreset.deleteMany({
       where: { id: String(form.get("presetId") ?? ""), shopId: shop.id },
     });
-    return { previewHtml: null, saved: true };
+    return { previewHtml: null, saved: true, intent };
   }
 
   const settings = templateSettingsFromForm(form);
@@ -132,118 +151,323 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     where: { id: shop.id },
     data: { templateSettingsJson: JSON.stringify(settings) },
   });
-  return { previewHtml: null, saved: true };
+  return { previewHtml: null, saved: true, intent };
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
 
-const inputStyle = {
-  padding: "6px 8px",
-  border: "1px solid #c9cccf",
-  borderRadius: 6,
-  width: "100%",
-  maxWidth: 420,
-} as const;
+const TOGGLES: Array<{
+  key: "showPrices" | "showSku" | "showBarcode" | "showCodAmount" | "showNotes";
+  label: string;
+  details: string;
+}> = [
+  {
+    key: "showPrices",
+    label: "Show prices on invoices",
+    details: "Unit prices, line totals, and the totals box. Packing slips never show prices.",
+  },
+  { key: "showSku", label: "Show SKU", details: "SKU column on every document." },
+  {
+    key: "showBarcode",
+    label: "Show barcode / QR",
+    details: "Scannable order barcode and QR code in the footer.",
+  },
+  {
+    key: "showCodAmount",
+    label: "Show big COD collect amount",
+    details: "Dark banner with the amount to collect at the door.",
+  },
+  { key: "showNotes", label: "Show order notes", details: "Customer order note box." },
+];
+
+const PRESET_LABELS: Record<string, string> = {
+  invoice: "Invoice",
+  packing_slip: "Packing slip",
+  pick_list: "Pick list",
+};
+
+function savedMessage(intent: string | undefined): string {
+  switch (intent) {
+    case "save-preset":
+      return "Preset saved.";
+    case "delete-preset":
+      return "Preset deleted.";
+    default:
+      return "Template saved — new prints will use these settings.";
+  }
+}
 
 export default function TemplatesPage() {
   const data = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
-  const s = data.settings;
+
+  // Controlled state drives both the form fields and the live preview, so
+  // every keystroke/toggle re-renders the sample documents client-side.
+  const [settings, setSettings] = useState<TemplateSettings>(data.settings);
+  const [presetName, setPresetName] = useState("");
+  const [documentType, setDocumentType] = useState("invoice");
+  const [previewPayment, setPreviewPayment] = useState<"cod" | "prepaid">("cod");
+  const [previewPaper, setPreviewPaper] = useState<PaperSize>("a4");
+
+  // s-button has no name/value form submission, so the intent travels in a
+  // hidden input whose DOM value the clicked button sets synchronously
+  // before the form submits.
+  const intentRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!actionData?.saved) return;
+    const shopify = (
+      window as unknown as {
+        shopify?: { toast?: { show: (message: string) => void } };
+      }
+    ).shopify;
+    shopify?.toast?.show(savedMessage(actionData.intent));
+  }, [actionData]);
+
+  const setText =
+    (key: keyof TemplateSettings) =>
+    (event: { currentTarget: { value: string } }) =>
+      setSettings((prev) => ({ ...prev, [key]: event.currentTarget.value }));
+
+  const setToggle =
+    (key: (typeof TOGGLES)[number]["key"]) =>
+    (event: { currentTarget: { checked: boolean } }) =>
+      setSettings((prev) => ({ ...prev, [key]: event.currentTarget.checked }));
+
+  // Live preview: invoice + packing slip for the sample order, built from
+  // the same pure renderers + print CSS the print route uses.
+  // renderPrintDocument is deliberately NOT used here — it embeds a Print
+  // button and an auto window.print() script, which would pop a print
+  // dialog inside the preview iframe.
+  const previewHtml = useMemo(() => {
+    const sample: PrintOrder =
+      previewPayment === "cod"
+        ? SAMPLE_ORDER
+        : {
+            ...SAMPLE_ORDER,
+            isCod: false,
+            codAmount: null,
+            financialStatus: "PAID",
+            tags: [],
+          };
+    const thermal = previewPaper === "thermal_4x6";
+    return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour)}
+  body { background: #e8eaee; padding: 18px 12px; }
+  .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: ${thermal ? "14px" : "30px 34px"}; max-width: ${thermal ? "384px" : "794px"}; margin: 0 auto 18px; }
+  .doc:last-child { margin-bottom: 0; }
+</style></head>
+<body class="paper-${previewPaper}">
+${renderInvoice(sample, settings)}
+${renderPackingSlip(sample, settings)}
+</body>
+</html>`;
+  }, [settings, previewPayment, previewPaper]);
+
   return (
-    <s-page heading="Templates">
-      <s-section heading="No-code template settings">
-        <s-paragraph>
-          Applies to invoices, packing slips, and pick lists. No HTML or
-          Liquid needed.
-        </s-paragraph>
-        {actionData?.saved ? <s-banner tone="success">Saved.</s-banner> : null}
-        <Form method="post">
-          <div style={{ display: "grid", gap: 12, maxWidth: 460 }}>
-            <label>
-              Store name
-              <input name="storeName" defaultValue={s.storeName} style={inputStyle} />
-            </label>
-            <label>
-              Logo URL
-              <input name="logoUrl" defaultValue={s.logoUrl} placeholder="https://…" style={inputStyle} />
-            </label>
-            <label>
-              Store address
-              <input name="storeAddress" defaultValue={s.storeAddress} style={inputStyle} />
-            </label>
-            <label>
-              Tax / GST number
-              <input name="taxNumber" defaultValue={s.taxNumber} placeholder="e.g. GSTIN" style={inputStyle} />
-            </label>
-            <label>
-              Accent colour
-              <input name="accentColour" type="color" defaultValue={s.accentColour} style={{ display: "block" }} />
-            </label>
-            <label>
-              Footer text
-              <input name="footerText" defaultValue={s.footerText} style={inputStyle} />
-            </label>
-            {(
-              [
-                ["showPrices", "Show prices on invoices"],
-                ["showSku", "Show SKU"],
-                ["showBarcode", "Show barcode / QR"],
-                ["showCodAmount", "Show big COD collect amount"],
-                ["showNotes", "Show order notes"],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key}>
-                <input type="checkbox" name={key} defaultChecked={s[key]} /> {label}
-              </label>
-            ))}
-            <div style={{ display: "flex", gap: 8 }}>
-              <button type="submit" name="intent" value="save" style={{ cursor: "pointer", fontWeight: 700, padding: "8px 16px" }}>
-                Save template
-              </button>
-              <button type="submit" name="intent" value="preview" style={{ cursor: "pointer", padding: "8px 16px" }}>
-                Preview sample invoice
-              </button>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <input name="presetName" placeholder="Preset name" style={inputStyle} />
-              <select name="documentType" style={inputStyle}>
-                <option value="invoice">Invoice</option>
-                <option value="packing_slip">Packing slip</option>
-                <option value="pick_list">Pick list</option>
-              </select>
-              <button type="submit" name="intent" value="save-preset" style={{ cursor: "pointer", padding: "8px 16px" }}>
-                Save as preset
-              </button>
-            </div>
-          </div>
-        </Form>
-        {data.presets.length > 0 ? (
-          <>
-            <s-paragraph>Saved template presets:</s-paragraph>
-            {data.presets.map((preset) => (
-              <Form method="post" key={preset.id} style={{ display: "inline-block", marginRight: 8 }}>
-                <input type="hidden" name="intent" value="delete-preset" />
-                <input type="hidden" name="presetId" value={preset.id} />
-                <span>
-                  {preset.name} ({preset.documentType}){" "}
-                </span>
-                <button type="submit" style={{ cursor: "pointer" }}>
-                  Delete
-                </button>
-              </Form>
-            ))}
-          </>
-        ) : null}
-      </s-section>
-      {actionData?.previewHtml ? (
-        <s-section heading="Preview (sample COD order)">
-          <iframe
-            title="Template preview"
-            srcDoc={actionData.previewHtml}
-            style={{ width: "100%", height: 640, border: "1px solid #ddd" }}
-          />
+    <s-page heading="Templates" inlineSize="large">
+      <s-grid
+        gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 380px), 1fr))"
+        gap="base"
+        alignItems="start"
+      >
+        <s-section heading="No-code template settings">
+          <s-stack direction="block" gap="base">
+            <s-paragraph>
+              Applies to invoices, packing slips, and pick lists. No HTML or
+              Liquid needed — the preview updates as you type.
+            </s-paragraph>
+            {actionData?.saved ? (
+              <s-banner tone="success" heading={savedMessage(actionData.intent)} />
+            ) : null}
+            <Form method="post">
+              <input ref={intentRef} type="hidden" name="intent" value="save" />
+              <s-stack direction="block" gap="base">
+                <s-text-field
+                  label="Store name"
+                  name="storeName"
+                  value={settings.storeName}
+                  placeholder="e.g. Acme Store"
+                  onInput={setText("storeName")}
+                />
+                <s-url-field
+                  label="Logo URL"
+                  name="logoUrl"
+                  value={settings.logoUrl}
+                  placeholder="https://…"
+                  details="Public image URL shown at the top of every document."
+                  onInput={setText("logoUrl")}
+                />
+                <s-text-field
+                  label="Store address"
+                  name="storeAddress"
+                  value={settings.storeAddress}
+                  placeholder="Street, city, PIN"
+                  onInput={setText("storeAddress")}
+                />
+                <s-text-field
+                  label="Tax / GST number"
+                  name="taxNumber"
+                  value={settings.taxNumber}
+                  placeholder="e.g. 29ABCDE1234F1Z5"
+                  details="When set, invoices are titled “Tax Invoice”."
+                  onInput={setText("taxNumber")}
+                />
+                <s-color-field
+                  label="Accent colour"
+                  name="accentColour"
+                  value={settings.accentColour}
+                  details="Headings, rules, and the grand total."
+                  onInput={setText("accentColour")}
+                />
+                <s-text-field
+                  label="Footer text"
+                  name="footerText"
+                  value={settings.footerText}
+                  placeholder="Thank you for your order."
+                  onInput={setText("footerText")}
+                />
+
+                <s-divider />
+                {TOGGLES.map(({ key, label, details }) => (
+                  <s-switch
+                    key={key}
+                    label={label}
+                    details={details}
+                    name={key}
+                    value="on"
+                    checked={settings[key]}
+                    onChange={setToggle(key)}
+                  />
+                ))}
+
+                <s-divider />
+                <s-stack direction="inline" gap="small-200">
+                  <s-button
+                    type="submit"
+                    variant="primary"
+                    onClick={() => { if (intentRef.current) intentRef.current.value = "save"; }}
+                  >
+                    Save template
+                  </s-button>
+                </s-stack>
+
+                <s-divider />
+                <s-heading>Save as preset</s-heading>
+                <s-paragraph>
+                  Keep a named copy of these settings for a document type.
+                </s-paragraph>
+                <s-text-field
+                  label="Preset name"
+                  name="presetName"
+                  value={presetName}
+                  placeholder="e.g. GST invoice — blue"
+                  onInput={(e) => setPresetName(e.currentTarget.value)}
+                />
+                <s-select
+                  label="Document type"
+                  name="documentType"
+                  value={documentType}
+                  onChange={(e) => setDocumentType(e.currentTarget.value)}
+                >
+                  <s-option value="invoice">Invoice</s-option>
+                  <s-option value="packing_slip">Packing slip</s-option>
+                  <s-option value="pick_list">Pick list</s-option>
+                </s-select>
+                <s-stack direction="inline" gap="small-200">
+                  <s-button type="submit" onClick={() => { if (intentRef.current) intentRef.current.value = "save-preset"; }}>
+                    Save as preset
+                  </s-button>
+                </s-stack>
+              </s-stack>
+            </Form>
+
+            {data.presets.length > 0 ? (
+              <>
+                <s-divider />
+                <s-heading>Saved presets</s-heading>
+                <s-stack direction="block" gap="small-200">
+                  {data.presets.map((preset) => (
+                    <s-stack
+                      key={preset.id}
+                      direction="inline"
+                      gap="small-200"
+                      alignItems="center"
+                      justifyContent="space-between"
+                    >
+                      <s-text>
+                        <strong>{preset.name}</strong>{" "}
+                        <s-text color="subdued">
+                          ({PRESET_LABELS[preset.documentType] ?? preset.documentType})
+                        </s-text>
+                      </s-text>
+                      <Form method="post">
+                        <input type="hidden" name="intent" value="delete-preset" />
+                        <input type="hidden" name="presetId" value={preset.id} />
+                        <s-button type="submit" tone="critical" variant="tertiary">
+                          Delete
+                        </s-button>
+                      </Form>
+                    </s-stack>
+                  ))}
+                </s-stack>
+              </>
+            ) : (
+              <s-paragraph color="subdued">
+                No presets yet — save one above to reuse these settings.
+              </s-paragraph>
+            )}
+          </s-stack>
         </s-section>
-      ) : null}
+
+        <s-section heading="Live preview">
+          <s-stack direction="block" gap="base">
+            <s-paragraph>
+              Sample order {SAMPLE_ORDER.name} — invoice first, then packing
+              slip. Updates instantly, nothing is saved until you click Save
+              template.
+            </s-paragraph>
+            <s-grid
+              gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 160px), 1fr))"
+              gap="small-200"
+            >
+              <s-select
+                label="Sample payment"
+                value={previewPayment}
+                onChange={(e) =>
+                  setPreviewPayment(e.currentTarget.value as "cod" | "prepaid")
+                }
+              >
+                <s-option value="cod">Cash on delivery</s-option>
+                <s-option value="prepaid">Prepaid</s-option>
+              </s-select>
+              <s-select
+                label="Paper"
+                value={previewPaper}
+                onChange={(e) =>
+                  setPreviewPaper(e.currentTarget.value as PaperSize)
+                }
+              >
+                <s-option value="a4">A4</s-option>
+                <s-option value="letter">Letter</s-option>
+                <s-option value="thermal_4x6">4×6 thermal</s-option>
+              </s-select>
+            </s-grid>
+            <iframe
+              title="Template live preview — sample invoice and packing slip"
+              srcDoc={previewHtml}
+              style={{
+                width: "100%",
+                height: 760,
+                border: "1px solid #d4d7dd",
+                borderRadius: 12,
+                background: "#e8eaee",
+              }}
+            />
+          </s-stack>
+        </s-section>
+      </s-grid>
     </s-page>
   );
 }

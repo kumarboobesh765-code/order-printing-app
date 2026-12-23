@@ -1,10 +1,17 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { Link, useLoaderData } from "react-router";
+import { useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { ensureShop } from "../lib/settings.server";
 import { PrintForm } from "../components/print-form";
+import {
+  documentLabel,
+  documentListLabel,
+  formatDateTime,
+  paperLabel,
+  statusLabel,
+} from "../components/ui";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -45,73 +52,175 @@ export default function HistoryPage() {
   const data = useLoaderData<typeof loader>();
   return (
     <s-page heading="Print history">
-      <s-section heading="Print jobs">
-        <s-paragraph>
-          Printer jammed? Reprint any single document below — no need to
-          reprint the whole batch. Reprints do not count against plan usage.
-        </s-paragraph>
-        {data.jobs.length === 0 ? (
-          <s-paragraph>
-            No print jobs yet. <Link to="/app/orders">Print your first batch</Link>
-          </s-paragraph>
-        ) : (
-          data.jobs.map((job) => (
-            <div
-              key={job.id}
-              style={{ borderTop: "1px solid #e3e3e3", padding: "12px 0" }}
+      <s-button
+        slot="primary-action"
+        variant="primary"
+        href="/app/orders"
+        icon="print"
+      >
+        Print orders
+      </s-button>
+
+      {data.jobs.length === 0 ? (
+        <s-section heading="Print jobs">
+          <s-empty-state heading="No print jobs yet">
+            <s-text slot="subheading">
+              Printer jammed later? Every batch you print will show up here so
+              you can reprint a single document without redoing the whole batch.
+            </s-text>
+            <s-button
+              slot="primary-action"
+              variant="primary"
+              href="/app/orders"
+              icon="print"
             >
-              <div>
-                <strong>{job.createdAt.slice(0, 16).replace("T", " ")}</strong>{" "}
-                · {job.orderCount} orders · {job.documentTypes} ·{" "}
-                {job.paperSize === "thermal_4x6" ? "4×6 thermal" : job.paperSize.toUpperCase()}{" "}
-                · sorted by {job.sortBy}
-                {job.byFulfilment ? " · by fulfilment" : ""}
-                {job.isReprint ? " · reprint" : ""}
-                {job.createdBy ? ` · by ${job.createdBy}` : ""}
-              </div>
-              {/* Reprint whole batch */}
-              <PrintForm style={{ display: "inline-block", margin: "6px 8px 6px 0" }}>
-                {job.orderIds.map((id) => (
-                  <input key={id} type="hidden" name="orderIds" value={id} />
-                ))}
-                {job.documentTypes.split(",").map((doc) => (
-                  <input key={doc} type="hidden" name="documents" value={doc} />
-                ))}
-                <input type="hidden" name="paperSize" value={job.paperSize} />
-                <input type="hidden" name="sortBy" value={job.sortBy} />
-                <input type="hidden" name="pickListMode" value={job.pickListMode} />
-                {job.byFulfilment ? <input type="hidden" name="byFulfilment" value="on" /> : null}
-                <input type="hidden" name="isReprint" value="true" />
-                <button type="submit" style={{ cursor: "pointer" }}>
-                  Reprint whole batch
-                </button>
-              </PrintForm>
-              {/* Reprint single documents */}
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {job.items
-                  .filter((item) => item.orderId)
-                  .map((item) => (
-                    <PrintForm key={item.id}>
-                      <input type="hidden" name="orderIds" value={item.orderId} />
-                      <input type="hidden" name="documents" value={item.documentType} />
-                      <input type="hidden" name="paperSize" value={job.paperSize} />
-                      <input type="hidden" name="sortBy" value={job.sortBy} />
-                      <input type="hidden" name="pickListMode" value="per_order" />
-                      {item.fulfilmentId ? (
-                        <input type="hidden" name="fulfilmentId" value={item.fulfilmentId} />
-                      ) : null}
-                      <input type="hidden" name="isReprint" value="true" />
-                      <button type="submit" style={{ cursor: "pointer" }}>
-                        {item.orderName} · {item.documentType.replace("_", " ")}
-                        {item.fulfilmentId ? " (partial)" : ""}
-                      </button>
-                    </PrintForm>
-                  ))}
-              </div>
-            </div>
-          ))
-        )}
-      </s-section>
+              Print your first batch
+            </s-button>
+          </s-empty-state>
+        </s-section>
+      ) : (
+        <>
+          <s-section
+            heading="Print jobs"
+            subheading="Printer jammed? Reprint any single document below — no need to reprint the whole batch. Reprints do not count against plan usage."
+          >
+            <s-stack direction="inline" gap="small-100" alignItems="center">
+              <s-badge tone="info">
+                {data.jobs.length} job{data.jobs.length === 1 ? "" : "s"}
+              </s-badge>
+              <s-text color="subdued">Most recent first</s-text>
+            </s-stack>
+          </s-section>
+
+          {data.jobs.map((job) => {
+            const singleDocs = job.items.filter((item) => item.orderId);
+            return (
+              <s-section
+                key={job.id}
+                heading={formatDateTime(job.createdAt)}
+                subheading={`${job.orderCount} order${job.orderCount === 1 ? "" : "s"} · ${documentListLabel(job.documentTypes)}`}
+              >
+                <s-stack gap="base">
+                  <s-stack
+                    direction="inline"
+                    gap="small-100"
+                    alignItems="center"
+                  >
+                    <s-badge tone="neutral">
+                      {paperLabel(job.paperSize)}
+                    </s-badge>
+                    <s-badge tone="neutral">
+                      Sorted by {statusLabel(job.sortBy)}
+                    </s-badge>
+                    {job.byFulfilment ? (
+                      <s-badge tone="neutral">By fulfilment</s-badge>
+                    ) : null}
+                    {job.isReprint ? (
+                      <s-badge tone="info">Reprint</s-badge>
+                    ) : null}
+                    {job.createdBy ? (
+                      <s-text color="subdued">by {job.createdBy}</s-text>
+                    ) : null}
+                  </s-stack>
+
+                  {/* Reprint whole batch */}
+                  <PrintForm>
+                    {job.orderIds.map((id) => (
+                      <input
+                        key={id}
+                        type="hidden"
+                        name="orderIds"
+                        value={id}
+                      />
+                    ))}
+                    {job.documentTypes.split(",").map((doc) => (
+                      <input
+                        key={doc}
+                        type="hidden"
+                        name="documents"
+                        value={doc}
+                      />
+                    ))}
+                    <input
+                      type="hidden"
+                      name="paperSize"
+                      value={job.paperSize}
+                    />
+                    <input type="hidden" name="sortBy" value={job.sortBy} />
+                    <input
+                      type="hidden"
+                      name="pickListMode"
+                      value={job.pickListMode}
+                    />
+                    {job.byFulfilment ? (
+                      <input type="hidden" name="byFulfilment" value="on" />
+                    ) : null}
+                    <input type="hidden" name="isReprint" value="true" />
+                    <s-button type="submit" variant="secondary" icon="print">
+                      Reprint whole batch ({job.orderCount} orders)
+                    </s-button>
+                  </PrintForm>
+
+                  {/* Reprint single documents */}
+                  {singleDocs.length > 0 ? (
+                    <s-stack gap="small-100">
+                      <s-text type="strong">Reprint a single document</s-text>
+                      <s-stack direction="inline" gap="small-100">
+                        {singleDocs.map((item) => (
+                          <PrintForm key={item.id}>
+                            <input
+                              type="hidden"
+                              name="orderIds"
+                              value={item.orderId}
+                            />
+                            <input
+                              type="hidden"
+                              name="documents"
+                              value={item.documentType}
+                            />
+                            <input
+                              type="hidden"
+                              name="paperSize"
+                              value={job.paperSize}
+                            />
+                            <input
+                              type="hidden"
+                              name="sortBy"
+                              value={job.sortBy}
+                            />
+                            <input
+                              type="hidden"
+                              name="pickListMode"
+                              value="per_order"
+                            />
+                            {item.fulfilmentId ? (
+                              <input
+                                type="hidden"
+                                name="fulfilmentId"
+                                value={item.fulfilmentId}
+                              />
+                            ) : null}
+                            <input
+                              type="hidden"
+                              name="isReprint"
+                              value="true"
+                            />
+                            <s-button type="submit" variant="tertiary">
+                              {item.orderName} ·{" "}
+                              {documentLabel(item.documentType)}
+                              {item.fulfilmentId ? " (partial)" : ""}
+                            </s-button>
+                          </PrintForm>
+                        ))}
+                      </s-stack>
+                    </s-stack>
+                  ) : null}
+                </s-stack>
+              </s-section>
+            );
+          })}
+        </>
+      )}
     </s-page>
   );
 }
