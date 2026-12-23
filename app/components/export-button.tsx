@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-// ZIP export download from the orders queue. Like PrintForm, the POST
+// ZIP export download from the Orders. Like PrintForm, the POST
 // needs the App Bridge session token; the response is a .zip blob saved
 // via a temporary anchor download.
 

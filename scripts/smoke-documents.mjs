@@ -865,7 +865,7 @@ assert.ok(
   "rel=home for /app",
 );
 for (const [href, label] of [
-  ["/app/orders", "Orders queue"],
+  ["/app/orders", "Orders"],
   ["/app/templates", "Templates"],
   ["/app/history", "Print history"],
   ["/app/station", "Print station"],
@@ -1629,7 +1629,7 @@ for (const heavy of [
 }
 const queueDraftFields = ordersSource.slice(
   ordersSource.indexOf("const QUEUE_DRAFT_FIELDS"),
-  ordersSource.indexOf("/** One draft-orders queue row"),
+  ordersSource.indexOf("/** One draft-Orders row"),
 );
 for (const heavy of ["address1", "originalUnitPriceSet", "email", "note2"]) {
   assert.ok(!queueDraftFields.includes(heavy), `draft queue fields exclude ${heavy}`);
@@ -1831,3 +1831,55 @@ function mockResponse(status, body) {
   );
 }
 console.log("phase 4 throttle/cost assertions passed");
+
+// --- simplified Orders page logic ---
+{
+  const {
+    computePrintedOrderIds,
+    filterOrdersByTab,
+    parseOrdersTab,
+    paymentBadge,
+    selectAllShown,
+    selectionAfterListChange,
+    setupSummary,
+    toggleSelection,
+  } = await import("../app/lib/orders-page.ts");
+  const printed = computePrintedOrderIds(
+    [
+      { orderId: "1", status: "printed" },
+      { orderId: "2", status: "exported" },
+      { orderId: "3", status: "reprint", isReprint: true },
+      { orderId: "4", status: "printed", isReprint: true },
+    ],
+    [
+      { orderId: "5", status: "done" },
+      { orderId: "6", status: "queued" },
+    ],
+  );
+  assert.deepEqual([...printed].sort(), ["1", "5"], "printed = normal print or done auto-print; ZIP/reprint do not count");
+  const rows = [
+    { id: "1", isCod: false, fulfilmentStatus: "UNFULFILLED" },
+    { id: "2", isCod: true, fulfilmentStatus: "UNFULFILLED" },
+    { id: "5", isCod: true, fulfilmentStatus: "PARTIALLY_FULFILLED" },
+    { id: "7", isCod: false, fulfilmentStatus: "FULFILLED" },
+    { id: "8", isCod: true, fulfilmentStatus: "PARTIALLY_FULFILLED" },
+  ];
+  assert.deepEqual(filterOrdersByTab(rows, "to_print", printed).map((o) => o.id), ["2", "8"], "to print tab");
+  assert.deepEqual(filterOrdersByTab(rows, "cod", printed).map((o) => o.id), ["2", "8"], "cod tab");
+  assert.deepEqual(filterOrdersByTab(rows, "printed", printed).map((o) => o.id), ["1", "5"], "printed tab");
+  assert.equal(filterOrdersByTab(rows, "all", printed).length, 5, "all tab");
+  assert.equal(parseOrdersTab(null), "to_print", "default tab");
+  assert.equal(selectionAfterListChange().size, 0, "selection clears on tab/search change");
+  const many = Array.from({ length: 600 }, (_, i) => String(i));
+  const all = selectAllShown(many, 500);
+  assert.equal(all.selected.size, 500, "select all capped at 500");
+  assert.equal(all.capped, true, "cap reported");
+  assert.equal(toggleSelection(all.selected, "999", 500).size, 500, "toggle cannot exceed 500");
+  assert.equal(
+    paymentBadge({ isCod: true, codAmount: "999.00", financialStatus: "PENDING", refundCount: 0, formatAmount: (a) => `₹${a}` }).label,
+    "Collect COD ₹999.00",
+    "COD badge",
+  );
+  assert.equal(setupSummary(["packing_slip", "invoice"], "A4"), "Packing slip + Invoice · A4", "setup summary");
+  console.log("orders page assertions passed");
+}

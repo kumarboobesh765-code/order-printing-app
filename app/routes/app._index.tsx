@@ -140,9 +140,9 @@ export default function Index() {
     {
       done: data.jobCount > 0,
       label:
-        "Print your first batch from the orders queue (up to 500 orders, collated in parcel order)",
+        "Print your first batch from the Orders (up to 500 orders, collated in parcel order)",
       href: "/app/orders",
-      cta: "Orders queue",
+      cta: "Orders",
     },
     {
       done: data.presetCount > 0,
@@ -262,7 +262,7 @@ export default function Index() {
           <ActionCard href="/app/orders" icon="🖨️" title="Print orders"
             text="Bulk-print up to 500 orders, collated in parcel order." />
           <ActionCard href="/app/station" icon="⚡" title="Print station"
-            text="Leave it open — new orders queue here for printing; confirm each batch, or set up silent printing." />
+            text="Leave it open — new Orders here for printing; confirm each batch, or set up silent printing." />
           <ActionCard href="/app/templates" icon="🎨" title="Templates"
             text="5 free designs, every paper size, custom Liquid code." />
           <ActionCard href="/app/history" icon="↩️" title="Print history"
@@ -295,7 +295,7 @@ export default function Index() {
           <s-empty-state heading="No print jobs yet">
             <s-text slot="subheading">
               Nothing printed yet for {data.shopDomain}. Print your first batch
-              from the orders queue.
+              from the Orders.
             </s-text>
             <s-button
               slot="primary-action"

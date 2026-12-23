@@ -391,6 +391,8 @@ export function buildOrderSearchQuery(filters: OrderFilters): string {
   if (filters.fulfilmentStatus === "unfulfilled") parts.push("fulfillment_status:unfulfilled");
   if (filters.fulfilmentStatus === "partial") parts.push("fulfillment_status:partial");
   if (filters.fulfilmentStatus === "fulfilled") parts.push("fulfillment_status:fulfilled");
+  if (filters.fulfilmentStatus === "unfulfilled_or_partial")
+    parts.push("(fulfillment_status:unfulfilled OR fulfillment_status:partial)");
   if (filters.tag) parts.push(`tag:'${filters.tag.replaceAll("'", "")}'`);
   if (filters.search) parts.push(filters.search.replace(/[^\w\s#@.-]/g, " ").trim());
   return parts.filter(Boolean).join(" ");
@@ -616,15 +618,28 @@ export function mapQueueOrder(raw: RawQueueOrder): QueueOrder {
  *  filter, uses gateway/tags/financial status from the light row),
  *  so paging continues until enough matches are found, pages run
  *  out, or a fetch cap is hit. */
-export async function fetchQueueOrders(
+export interface QueueOrdersResult {
+  orders: QueueOrder[];
+  /** True when paging stopped at the fetch limit with more orders
+   *  possibly older than the ones shown. */
+  hitFetchLimit: boolean;
+}
+
+/** Like fetchQueueOrders, plus an optional accept predicate (used by
+ *  the Orders tabs: printed status lives in our DB, so paging keeps
+ *  going until enough accepted orders are found) and a flag for when
+ *  the fetch limit stopped paging. */
+export async function fetchQueueOrdersWithMeta(
   admin: AdminClient,
   filters: OrderFilters,
   limit = 500,
-): Promise<QueueOrder[]> {
+  accept?: (order: QueueOrder) => boolean,
+): Promise<QueueOrdersResult> {
   const matched: QueueOrder[] = [];
   let cursor: string | null = null;
   let fetched = 0;
-  const FETCH_CAP = 1500; // bound work when a payment filter matches rarely
+  let hasMore = false;
+  const FETCH_CAP = 1500; // bound work when a filter matches rarely
   while (matched.length < limit && fetched < FETCH_CAP) {
     const pageSize = Math.min(250, FETCH_CAP - fetched);
     const data: {
@@ -652,13 +667,26 @@ export async function fetchQueueOrders(
       const order = mapQueueOrder(raw);
       if (filters.payment === "cod" && !order.isCod) continue;
       if (filters.payment === "prepaid" && order.isCod) continue;
+      if (accept && !accept(order)) continue;
       matched.push(order);
       if (matched.length >= limit) break;
     }
-    if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) break;
+    hasMore = data.orders.pageInfo.hasNextPage;
+    if (!hasMore || !data.orders.pageInfo.endCursor) break;
     cursor = data.orders.pageInfo.endCursor;
   }
-  return matched;
+  return {
+    orders: matched,
+    hitFetchLimit: fetched >= FETCH_CAP && hasMore && matched.length < limit,
+  };
+}
+
+export async function fetchQueueOrders(
+  admin: AdminClient,
+  filters: OrderFilters,
+  limit = 500,
+): Promise<QueueOrder[]> {
+  return (await fetchQueueOrdersWithMeta(admin, filters, limit)).orders;
 }
 
 /** Fetch specific orders by GID with FULL details for printing /
@@ -837,7 +865,7 @@ const QUEUE_DRAFT_FIELDS = `
   lineItems(first: 100) { nodes { quantity } }
 `;
 
-/** One draft-orders queue row (light; not a PrintOrder). */
+/** One draft-Orders row (light; not a PrintOrder). */
 export interface QueueDraftOrder {
   id: string;
   name: string;

@@ -15,7 +15,7 @@ import { isPaperSize } from "../lib/types";
 import { verifyReprintRequest } from "../lib/reprint";
 import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/types";
 
-// Print route: receives the batch setup from the orders queue (or a
+// Print route: receives the batch setup from the Orders (or a
 // reprint from history / the print station), records a PrintJob +
 // PrintJobItems, and returns a collated HTML print view that triggers
 // window.print() (the station's hidden iframe drives print() itself).
@@ -112,7 +112,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     );
     if (!verified) {
       return new Response(
-        "This reprint does not match your print history, so it was not printed. Reprint from Print history, or print it normally from the orders queue (that counts against plan usage).",
+        "This reprint does not match your print history, so it was not printed. Reprint from Print history, or print it normally from the Orders (that counts against plan usage).",
         { status: 403 },
       );
     }
@@ -209,7 +209,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
   return new Response(
-    "Open the orders queue, select orders, and choose Print.",
+    "Open the Orders, select orders, and choose Print.",
     { headers: { "Content-Type": "text/plain; charset=utf-8" } },
   );
 };

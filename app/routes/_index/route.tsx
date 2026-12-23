@@ -55,7 +55,7 @@ const FEATURES: Array<{ title: string; text: string }> = [
   },
   {
     title: "Auto-print new orders",
-    text: "Included on every plan, including Free. Leave the Print station page open in the warehouse and new orders queue up to print there. Each batch opens the print dialog and then asks “Did these print?” — a cancelled dialog is never marked as printed, and “No” puts the batch back in the queue.",
+    text: "Included on every plan, including Free. Leave the Print station page open in the warehouse and new Orders up to print there. Each batch opens the print dialog and then asks “Did these print?” — a cancelled dialog is never marked as printed, and “No” puts the batch back in the queue.",
   },
   {
     title: "Optional silent printing",

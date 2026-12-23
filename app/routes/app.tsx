@@ -32,7 +32,7 @@ export default function App() {
         <s-link href="/app" rel="home">
           Home
         </s-link>
-        <s-link href="/app/orders">Orders queue</s-link>
+        <s-link href="/app/orders">Orders</s-link>
         <s-link href="/app/templates">Templates</s-link>
         <s-link href="/app/history">Print history</s-link>
         <s-link href="/app/station">Print station</s-link>

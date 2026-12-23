@@ -121,7 +121,7 @@ export default function SettingsPage() {
       </s-section>
       <s-section
         heading="Print defaults"
-        subheading="These defaults pre-fill the orders queue every time you print. You can still change them per batch."
+        subheading="These defaults pre-fill the Orders every time you print. You can still change them per batch."
       >
         <s-stack gap="base">
           {actionData?.saved ? (
@@ -220,7 +220,7 @@ export default function SettingsPage() {
 
       <s-section
         heading="Auto-print"
-        subheading="Included on every plan, including Free (50 orders/mo). New orders queue to the Print station page while it stays open; each batch opens the print dialog there for confirmation, unless silent printing is set up on that device."
+        subheading="Included on every plan, including Free (50 orders/mo). New Orders to the Print station page while it stays open; each batch opens the print dialog there for confirmation, unless silent printing is set up on that device."
       >
         <Form method="post">
           <s-stack gap="base">

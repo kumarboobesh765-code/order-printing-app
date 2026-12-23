@@ -7,9 +7,9 @@ in one click. Final brand name TBD at launch — all branding lives in
 `app/config/branding.ts`.
 
 Phases 1–4 are built (see the phase notes below): embedded admin with a
-single Shopify admin menu (`s-app-nav` — Home / Orders queue / Templates /
+single Shopify admin menu (`s-app-nav` — Home / Orders / Templates /
 Print history / Print station / Plans / Settings, no in-app sidebar),
-orders queue with COD/prepaid + fulfilment filters, collated print setup
+Orders with COD/prepaid + fulfilment filters, collated print setup
 (documents incl. credit notes, all paper sizes, sort by courier/COD/SKU/
 age, print by fulfilment), consolidated + per-order pick lists, template
 gallery + named custom-template library, print history with
@@ -60,9 +60,9 @@ On first `npm run dev`, Shopify CLI asks to link/create the app:
   `npm run dev` / `shopify app config link`.
 
 Success looks like: the app opens embedded in your dev store admin with
-the single Shopify admin menu (`s-app-nav`: Home / Orders queue /
+the single Shopify admin menu (`s-app-nav`: Home / Orders /
 Templates / Print history / Print station / Plans / Settings — there is
-no second in-app sidebar), and the orders queue lists your dev store
+no second in-app sidebar), and the Orders lists your dev store
 orders. Select a few orders → Print →
 a new tab opens with the collated documents and the print dialog.
 
@@ -115,8 +115,9 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
   review, written from actual storage; keep in sync with the schema)
 - `app/routes/app.tsx` — embedded shell: single `s-app-nav` admin menu
 - `app/routes/app._index.tsx` — dashboard / onboarding checklist
-- `app/routes/app.orders.tsx` — orders queue (light rows) + draft
-  section + print setup + presets
+- `app/routes/app.orders.tsx` — Orders: To print / COD to print /
+  Printed / All tabs + search, sticky print bar, Change panel
+- `app/routes/app.drafts.tsx` — draft orders (own page, via More menu)
 - `app/routes/app.print.tsx` — records PrintJob, returns collated print
   view (full order details fetched by ID here)
 - `app/routes/app.export.tsx` — bulk ZIP export (full details by ID)
@@ -213,7 +214,7 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
   credit note per refund (items/shipping/tax rows reconcile to
   Shopify's total refunded). Custom Liquid template supported.
   Reprintable from Print history like any document.
-- Draft orders: queue section lists open / invoice-sent drafts and
+- Draft orders: `/app/drafts` lists open / invoice-sent drafts and
   prints invoice / packing slip for them. Draft invoices are titled
   "Draft invoice" with the draft name and never get (or consume) a
   custom invoice number. Needs the
@@ -234,7 +235,7 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
 ## Known limits
 
 - Print output is browser print (HTML + print CSS), not generated PDF.
-- Orders queue cursor-paginates (250/page) up to 500 matching orders
+- Orders cursor-paginates (250/page) up to 500 matching orders
   using the light query; selection/print batches support up to 500
   orders (full details fetched by ID at print time). Paper sizes: A4,
   A5, Letter, Legal, 4x6 thermal label, 3x5 label, 80mm receipt, 76mm
@@ -274,7 +275,7 @@ Keep CI green before pushing to `main` — Render auto-deploys `main`.
   `app/lib/orders.server.ts`): status, tags, gateways, totals/
   outstanding, customer name only, courier, item quantities,
   fulfilment count, refund count/total — enough for queue filters,
-  COD amounts and the refund badge, and the draft section. Full order
+  COD amounts and the refund badge. Full order
   details (addresses, line pricing, fulfilment/refund line items) are
   fetched by ID only for printing, ZIP export, the print station
   (via `/app/print`), history reprints and invoice email

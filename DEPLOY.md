@@ -110,7 +110,7 @@ First build takes ~3–6 minutes.
      only (Pro is hidden legacy, shown only if the shop is already on
      it).
    - Home loads (Free plan usage, checklist).
-   - **Orders queue** lists #1001 (paid ₹999), #1002 (unpaid ₹3,997),
+   - **Orders** lists #1001 (paid ₹999), #1002 (unpaid ₹3,997),
      #1003 (paid ₹1,499), with COD/refund badges as applicable. The
      list uses a light GraphQL query; full details load at print time.
      Render Logs show `[graphql] PrintQueueOrders
@@ -154,7 +154,7 @@ First build takes ~3–6 minutes.
 - **App loads but auth loops / "invalid redirect"**: `SHOPIFY_APP_URL`
   in Render and App URL + redirect URL in Dev Dashboard must match
   the Render URL exactly (https, no trailing slash).
-- **Orders queue protected-data error**: already enabled in Dev
+- **Orders protected-data error**: already enabled in Dev
   Dashboard (Level 1 + name/email/phone/address); if it reappears,
   re-check Settings → Access requests on the app.
 - **Draft orders banner**: `read_draft_orders` not released yet — see
