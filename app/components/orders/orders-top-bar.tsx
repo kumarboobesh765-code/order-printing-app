@@ -53,7 +53,6 @@ export function OrdersTopBar({
             <s-button
               type="button"
               variant="primary"
-              icon="print"
               accessibilityLabel={`Print ${bar.selectedCount} selected order${bar.selectedCount === 1 ? "" : "s"}`}
               onClick={onPrintClick}
             >

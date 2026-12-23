@@ -4,7 +4,7 @@
 
 import { isPaperSize } from "./types.ts";
 
-export type OrdersTab = "to_print" | "cod" | "printed" | "all";
+export type OrdersTab = "all" | "to_print" | "cod" | "printed";
 
 export const ORDERS_TABS: Array<{ value: OrdersTab; label: string }> = [
   { value: "all", label: "All" },
