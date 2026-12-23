@@ -75,7 +75,7 @@ import type {
 import { eventChecked, eventValue } from "../lib/events";
 import { SAMPLE_ORDER } from "../lib/sample-order";
 import { Hero, PaperOptions, checkedProp, disabledProp } from "../components/ui";
-import { VisualTemplateEditor } from "../components/visual-template-editor";
+import { VisualEditorErrorBoundary, VisualTemplateEditor } from "../components/visual-template-editor";
 import { BLOCK_PRESETS, defaultBlockTemplate, normalizeBlockTemplate } from "../lib/block-template";
 import { fetchOrdersByIds, fetchQueueOrders } from "../lib/orders.server";
 
@@ -1709,9 +1709,11 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
             ))}
           </div>
           {visualTemplate ? (
-            <VisualTemplateEditor key={visualTemplate.id} template={visualTemplate}
-              settings={settings} realOrder={data.realOrder}
-              busy={libraryFetcher.state !== "idle"} onSubmit={submitVisual} />
+            <VisualEditorErrorBoundary key={visualTemplate.id}>
+              <VisualTemplateEditor key={visualTemplate.id} template={visualTemplate}
+                settings={settings} realOrder={data.realOrder}
+                busy={libraryFetcher.state !== "idle"} onSubmit={submitVisual} />
+            </VisualEditorErrorBoundary>
           ) : (
             <s-paragraph color="subdued">
               Pick a ready-made visual template above, or Edit visual on a

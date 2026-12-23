@@ -18,7 +18,7 @@
     "graphql-codegen": "graphql-codegen",
     "vite": "vite",
     "typecheck": "react-router typegen && tsc --noEmit",
-    "test:smoke": "node --experimental-strip-types scripts/smoke-documents.mjs",
+    "test:smoke": "node --experimental-strip-types scripts/smoke-documents.mjs && tsx scripts/smoke-visual-editor.tsx",
     "worker": "tsx worker/index.ts"
   },
   "type": "module",

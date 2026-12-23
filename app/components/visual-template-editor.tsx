@@ -1,7 +1,7 @@
 // Visual block editor: blocks left, live preview centre, settings
 // right; stacks on phones (preview + simple settings). Preview uses
 // the same compile + Liquid render path as print/PDF.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BLOCK_FONTS, BLOCK_LABELS, BLOCK_TYPES, addBlock, compileBlockTemplate,
   duplicateBlock, moveBlock, moveBlockTo, normalizeBlockTemplate,
@@ -11,7 +11,7 @@ import {
 import { renderCustomTemplate } from "../lib/custom-template";
 import { customTemplateContext } from "../lib/documents";
 import { SAMPLE_ORDER, SAMPLE_ORDER_40 } from "../lib/sample-order";
-import { PAPER_OPTIONS } from "../lib/types";
+import { DEFAULT_TEMPLATE_SETTINGS, PAPER_OPTIONS, isDocumentType } from "../lib/types";
 import type { PrintOrder, SavedCustomTemplate, TemplateSettings } from "../lib/types";
 
 interface Props {
@@ -28,13 +28,58 @@ const inputStyle: React.CSSProperties = {
 };
 const labelStyle: React.CSSProperties = { display: "block", fontSize: 12, fontWeight: 600, margin: "10px 0 4px" };
 
-export function VisualTemplateEditor({ template, settings, realOrder, busy, onSubmit }: Props) {
+/** Never let a malformed saved template take the whole Templates page
+ *  down with React Router's "Application Error": show a clear message
+ *  and a retry instead. The saved template itself is untouched. */
+export class VisualEditorErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  componentDidCatch(error: Error) {
+    console.error("Visual template editor failed to open", error);
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div role="alert" style={{ border: "1px solid #e3e6ea", borderRadius: 10, padding: 16 }}>
+        <strong>The visual editor could not open this template.</strong>
+        <p style={{ margin: "8px 0" }}>
+          Your saved template has not been changed. Try again, or pick a
+          different template. If it keeps happening, contact support and
+          mention: {this.state.error.message}
+        </p>
+        <button type="button" onClick={() => this.setState({ error: null })}>
+          Try again
+        </button>
+      </div>
+    );
+  }
+}
+
+export function VisualTemplateEditor({ template, settings: rawSettings, realOrder, busy, onSubmit }: Props) {
+  // Defensive: a malformed/partial saved entry must still open.
+  const documentType = isDocumentType(template?.documentType ?? "")
+    ? template.documentType : "invoice";
+  const settings = useMemo<TemplateSettings>(() => ({
+    ...DEFAULT_TEMPLATE_SETTINGS, ...(rawSettings ?? {}),
+    customTemplates: rawSettings?.customTemplates ?? DEFAULT_TEMPLATE_SETTINGS.customTemplates,
+    templateLibrary: Array.isArray(rawSettings?.templateLibrary) ? rawSettings.templateLibrary : [],
+    activeTemplateIds: rawSettings?.activeTemplateIds ?? {},
+  }), [rawSettings]);
+  const versions = (Array.isArray(template?.blockVersions) ? template.blockVersions : [])
+    .filter((v) => v && typeof v === "object")
+    .map((v, i) => ({
+      version: Number.isFinite(Number(v.version)) ? Number(v.version) : i + 1,
+      savedAt: typeof v.savedAt === "string" ? v.savedAt : "",
+    }));
   const initial = useMemo(
-    () => normalizeBlockTemplate(template.draftBlockTemplate ?? template.blockTemplate, template.documentType),
-    [template.id], // eslint-disable-line react-hooks/exhaustive-deps
+    () => normalizeBlockTemplate(template?.draftBlockTemplate ?? template?.blockTemplate, documentType),
+    [template?.id], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const [doc, setDoc] = useState<BlockTemplate>(initial);
-  const [name, setName] = useState(template.name);
+  const [name, setName] = useState(typeof template?.name === "string" ? template.name : "Visual template");
   const [selectedId, setSelectedId] = useState<string | null>(initial.blocks[0]?.id ?? null);
   const [previewKind, setPreviewKind] = useState<"sample" | "real" | "stress">("sample");
   const [past, setPast] = useState<BlockTemplate[]>([]);
@@ -64,12 +109,12 @@ export function VisualTemplateEditor({ template, settings, realOrder, busy, onSu
   const previewHtml = useMemo(() => {
     try {
       return renderCustomTemplate(compileBlockTemplate(doc),
-        customTemplateContext(previewOrder, settings, {}, {}, undefined, template.documentType));
+        customTemplateContext(previewOrder, settings, {}, {}, undefined, documentType));
     } catch (e) { return `<p>Preview error: ${String(e)}</p>`; }
-  }, [doc, previewOrder, settings, template.documentType]);
+  }, [doc, previewOrder, settings, documentType]);
 
   const submit = (intent: string, extra: Record<string, string> = {}) => {
-    onSubmit({ intent, templateId: template.id, templateName: name,
+    onSubmit({ intent, templateId: template?.id ?? "", templateName: name,
       blockTemplate: JSON.stringify(doc), ...extra });
     setDirty(false); dirtyRef.current = false;
   };
@@ -79,7 +124,7 @@ export function VisualTemplateEditor({ template, settings, realOrder, busy, onSu
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 12 }}>
         <input aria-label="Template name" value={name} style={{ ...inputStyle, width: 220 }}
           onChange={(e) => { setName(e.target.value); setDirty(true); dirtyRef.current = true; }} />
-        <s-badge tone="info">Visual · published v{template.publishedVersion ?? 1}</s-badge>
+        <s-badge tone="info">Visual · published v{Number.isFinite(Number(template?.publishedVersion)) ? Number(template.publishedVersion) : 1}</s-badge>
         {dirty ? <s-badge tone="warning">Unsaved changes</s-badge> : null}
         <button type="button" onClick={undo} disabled={!past.length}>Undo</button>
         <button type="button" onClick={redo} disabled={!future.length}>Redo</button>
@@ -241,9 +286,9 @@ export function VisualTemplateEditor({ template, settings, realOrder, busy, onSu
 
           <div style={{ marginTop: 18, borderTop: "1px solid #e3e6ea", paddingTop: 12 }}>
             <strong>Version history</strong>
-            {(template.blockVersions ?? []).map((v) => (
+            {versions.map((v) => (
               <div key={v.version} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, marginTop: 5 }}>
-                <span>v{v.version} · {v.savedAt.slice(0, 10)}</span>
+                <span>v{v.version}{v.savedAt ? ` · ${v.savedAt.slice(0, 10)}` : ""}</span>
                 <button type="button" disabled={busy}
                   onClick={() => submit("visual-restore-version", { version: String(v.version) })}>
                   Restore
