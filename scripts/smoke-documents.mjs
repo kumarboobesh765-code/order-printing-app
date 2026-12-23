@@ -248,3 +248,24 @@ const partialLine = mapLineItem(
 assert.equal(partialLine.lineTotal, "800.00");
 assert.equal(partialLine.unitPrice, "800.00");
 console.log("mapLineItem discounted-price regression passed");
+
+// --- Live-bug regressions (2026-12-23) ---
+import { eventChecked, eventValue } from "../app/lib/events.ts";
+import { withTimeout } from "../app/lib/timeout.ts";
+
+// Templates crash: updater ran after dispatch, currentTarget null.
+assert.equal(eventValue({ target: { value: "Ac" }, currentTarget: null }), "Ac");
+assert.equal(eventValue({ target: null, currentTarget: { value: "x" } }), "x");
+assert.equal(eventValue({ target: null, currentTarget: null }), "");
+assert.equal(eventValue(null), "");
+assert.equal(eventChecked({ target: { checked: true }, currentTarget: null }), true);
+assert.equal(eventChecked({ target: null, currentTarget: null }), false);
+console.log("event value/checked null-safety passed");
+
+// Loader hang guard: slow call rejects, fast call passes through.
+await assert.rejects(
+  withTimeout(new Promise((r) => setTimeout(r, 200)), 20, "test"),
+  /timed out after 20ms/,
+);
+assert.equal(await withTimeout(Promise.resolve(42), 1000, "test"), 42);
+console.log("withTimeout guard passed");

@@ -1,16 +1,17 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type {
   ActionFunctionArgs,
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { Form, useLoaderData, useRevalidator } from "react-router";
+import { useFetcher, useLoaderData, useRevalidator } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { syncPlanFromBilling } from "../lib/billing.server";
 import { ensureShop } from "../lib/settings.server";
 import { PrintForm } from "../components/print-form";
+import { disabledProp, loadingProp } from "../components/ui";
 
 // Print Station (Growth): leave this page open in the warehouse. New
 // orders arrive via the orders/create webhook into AutoPrintJob; the page
@@ -20,7 +21,7 @@ import { PrintForm } from "../components/print-form";
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
-  const plan = await syncPlanFromBilling(billing, shop);
+  const plan = await syncPlanFromBilling(billing, shop, { maxAgeMs: 60_000 });
   const jobs = await db.autoPrintJob.findMany({
     where: { shopId: shop.id, status: { in: ["queued", "failed"] } },
     orderBy: { createdAt: "asc" },
@@ -48,16 +49,15 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await request.formData();
   const ids = form.getAll("jobIds").map(String);
   const intent = String(form.get("intent") ?? "done");
-  if (ids.length) {
-    await db.autoPrintJob.updateMany({
-      where: { shopId: shop.id, id: { in: ids } },
-      data:
-        intent === "skip"
-          ? { status: "skipped" }
-          : { status: "done", printedAt: new Date(), lastError: null },
-    });
-  }
-  return { ok: true };
+  if (!ids.length) return { ok: false, intent, updated: 0 };
+  const { count } = await db.autoPrintJob.updateMany({
+    where: { shopId: shop.id, id: { in: ids } },
+    data:
+      intent === "skip"
+        ? { status: "skipped" }
+        : { status: "done", printedAt: new Date(), lastError: null },
+  });
+  return { ok: count > 0, intent, updated: count };
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
@@ -65,10 +65,41 @@ export const headers: HeadersFunction = (h) => boundary.headers(h);
 export default function StationPage() {
   const data = useLoaderData<typeof loader>();
   const revalidator = useRevalidator();
+  const fetcher = useFetcher<typeof action>();
   const formRef = useRef<HTMLDivElement>(null);
-  const queued = data.jobs.filter((j) => j.status === "queued");
+  // Optimistically hide jobs the merchant just marked; loader data
+  // catches up on revalidation. Cleared when fresh jobs arrive.
+  const [handledIds, setHandledIds] = useState<string[]>([]);
+  const busy = fetcher.state !== "idle";
+  // Hide handled jobs optimistically; if the action updated nothing,
+  // show them again (queue had already changed).
+  const hideHandled = busy || fetcher.data?.ok;
+  const visibleJobs = hideHandled
+    ? data.jobs.filter((j) => !handledIds.includes(j.id))
+    : data.jobs;
+  const feedback =
+    !busy && fetcher.data
+      ? fetcher.data.ok
+        ? fetcher.data.intent === "skip"
+          ? `Skipped ${fetcher.data.updated} job${fetcher.data.updated === 1 ? "" : "s"}.`
+          : `Marked ${fetcher.data.updated} job${fetcher.data.updated === 1 ? "" : "s"} as printed.`
+        : "Nothing was updated — the queue may have already changed."
+      : null;
+  const queued = visibleJobs.filter((j) => j.status === "queued");
   const queuedKey = queued.map((j) => j.id).join(",");
   const attempted = useRef<string>("");
+
+  // Submit programmatically: s-button does not submit name/value with
+  // a form, so intent on the button never reached the action.
+  const markJobs = (intent: "done" | "skip") => {
+    const ids = queued.map((j) => j.id);
+    if (!ids.length || busy) return;
+    setHandledIds((prev) => [...prev, ...ids]);
+    const formData = new FormData();
+    formData.set("intent", intent);
+    ids.forEach((id) => formData.append("jobIds", id));
+    fetcher.submit(formData, { method: "post" });
+  };
 
   // Poll for new queued jobs.
   useEffect(() => {
@@ -125,7 +156,10 @@ export default function StationPage() {
               Open settings
             </s-button>
           ) : null}
-          {data.jobs.length === 0 ? (
+          {feedback ? (
+            <s-banner tone="success">{feedback}</s-banner>
+          ) : null}
+          {visibleJobs.length === 0 ? (
             <s-empty-state heading="Queue is empty">
               <s-text slot="subheading">
                 New orders will appear here and print automatically.
@@ -133,7 +167,7 @@ export default function StationPage() {
             </s-empty-state>
           ) : (
             <s-stack gap="small-100">
-              {data.jobs.map((job) => (
+              {visibleJobs.map((job) => (
                 <s-stack
                   key={job.id}
                   direction="inline"
@@ -193,24 +227,23 @@ export default function StationPage() {
                   </>
                 )}
               </PrintForm>
-              <Form method="post">
-                {queued.map((job) => (
-                  <input
-                    key={job.id}
-                    type="hidden"
-                    name="jobIds"
-                    value={job.id}
-                  />
-                ))}
-                <s-stack direction="inline" gap="small-100">
-                  <s-button type="submit" name="intent" value="done" variant="secondary">
-                    Mark printed
-                  </s-button>
-                  <s-button type="submit" name="intent" value="skip" variant="tertiary">
-                    Skip
-                  </s-button>
-                </s-stack>
-              </Form>
+              <s-stack direction="inline" gap="small-100">
+                <s-button
+                  variant="secondary"
+                  onClick={() => markJobs("done")}
+                  {...disabledProp(busy)}
+                  {...loadingProp(busy)}
+                >
+                  Mark printed
+                </s-button>
+                <s-button
+                  variant="tertiary"
+                  onClick={() => markJobs("skip")}
+                  {...disabledProp(busy)}
+                >
+                  Skip
+                </s-button>
+              </s-stack>
             </div>
           ) : null}
         </s-stack>

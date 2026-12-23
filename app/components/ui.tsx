@@ -31,14 +31,9 @@ export function indeterminateProp(
   return indeterminate ? { indeterminate: true } : {};
 }
 
-/** Read value/checked off a Polaris form-control event target. */
-export function eventValue(event: unknown): string {
-  return String((event as { target: { value?: unknown } }).target.value ?? "");
-}
-
-export function eventChecked(event: unknown): boolean {
-  return Boolean((event as { target: { checked?: unknown } }).target.checked);
-}
+/** Read value/checked off a Polaris form-control event (null-safe,
+ *  capture synchronously — see lib/events.ts). */
+export { eventChecked, eventValue } from "../lib/events";
 
 /** "2026-12-23T10:30:00.000Z" -> "2026-12-23 10:30" (as before, no TZ shift). */
 export function formatDateTime(iso: string): string {

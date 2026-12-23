@@ -9,9 +9,10 @@ import { ensureWebhookSubscription } from "../lib/webhooks.server";
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
   // Self-register orders/create webhook (Dev Dashboard UI can't add
-  // subscriptions; avoids Shopify CLI on a slow machine). Cached per
-  // shop and never throws, so page load is unaffected after first check.
-  await ensureWebhookSubscription(admin, session.shop);
+  // subscriptions; avoids Shopify CLI on a slow machine). Fire-and-
+  // forget: awaiting it let one hung GraphQL call blank every page
+  // (history/Home) for minutes. Cached/deduped/timeout-bounded inside.
+  void ensureWebhookSubscription(admin, session.shop).catch(() => {});
   return { apiKey: process.env.SHOPIFY_API_KEY || "" };
 };
 

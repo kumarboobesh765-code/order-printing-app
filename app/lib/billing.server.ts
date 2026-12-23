@@ -9,6 +9,7 @@ import {
   type Plan,
 } from "../config/plans";
 import { billingIsTest } from "../shopify.server";
+import { withTimeout } from "./timeout";
 
 /** Shown instead of an Application Error when Shopify rejects billing
  *  because the app has no public distribution yet. */
@@ -100,17 +101,34 @@ interface BillingContext {
   }>;
 }
 
+const BILLING_TIMEOUT_MS = 5_000;
+// Last successful sync per shop, for high-frequency callers (Print
+// station polls every 15s) that opt in via maxAgeMs.
+const syncCache = new Map<string, { plan: Plan; at: number }>();
+
 export async function syncPlanFromBilling(
   billing: BillingContext,
   shop: { id: string; planHandle: string },
+  options?: { maxAgeMs?: number },
 ): Promise<Plan> {
   const override = devPlanOverride();
   if (override) return override;
+  const maxAgeMs = options?.maxAgeMs ?? 0;
+  const cached = syncCache.get(shop.id);
+  if (cached && maxAgeMs > 0 && Date.now() - cached.at < maxAgeMs) {
+    return cached.plan;
+  }
   try {
-    const { appSubscriptions } = await billing.check({
-      plans: [BILLING_PLAN_NAMES.starter, BILLING_PLAN_NAMES.growth],
-      isTest: billingIsTest,
-    });
+    // Bounded: a hung Billing API must not blank the page; on timeout
+    // we keep the stored plan (catch below).
+    const { appSubscriptions } = await withTimeout(
+      billing.check({
+        plans: [BILLING_PLAN_NAMES.starter, BILLING_PLAN_NAMES.growth],
+        isTest: billingIsTest,
+      }),
+      BILLING_TIMEOUT_MS,
+      "billing check",
+    );
     const active = appSubscriptions.filter((s) => s.status === "ACTIVE");
     // Highest tier wins if both somehow exist.
     const chosen =
@@ -126,7 +144,9 @@ export async function syncPlanFromBilling(
         billingStatus: chosen?.status ?? null,
       },
     });
-    return planByHandle(handle);
+    const plan = planByHandle(handle);
+    syncCache.set(shop.id, { plan, at: Date.now() });
+    return plan;
   } catch (e) {
     console.error("Billing sync failed, keeping stored plan:", e);
     return planByHandle(shop.planHandle);

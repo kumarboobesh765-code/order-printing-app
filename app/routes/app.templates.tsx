@@ -20,6 +20,8 @@ import {
   templateSettingsFromForm,
 } from "../lib/settings.server";
 import type { PaperSize, PrintOrder, TemplateSettings } from "../lib/types";
+import { eventChecked, eventValue } from "../lib/events";
+import { checkedProp } from "../components/ui";
 
 // Sample order for the live preview. Fixed date so server and client render
 // the same preview HTML (no hydration drift).
@@ -224,15 +226,19 @@ export default function TemplatesPage() {
     shopify?.toast?.show(savedMessage(actionData.intent));
   }, [actionData]);
 
-  const setText =
-    (key: keyof TemplateSettings) =>
-    (event: { currentTarget: { value: string } }) =>
-      setSettings((prev) => ({ ...prev, [key]: event.currentTarget.value }));
+  // Capture the value synchronously: a setState updater may run after
+  // dispatch, when the event's currentTarget is already null (the
+  // 2nd-keystroke crash). eventValue reads event.target instead.
+  const setText = (key: keyof TemplateSettings) => (event: unknown) => {
+    const value = eventValue(event);
+    setSettings((prev) => ({ ...prev, [key]: value }));
+  };
 
   const setToggle =
-    (key: (typeof TOGGLES)[number]["key"]) =>
-    (event: { currentTarget: { checked: boolean } }) =>
-      setSettings((prev) => ({ ...prev, [key]: event.currentTarget.checked }));
+    (key: (typeof TOGGLES)[number]["key"]) => (event: unknown) => {
+      const checked = eventChecked(event);
+      setSettings((prev) => ({ ...prev, [key]: checked }));
+    };
 
   // Live preview: invoice + packing slip for the sample order, built from
   // the same pure renderers + print CSS the print route uses.
@@ -290,6 +296,7 @@ ${renderPackingSlip(sample, settings)}
                   value={settings.storeName}
                   placeholder="e.g. Acme Store"
                   onInput={setText("storeName")}
+                  onChange={setText("storeName")}
                 />
                 <s-url-field
                   label="Logo URL"
@@ -298,6 +305,7 @@ ${renderPackingSlip(sample, settings)}
                   placeholder="https://…"
                   details="Public image URL shown at the top of every document."
                   onInput={setText("logoUrl")}
+                  onChange={setText("logoUrl")}
                 />
                 <s-text-field
                   label="Store address"
@@ -305,6 +313,7 @@ ${renderPackingSlip(sample, settings)}
                   value={settings.storeAddress}
                   placeholder="Street, city, PIN"
                   onInput={setText("storeAddress")}
+                  onChange={setText("storeAddress")}
                 />
                 <s-text-field
                   label="Tax / GST number"
@@ -313,6 +322,7 @@ ${renderPackingSlip(sample, settings)}
                   placeholder="e.g. 29ABCDE1234F1Z5"
                   details="When set, invoices are titled “Tax Invoice”."
                   onInput={setText("taxNumber")}
+                  onChange={setText("taxNumber")}
                 />
                 <s-color-field
                   label="Accent colour"
@@ -320,6 +330,7 @@ ${renderPackingSlip(sample, settings)}
                   value={settings.accentColour}
                   details="Headings, rules, and the grand total."
                   onInput={setText("accentColour")}
+                  onChange={setText("accentColour")}
                 />
                 <s-text-field
                   label="Footer text"
@@ -327,6 +338,7 @@ ${renderPackingSlip(sample, settings)}
                   value={settings.footerText}
                   placeholder="Thank you for your order."
                   onInput={setText("footerText")}
+                  onChange={setText("footerText")}
                 />
 
                 <s-divider />
@@ -337,7 +349,7 @@ ${renderPackingSlip(sample, settings)}
                     details={details}
                     name={key}
                     value="on"
-                    checked={settings[key]}
+                    {...checkedProp(settings[key])}
                     onChange={setToggle(key)}
                   />
                 ))}
@@ -363,13 +375,14 @@ ${renderPackingSlip(sample, settings)}
                   name="presetName"
                   value={presetName}
                   placeholder="e.g. GST invoice — blue"
-                  onInput={(e) => setPresetName(e.currentTarget.value)}
+                  onInput={(e) => setPresetName(eventValue(e))}
+                  onChange={(e) => setPresetName(eventValue(e))}
                 />
                 <s-select
                   label="Document type"
                   name="documentType"
                   value={documentType}
-                  onChange={(e) => setDocumentType(e.currentTarget.value)}
+                  onChange={(e) => setDocumentType(eventValue(e))}
                 >
                   <s-option value="invoice">Invoice</s-option>
                   <s-option value="packing_slip">Packing slip</s-option>
@@ -436,7 +449,7 @@ ${renderPackingSlip(sample, settings)}
                 label="Sample payment"
                 value={previewPayment}
                 onChange={(e) =>
-                  setPreviewPayment(e.currentTarget.value as "cod" | "prepaid")
+                  setPreviewPayment(eventValue(e) as "cod" | "prepaid")
                 }
               >
                 <s-option value="cod">Cash on delivery</s-option>
@@ -446,7 +459,7 @@ ${renderPackingSlip(sample, settings)}
                 label="Paper"
                 value={previewPaper}
                 onChange={(e) =>
-                  setPreviewPaper(e.currentTarget.value as PaperSize)
+                  setPreviewPaper(eventValue(e) as PaperSize)
                 }
               >
                 <s-option value="a4">A4</s-option>

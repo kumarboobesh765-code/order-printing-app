@@ -13,6 +13,15 @@ import {
   statusLabel,
 } from "../components/ui";
 
+function parseOrderIds(json: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(json);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
@@ -34,7 +43,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       byFulfilment: job.byFulfilment,
       isReprint: job.isReprint,
       createdBy: job.createdBy,
-      orderIds: JSON.parse(job.orderIdsJson) as string[],
+      orderIds: parseOrderIds(job.orderIdsJson),
       items: job.items.map((item) => ({
         id: item.id,
         orderId: item.orderId,

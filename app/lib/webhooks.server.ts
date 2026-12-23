@@ -8,6 +8,10 @@
 // Safety: never throws (page load must not break), cached per shop in
 // memory (success: 6h, failure: retry after 15min), in-flight deduped.
 // Other subscriptions (e.g. a CLI dev-preview tunnel) are left untouched.
+import { withTimeout } from "./timeout";
+
+const GRAPHQL_TIMEOUT_MS = 5_000;
+
 interface AdminClient {
   graphql: (
     query: string,
@@ -39,8 +43,16 @@ async function graphqlJson<T>(
   query: string,
   variables?: Record<string, unknown>,
 ): Promise<T> {
-  const response = await admin.graphql(query, { variables });
-  const json = (await response.json()) as {
+  const response = await withTimeout(
+    admin.graphql(query, { variables }),
+    GRAPHQL_TIMEOUT_MS,
+    "webhook GraphQL",
+  );
+  const json = (await withTimeout(
+    response.json(),
+    GRAPHQL_TIMEOUT_MS,
+    "webhook GraphQL body",
+  )) as {
     data?: T;
     errors?: Array<{ message: string }>;
   };
