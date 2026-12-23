@@ -1,5 +1,6 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import type { SelectionBarState } from "../../lib/orders-page";
+import { SelectAllControl } from "./select-all-control";
 
 // Orders top bar: one sticky bar that swaps in place at the same
 // height, so the list never jumps. Nothing selected: tabs + search
@@ -24,27 +25,13 @@ export function OrdersTopBar({
   /** Tabs + search, shown while nothing is selected. */
   children: ReactNode;
 }) {
-  const selectAllRef = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (selectAllRef.current) {
-      selectAllRef.current.indeterminate = bar.someShownSelected;
-    }
-  }, [bar.someShownSelected, bar.mode]);
-
   return (
     <div className="orders-top-bar">
       {bar.mode === "tabs" ? (
         children
       ) : (
         <div className="orders-selection-bar">
-          <input
-            ref={selectAllRef}
-            type="checkbox"
-            checked={bar.allShownSelected}
-            aria-label={`Select all shown (${bar.selectAllCount})`}
-            onChange={(e) => onSelectAllChange(e.target.checked)}
-            style={{ width: 18, height: 18, flex: "none" }}
-          />
+          <SelectAllControl bar={bar} onChange={onSelectAllChange} />
           <s-text type="strong">{bar.label}</s-text>
           <s-button type="button" variant="tertiary" onClick={onClear}>
             Clear

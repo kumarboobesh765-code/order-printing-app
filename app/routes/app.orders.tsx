@@ -374,6 +374,8 @@ export default function OrdersPage() {
   });
 
   const bar = selectionBarState(shownIds, selected, MAX_BATCH_SIZE);
+  const handleSelectAllChange = (checked: boolean) =>
+    setSelected(selectionAfterSelectAllToggle(checked, shownIds, MAX_BATCH_SIZE));
 
   // Top-bar Print opens the dialog with a fresh snapshot: last-used
   // setup on this device, else "Selected by default" — cancelled
@@ -614,15 +616,7 @@ export default function OrdersPage() {
           <s-stack gap="base">
             <OrdersTopBar
               bar={bar}
-              onSelectAllChange={(checked) =>
-                setSelected(
-                  selectionAfterSelectAllToggle(
-                    checked,
-                    shownIds,
-                    MAX_BATCH_SIZE,
-                  ),
-                )
-              }
+              onSelectAllChange={handleSelectAllChange}
               onClear={() => setSelected(selectionAfterListChange())}
               onPrintClick={openPrintDialog}
             >
@@ -715,6 +709,8 @@ export default function OrdersPage() {
                 <OrderList
                   orders={data.orders}
                   selected={selected}
+                  bar={bar}
+                  onSelectAllChange={handleSelectAllChange}
                   onToggle={(id) =>
                     setSelected((prev) =>
                       toggleSelection(prev, id, MAX_BATCH_SIZE),

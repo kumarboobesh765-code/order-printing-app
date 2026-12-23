@@ -2023,7 +2023,22 @@ console.log("phase 4 throttle/cost assertions passed");
   assert.ok(!ordersRoute4.includes("orders-print-bar"), "no bottom bar markup");
   assert.ok(!ordersRoute4.includes("Select all shown ("), "select-all moved into the top bar");
   assert.ok(topBar.includes("bar.label"), "top bar shows N selected");
-  assert.ok(topBar.includes("Select all shown"), "top bar select-all checkbox");
+  assert.ok(topBar.includes("SelectAllControl"), "top bar select-all checkbox");
+  // Select-all is always visible with a text label + count: in the
+  // list header before anything is selected, and in the top bar.
+  const selectAllControl = readFileSync(
+    new URL("../app/components/orders/select-all-control.tsx", import.meta.url), "utf8",
+  );
+  assert.ok(orderList4.includes("SelectAllControl"), "list header select-all always visible");
+  assert.ok(ordersRoute4.includes("bar={bar}"), "route passes select-all state to the list");
+  assert.ok(selectAllControl.includes("Select all ("), "visible Select all label with count");
+  assert.ok(selectAllControl.includes("indeterminate = bar.someShownSelected"), "partial selection indeterminate");
+  assert.ok(selectAllControl.includes("checked={bar.allShownSelected}"), "all selected checked; untick clears");
+  assert.ok(selectAllControl.includes('type="checkbox"'), "native checkbox: keyboard + screen reader");
+  assert.ok(selectAllControl.includes("aria-label={label}"), "screen-reader label with count");
+  assert.equal(barNone.selectAllCount, 3, "label count before any selection");
+  assert.equal(barNone.allShownSelected, false);
+  assert.equal(barNone.someShownSelected, false, "none selected: unchecked, not indeterminate");
   assert.ok(topBar.includes(">\n            Clear"), "top bar Clear button");
   assert.equal(
     (topBar.match(/>\s*Print\s*</g) ?? []).length,

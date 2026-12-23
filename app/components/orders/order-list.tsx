@@ -1,5 +1,6 @@
 import type { QueueOrder } from "../../lib/orders.server";
-import { paymentBadge } from "../../lib/orders-page";
+import { paymentBadge, type SelectionBarState } from "../../lib/orders-page";
+import { SelectAllControl } from "./select-all-control";
 import { formatDate, formatMoney, statusLabel } from "../ui";
 
 export const ORDERS_PAGE_CSS = `
@@ -12,6 +13,9 @@ export const ORDERS_PAGE_CSS = `
 .orders-list{border:1px solid #e3e3e3;border-radius:12px;overflow:hidden;background:#fff}
 .orders-head,.orders-row{display:grid;grid-template-columns:36px 110px 1fr 70px 110px 170px;gap:12px;align-items:center;padding:10px 14px}
 .orders-head{font-weight:600;color:#616161;border-bottom:1px solid #e3e3e3;font-size:13px}
+.orders-select-all{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:#1a1a1a;white-space:nowrap}
+.orders-select-all input{width:18px;height:18px;flex:none;cursor:pointer;margin:0}
+.orders-head .orders-select-all{grid-column:1/3}
 .orders-row{border-bottom:1px solid #f0f0f0;cursor:pointer}
 .orders-row:last-child{border-bottom:0}
 .orders-row:hover{background:#f7f7f7}
@@ -19,7 +23,8 @@ export const ORDERS_PAGE_CSS = `
 .orders-sub{color:#616161;font-size:12px}
 .orders-badges{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 @media (max-width:640px){
- .orders-head{display:none}
+ .orders-head{display:flex;align-items:center}
+ .orders-head-col{display:none}
  .orders-row{grid-template-columns:32px 1fr auto;grid-template-areas:"check main total" "check sub payment";row-gap:2px;padding:10px 12px}
  .orders-cell-check{grid-area:check}.orders-cell-main{grid-area:main}.orders-cell-sub{grid-area:sub}
  .orders-cell-total{grid-area:total;text-align:right}.orders-cell-payment{grid-area:payment;text-align:right}
@@ -44,20 +49,25 @@ export function OrderList({
   orders,
   selected,
   onToggle,
+  bar,
+  onSelectAllChange,
 }: {
   orders: OrdersListOrder[];
   selected: Set<string>;
   onToggle: (id: string) => void;
+  /** Select-all state: the header checkbox is always visible, even
+   *  before anything is selected. */
+  bar: SelectionBarState;
+  onSelectAllChange: (checked: boolean) => void;
 }) {
   return (
     <div className="orders-list" role="table" aria-label="Orders">
       <div className="orders-head" role="row">
-        <span aria-hidden="true" />
-        <span>Order</span>
-        <span>Customer</span>
-        <span>Items</span>
-        <span>Total</span>
-        <span>Payment</span>
+        <SelectAllControl bar={bar} onChange={onSelectAllChange} />
+        <span className="orders-head-col">Customer</span>
+        <span className="orders-head-col">Items</span>
+        <span className="orders-head-col">Total</span>
+        <span className="orders-head-col">Payment</span>
       </div>
       {orders.map((order) => {
         const badge = paymentBadge({
