@@ -11,17 +11,30 @@ import db from "../db.server";
 import {
   brandingOptionsForPlan,
   printCss,
+  renderCustomDocument,
   renderInvoice,
   renderPackingSlip,
+  renderPickListPerOrder,
   renderPrintDocument,
 } from "../lib/documents";
+import {
+  CUSTOM_TEMPLATE_VARIABLES,
+  DEFAULT_CUSTOM_TEMPLATE_HTML,
+} from "../lib/custom-template";
 import { effectivePlan } from "../lib/billing.server";
 import {
   ensureShop,
   parseTemplateSettings,
   templateSettingsFromForm,
+  withCustomTemplate,
 } from "../lib/settings.server";
-import type { PaperSize, PrintOrder, TemplateSettings } from "../lib/types";
+import type {
+  CustomTemplates,
+  DocumentType,
+  PaperSize,
+  PrintOrder,
+  TemplateSettings,
+} from "../lib/types";
 import { eventChecked, eventValue } from "../lib/events";
 import { checkedProp } from "../components/ui";
 
@@ -107,9 +120,32 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const shop = await ensureShop(session.shop);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "save");
+  const existing = parseTemplateSettings(shop.templateSettingsJson);
+
+  if (intent === "save-custom" || intent === "reset-custom") {
+    const doc = String(form.get("customDocumentType") ?? "invoice");
+    const documentType: DocumentType = (
+      ["invoice", "packing_slip", "pick_list"].includes(doc) ? doc : "invoice"
+    ) as DocumentType;
+    const settings =
+      intent === "reset-custom"
+        ? withCustomTemplate(existing, documentType, "", false)
+        : withCustomTemplate(
+            existing,
+            documentType,
+            String(form.get("customHtml") ?? ""),
+            form.get("customEnabled") === "on" ||
+              form.get("customEnabled") === "true",
+          );
+    await db.shop.update({
+      where: { id: shop.id },
+      data: { templateSettingsJson: JSON.stringify(settings) },
+    });
+    return { previewHtml: null, saved: true, intent };
+  }
 
   if (intent === "preview") {
-    const settings = templateSettingsFromForm(form);
+    const settings = templateSettingsFromForm(form, existing);
     const html = renderPrintDocument(
       [
         {
@@ -145,7 +181,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           shopId: shop.id,
           name,
           documentType: String(form.get("documentType") ?? "invoice"),
-          settingsJson: JSON.stringify(templateSettingsFromForm(form)),
+          settingsJson: JSON.stringify(templateSettingsFromForm(form, existing)),
         },
       });
     }
@@ -159,7 +195,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return { previewHtml: null, saved: true, intent };
   }
 
-  const settings = templateSettingsFromForm(form);
+  const settings = templateSettingsFromForm(form, existing);
   await db.shop.update({
     where: { id: shop.id },
     data: { templateSettingsJson: JSON.stringify(settings) },
@@ -205,6 +241,10 @@ function savedMessage(intent: string | undefined): string {
       return "Preset saved.";
     case "delete-preset":
       return "Preset deleted.";
+    case "save-custom":
+      return "Custom template saved — new prints will use it when enabled.";
+    case "reset-custom":
+      return "Custom template reset to the built-in design.";
     default:
       return "Template saved — new prints will use these settings.";
   }
@@ -221,6 +261,13 @@ export default function TemplatesPage() {
   const [documentType, setDocumentType] = useState("invoice");
   const [previewPayment, setPreviewPayment] = useState<"cod" | "prepaid">("cod");
   const [previewPaper, setPreviewPaper] = useState<PaperSize>("a4");
+
+  // Advanced custom HTML/Liquid editor (per document type).
+  const [customDoc, setCustomDoc] = useState<DocumentType>("invoice");
+  const [customDrafts, setCustomDrafts] = useState<CustomTemplates>(
+    data.settings.customTemplates,
+  );
+  const customIntentRef = useRef<HTMLInputElement>(null);
 
   // s-button has no name/value form submission, so the intent travels in a
   // hidden input whose DOM value the clicked button sets synchronously
@@ -281,6 +328,35 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
 </body>
 </html>`;
   }, [settings, previewPayment, previewPaper, data.appBranding, data.merchantLogo]);
+
+  const customPreviewHtml = useMemo(() => {
+    const sample: PrintOrder =
+      previewPayment === "cod"
+        ? SAMPLE_ORDER
+        : { ...SAMPLE_ORDER, isCod: false, codAmount: null, financialStatus: "PAID", tags: [] };
+    const draftSettings: TemplateSettings = {
+      ...settings,
+      customTemplates: {
+        ...customDrafts,
+        [customDoc]: { enabled: true, html: customDrafts[customDoc].html },
+      },
+    };
+    const brandingOpts = {
+      showAppBranding: data.appBranding,
+      showMerchantLogo: data.merchantLogo,
+    };
+    const rendered =
+      renderCustomDocument(customDoc, sample, draftSettings, brandingOpts) ??
+      (customDoc === "invoice"
+        ? renderInvoice(sample, settings, brandingOpts)
+        : customDoc === "packing_slip"
+          ? renderPackingSlip(sample, settings, undefined, brandingOpts)
+          : renderPickListPerOrder(sample, settings, brandingOpts));
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour)}
+  body { background: #e8eaee; padding: 18px 12px; }
+  .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: 30px 34px; max-width: 794px; margin: 0 auto; }
+</style></head><body class="paper-${previewPaper}">${rendered}</body></html>`;
+  }, [customDoc, customDrafts, settings, previewPayment, previewPaper, data.appBranding, data.merchantLogo]);
 
   return (
     <s-page heading="Templates" inlineSize="large">
@@ -500,6 +576,162 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
           </s-stack>
         </s-section>
       </s-grid>
+
+      <s-section heading="Advanced — custom HTML / Liquid templates">
+        <s-stack direction="block" gap="base">
+          <s-paragraph>
+            Like Shopify Order Printer: write your own HTML/CSS with
+            Liquid-style variables per document. When enabled, prints use
+            your template instead of the built-in design. Scripts and
+            unsafe code are stripped automatically. If a template breaks,
+            printing falls back to the built-in design.
+          </s-paragraph>
+          <s-grid
+            gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 200px), 1fr))"
+            gap="small-200"
+          >
+            <s-select
+              label="Document"
+              value={customDoc}
+              onChange={(e) => setCustomDoc(eventValue(e) as DocumentType)}
+            >
+              <s-option value="invoice">Invoice</s-option>
+              <s-option value="packing_slip">Packing slip</s-option>
+              <s-option value="pick_list">Pick list</s-option>
+            </s-select>
+            <s-switch
+              label="Use custom template for this document"
+              details="Off = built-in design above."
+              {...checkedProp(customDrafts[customDoc].enabled)}
+              onChange={(e) => {
+                const enabled = eventChecked(e);
+                setCustomDrafts((prev) => ({
+                  ...prev,
+                  [customDoc]: { ...prev[customDoc], enabled },
+                }));
+              }}
+            />
+          </s-grid>
+
+          <Form method="post">
+            <input ref={customIntentRef} type="hidden" name="intent" value="save-custom" />
+            <input type="hidden" name="customDocumentType" value={customDoc} />
+            <input
+              type="hidden"
+              name="customEnabled"
+              value={customDrafts[customDoc].enabled ? "true" : "false"}
+            />
+            <s-stack direction="block" gap="base">
+              <div>
+                <s-text>
+                  <strong>{PRESET_LABELS[customDoc]} template HTML</strong>
+                </s-text>
+                <textarea
+                  id="custom-template-html"
+                  aria-label="Custom template HTML"
+                  name="customHtml"
+                  value={customDrafts[customDoc].html}
+                  placeholder="Load the starter template below, then edit — or paste your own HTML with {{ order.name }} variables."
+                  rows={22}
+                  spellCheck={false}
+                  onChange={(e) => {
+                    const html = e.target.value;
+                    setCustomDrafts((prev) => ({
+                      ...prev,
+                      [customDoc]: { ...prev[customDoc], html },
+                    }));
+                  }}
+                  style={{
+                    width: "100%",
+                    marginTop: 6,
+                    padding: 12,
+                    border: "1px solid #b9bec9",
+                    borderRadius: 8,
+                    fontFamily:
+                      "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+                    fontSize: 13,
+                    lineHeight: 1.5,
+                    boxSizing: "border-box",
+                  }}
+                />
+              </div>
+              <s-stack direction="inline" gap="small-200">
+                <s-button
+                  type="submit"
+                  variant="primary"
+                  onClick={() => { if (customIntentRef.current) customIntentRef.current.value = "save-custom"; }}
+                >
+                  Save custom template
+                </s-button>
+                <s-button
+                  type="button"
+                  onClick={() =>
+                    setCustomDrafts((prev) => ({
+                      ...prev,
+                      [customDoc]: {
+                        enabled: true,
+                        html: DEFAULT_CUSTOM_TEMPLATE_HTML[customDoc],
+                      },
+                    }))
+                  }
+                >
+                  Load starter template
+                </s-button>
+                <s-button
+                  type="submit"
+                  tone="critical"
+                  variant="tertiary"
+                  onClick={() => {
+                    if (customIntentRef.current) customIntentRef.current.value = "reset-custom";
+                    setCustomDrafts((prev) => ({
+                      ...prev,
+                      [customDoc]: { enabled: false, html: "" },
+                    }));
+                  }}
+                >
+                  Reset to built-in design
+                </s-button>
+              </s-stack>
+            </s-stack>
+          </Form>
+
+          <s-grid
+            gridTemplateColumns="repeat(auto-fit, minmax(min(100%, 380px), 1fr))"
+            gap="base"
+            alignItems="start"
+          >
+            <s-stack direction="block" gap="small-200">
+              <s-heading>Variable reference</s-heading>
+              {CUSTOM_TEMPLATE_VARIABLES.map((v) => (
+                <s-paragraph key={v.token}>
+                  <code>{v.token}</code>
+                  <br />
+                  <s-text color="subdued">{v.description}</s-text>
+                </s-paragraph>
+              ))}
+              <s-paragraph color="subdued">
+                Conditionals: {"{% if order.cod %}…{% else %}…{% endif %}"}{" "}
+                and {"{% unless order.cod %}…{% endunless %}"}. Filters:{" "}
+                {"| money"}, {"| date"}, {"| upcase"}, {"| default: \"text\""}.
+              </s-paragraph>
+            </s-stack>
+            <s-stack direction="block" gap="small-200">
+              <s-heading>Custom preview — {PRESET_LABELS[customDoc]}</s-heading>
+              <iframe
+                title="Custom template live preview"
+                srcDoc={customPreviewHtml}
+                style={{
+                  width: "100%",
+                  height: 640,
+                  border: "1px solid #d4d7dd",
+                  borderRadius: 12,
+                  background: "#e8eaee",
+                }}
+              />
+            </s-stack>
+          </s-grid>
+        </s-stack>
+      </s-section>
     </s-page>
   );
 }

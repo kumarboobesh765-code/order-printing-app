@@ -1,5 +1,12 @@
 import db from "../db.server";
-import { DEFAULT_TEMPLATE_SETTINGS, type TemplateSettings } from "./types";
+import {
+  DEFAULT_CUSTOM_TEMPLATES,
+  DEFAULT_TEMPLATE_SETTINGS,
+  type CustomTemplates,
+  type DocumentType,
+  type TemplateSettings,
+} from "./types";
+import { sanitizeCustomHtml } from "./custom-template";
 
 export async function ensureShop(shopDomain: string) {
   return db.shop.upsert({
@@ -12,16 +19,36 @@ export async function ensureShop(shopDomain: string) {
 export function parseTemplateSettings(json: string | null): TemplateSettings {
   if (!json) return { ...DEFAULT_TEMPLATE_SETTINGS };
   try {
-    return { ...DEFAULT_TEMPLATE_SETTINGS, ...JSON.parse(json) };
+    const parsed = JSON.parse(json);
+    const custom = (parsed.customTemplates ?? {}) as Partial<CustomTemplates>;
+    const customTemplates = { ...DEFAULT_CUSTOM_TEMPLATES };
+    for (const doc of Object.keys(customTemplates) as DocumentType[]) {
+      const entry = custom[doc];
+      if (entry && typeof entry === "object") {
+        customTemplates[doc] = {
+          enabled: entry.enabled === true,
+          html: typeof entry.html === "string" ? entry.html : "",
+        };
+      }
+    }
+    return { ...DEFAULT_TEMPLATE_SETTINGS, ...parsed, customTemplates };
   } catch {
     return { ...DEFAULT_TEMPLATE_SETTINGS };
   }
 }
 
-export function templateSettingsFromForm(form: FormData): TemplateSettings {
+export function templateSettingsFromForm(
+  form: FormData,
+  existing?: TemplateSettings,
+): TemplateSettings {
   const str = (key: string) => String(form.get(key) ?? "").trim();
   const bool = (key: string) => form.get(key) === "on" || form.get(key) === "true";
   return {
+    // No-code form doesn't carry custom HTML — preserve what's saved
+    // (advanced editor saves via its own intent) so saving settings
+    // never wipes merchant templates.
+    customTemplates:
+      existing?.customTemplates ?? DEFAULT_TEMPLATE_SETTINGS.customTemplates,
     logoUrl: str("logoUrl"),
     storeName: str("storeName"),
     storeAddress: str("storeAddress"),
@@ -48,4 +75,21 @@ export async function getMonthlyUsage(shopId: string): Promise<number> {
     _sum: { orderCount: true },
   });
   return agg._sum.orderCount ?? 0;
+}
+
+/** Merge one custom template (advanced editor) into existing settings.
+ *  HTML is sanitized on save as well as on render. */
+export function withCustomTemplate(
+  existing: TemplateSettings,
+  documentType: DocumentType,
+  html: string,
+  enabled: boolean,
+): TemplateSettings {
+  return {
+    ...existing,
+    customTemplates: {
+      ...existing.customTemplates,
+      [documentType]: { enabled, html: sanitizeCustomHtml(html) },
+    },
+  };
 }

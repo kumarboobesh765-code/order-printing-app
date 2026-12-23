@@ -63,7 +63,24 @@ export interface PrintOrder {
   total: string;
 }
 
+/** Merchant-authored HTML/Liquid-style template for one document type
+ *  (like Shopify Order Printer). Stored inside templateSettingsJson —
+ *  no DB migration. Empty html / enabled=false = built-in design. */
+export interface CustomTemplate {
+  enabled: boolean;
+  html: string;
+}
+
+export type CustomTemplates = Record<DocumentType, CustomTemplate>;
+
+export const DEFAULT_CUSTOM_TEMPLATES: CustomTemplates = {
+  invoice: { enabled: false, html: "" },
+  packing_slip: { enabled: false, html: "" },
+  pick_list: { enabled: false, html: "" },
+};
+
 export interface TemplateSettings {
+  customTemplates: CustomTemplates;
   logoUrl: string;
   storeName: string;
   storeAddress: string;
@@ -78,6 +95,11 @@ export interface TemplateSettings {
 }
 
 export const DEFAULT_TEMPLATE_SETTINGS: TemplateSettings = {
+  customTemplates: {
+    invoice: { enabled: false, html: "" },
+    packing_slip: { enabled: false, html: "" },
+    pick_list: { enabled: false, html: "" },
+  },
   logoUrl: "",
   storeName: "",
   storeAddress: "",

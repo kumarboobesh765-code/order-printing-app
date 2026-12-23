@@ -7,6 +7,10 @@
 import Code128Encoder from "code-128-encoder";
 import QRCode from "qrcode";
 import { branding } from "../config/branding.ts";
+import {
+  renderCustomTemplate,
+  type TemplateContext,
+} from "./custom-template.ts";
 import type {
   DocumentType,
   PaperSize,
@@ -354,11 +358,125 @@ export function invoiceTotals(order: PrintOrder): InvoiceTotalRow[] {
   return rows;
 }
 
+/** Liquid-style context for merchant custom templates. */
+export function customTemplateContext(
+  order: PrintOrder,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+  extra: TemplateContext = {},
+  items: PrintLineItem[] = order.items,
+): TemplateContext {
+  const addressHtml = (lines: string[]) =>
+    lines.map((l) => escapeHtml(l)).join("<br />");
+  return {
+    shop: {
+      name: settings.storeName || "Store",
+      address: settings.storeAddress,
+      tax_number: settings.taxNumber,
+      logo_url:
+        brandingOpts.showMerchantLogo === false ? "" : settings.logoUrl,
+      footer_text: settings.footerText,
+      accent_colour: settings.accentColour,
+    },
+    order: {
+      id: order.id,
+      name: order.name,
+      created_at: order.createdAt,
+      date: formatDocDate(order.createdAt),
+      total: order.total,
+      subtotal: order.subtotal,
+      shipping: order.totalShipping,
+      tax: order.totalTax,
+      taxes_included: order.taxesIncluded,
+      discounts: order.totalDiscounts,
+      currency: order.currency,
+      cod: order.isCod,
+      cod_amount: order.codAmount ?? order.total,
+      financial_status: order.financialStatus,
+      fulfilment_status: order.fulfilmentStatus,
+      note: order.note ?? "",
+      courier: order.courier ?? "",
+      tags: order.tags.join(", "),
+      line_items: items.map((item) => ({
+        title: item.title,
+        variant_title: item.variantTitle ?? "",
+        sku: item.sku ?? "",
+        quantity: item.quantity,
+        price: item.unitPrice,
+        unit_price: item.unitPrice,
+        line_total: item.lineTotal,
+        total: item.lineTotal,
+      })),
+    },
+    customer: {
+      name: order.customerName ?? order.shippingAddress[0] ?? "",
+      email: order.email ?? "",
+    },
+    shipping_address: order.shippingAddress.join("\n"),
+    billing_address: order.billingAddress.join("\n"),
+    shipping_address_html: addressHtml(order.shippingAddress),
+    billing_address_html: addressHtml(
+      order.billingAddress.length ? order.billingAddress : order.shippingAddress,
+    ),
+    barcode: settings.showBarcode ? barcodeSvg(order.name) : "",
+    qr_code: settings.showBarcode ? qrSvg(order.id) : "",
+    orders_count: 1,
+    total_units: items.reduce((sum, i) => sum + i.quantity, 0),
+    cod_count: order.isCod ? 1 : 0,
+    pick_lines: items.map((item) => ({
+      sku: item.sku ?? "—",
+      title: item.title,
+      variant_title: item.variantTitle ?? "",
+      quantity: item.quantity,
+      order_count: 1,
+    })),
+    ...extra,
+  };
+}
+
+/**
+ * Render the merchant's custom template for a document type, or null to
+ * fall back to the built-in design (disabled, empty, render error, or
+ * empty output — a broken custom template must never blank a print run).
+ * Free-plan app branding is appended even for custom templates.
+ */
+export function renderCustomDocument(
+  documentType: DocumentType,
+  order: PrintOrder,
+  settings: TemplateSettings,
+  brandingOpts: DocumentBrandingOptions = {},
+  extra: TemplateContext = {},
+  items?: PrintLineItem[],
+): string | null {
+  const custom = settings.customTemplates?.[documentType];
+  if (!custom?.enabled || !custom.html.trim()) return null;
+  try {
+    const html = renderCustomTemplate(
+      custom.html,
+      customTemplateContext(order, settings, brandingOpts, extra, items),
+    ).trim();
+    if (!html) return null;
+    const brandingFooter =
+      brandingOpts.showAppBranding !== false
+        ? `<div class="printed-with" style="text-align:center;color:#8a909c;font-size:0.8em;margin-top:12px">Printed with ${escapeHtml(branding.appName)} · Order ${escapeHtml(order.name)}</div>`
+        : "";
+    return `<section class="doc doc-custom doc-${documentType}">${html}${brandingFooter}</section>`;
+  } catch (error) {
+    console.error(
+      `Custom ${documentType} template failed, using built-in design:`,
+      error,
+    );
+    return null;
+  }
+}
+
 export function renderInvoice(
   order: PrintOrder,
   settings: TemplateSettings,
   brandingOpts: DocumentBrandingOptions = {},
 ): string {
+  const custom = renderCustomDocument("invoice", order, settings, brandingOpts);
+  if (custom) return custom;
   const totals = invoiceTotals(order);
   return `<section class="doc doc-invoice">
     ${docHeader(settings.taxNumber ? "Tax Invoice" : "Invoice", order, settings, "", brandingOpts)}
@@ -394,6 +512,12 @@ export function renderPackingSlip(
     : undefined;
   const items = fulfilment ? fulfilment.items : order.items;
   const totalUnits = items.reduce((sum, i) => sum + i.quantity, 0);
+  const custom = renderCustomDocument(
+    "packing_slip", order, settings, brandingOpts,
+    { fulfilment: fulfilment ? { tracking_company: fulfilment.trackingCompany ?? "", tracking_number: fulfilment.trackingNumber ?? "", status: fulfilment.status } : null },
+    items,
+  );
+  if (custom) return custom;
   const subtitle = fulfilment
     ? `Partial shipment${fulfilment.trackingCompany ? ` · ${fulfilment.trackingCompany}` : ""}${fulfilment.trackingNumber ? ` · ${fulfilment.trackingNumber}` : ""}`
     : order.courier
@@ -418,6 +542,8 @@ export function renderPickListPerOrder(
 ): string {
   const slipSettings = { ...settings, showPrices: false };
   const totalUnits = order.items.reduce((sum, i) => sum + i.quantity, 0);
+  const custom = renderCustomDocument("pick_list", order, settings, brandingOpts);
+  if (custom) return custom;
   return `<section class="doc doc-pick-list">
     ${docHeader("Pick List", order, settings, order.courier ? `Courier: ${order.courier}` : "", brandingOpts)}
     ${paymentBanner(order, settings)}
@@ -437,6 +563,19 @@ export function renderPickListConsolidated(
   const lines = consolidatePickList(orders);
   const totalUnits = lines.reduce((sum, l) => sum + l.totalQuantity, 0);
   const codCount = orders.filter((o) => o.isCod).length;
+  if (orders.length > 0) {
+    const custom = renderCustomDocument(
+      "pick_list", orders[0], settings, brandingOpts,
+      {
+        orders_count: orders.length,
+        total_units: totalUnits,
+        cod_count: codCount,
+        pick_lines: lines.map((l) => ({ sku: l.sku, title: l.title, variant_title: l.variantTitle ?? "", quantity: l.totalQuantity, order_count: l.orderCount })),
+        order: { ...(customTemplateContext(orders[0], settings, brandingOpts).order as object), name: `${orders.length} orders`, cod: codCount > 0, cod_amount: orders.filter(o=>o.isCod).reduce((sum,o)=>sum+Number(o.codAmount ?? o.total),0).toFixed(2), line_items: lines.map((l) => ({ title: l.title, variant_title: l.variantTitle ?? "", sku: l.sku, quantity: l.totalQuantity, price: "", unit_price: "", line_total: "", total: "" })) },
+      },
+    );
+    if (custom) return custom;
+  }
   const rows = lines
     .map(
       (line) => `<tr>

@@ -14,6 +14,11 @@ import {
   sortOrders,
 } from "../app/lib/documents.ts";
 import { DEFAULT_TEMPLATE_SETTINGS } from "../app/lib/types.ts";
+import {
+  DEFAULT_CUSTOM_TEMPLATE_HTML,
+  renderCustomTemplate,
+  sanitizeCustomHtml,
+} from "../app/lib/custom-template.ts";
 import { isCodOrder, mapLineItem } from "../app/lib/orders.server.ts";
 
 const settings = {
@@ -412,3 +417,100 @@ assert.ok(freeBatch.every((d) => d.html.includes("Printed with")), "Free brandin
 const proBatch = renderBatchDocuments([codOrder], options, logoSettings, brandingOptionsForPlan(planByHandle("pro")));
 assert.ok(proBatch.every((d) => !d.html.includes("Printed with")), "Pro branding on no document");
 console.log("pricing/branding/legacy-mapping assertions passed");
+
+// --- Custom HTML/Liquid templates ---
+const customSettings = {
+  ...settings,
+  customTemplates: {
+    invoice: {
+      enabled: true,
+      html: `<h1>{{ shop.name }} invoice {{ order.name }}</h1>
+        <p>{{ customer.name }} — {{ order.total | money }}</p>
+        {% if order.cod %}<div>COD collect {{ order.cod_amount | money }}</div>{% else %}<div>PREPAID</div>{% endif %}
+        <ul>{% for item in order.line_items %}<li>{{ item.title }} ({{ item.sku }}) x{{ item.quantity }} @ {{ item.price | money }} = {{ item.line_total | money }}</li>{% endfor %}</ul>
+        {{ shipping_address_html }}{{ barcode }}`,
+    },
+    packing_slip: { enabled: false, html: "<p>SHOULD NOT PRINT</p>" },
+    pick_list: { enabled: true, html: DEFAULT_CUSTOM_TEMPLATE_HTML.pick_list },
+  },
+};
+const customInvoice = renderInvoice(codOrder, customSettings);
+assert.ok(customInvoice.includes("Test Store invoice #1001"), "custom vars render");
+assert.ok(customInvoice.includes("Asha"), "customer.name renders");
+assert.ok(customInvoice.includes("COD collect"), "if order.cod true branch");
+assert.ok(customInvoice.includes("T-Shirt (TEE-M) x2"), "line_items loop");
+assert.ok(customInvoice.includes("Tote (TOTE-1) x1"), "loop second item");
+assert.ok(!customInvoice.includes("{{"), "no raw placeholders left");
+assert.ok(customInvoice.includes("<svg"), "barcode SVG injected");
+const customPrepaid = renderInvoice(prepaidOrder, customSettings);
+assert.ok(customPrepaid.includes("PREPAID"), "if/else false branch");
+assert.ok(!customPrepaid.includes("COD collect"), "cod branch hidden for prepaid");
+// Disabled custom template -> built-in design
+const builtinSlip = renderPackingSlip(codOrder, customSettings);
+assert.ok(!builtinSlip.includes("SHOULD NOT PRINT"), "disabled custom ignored");
+assert.ok(builtinSlip.includes("Packing Slip"), "built-in slip fallback");
+// Broken custom template -> built-in fallback, never blank
+const brokenSettings = {
+  ...settings,
+  customTemplates: {
+    ...customSettings.customTemplates,
+    invoice: { enabled: true, html: "{% if order.cod %}oops no endif" },
+  },
+};
+assert.ok(renderInvoice(codOrder, brokenSettings).includes("Tax Invoice"), "broken template falls back");
+// Consolidated pick list custom template with pick_lines
+const customPick = renderBatchDocuments([codOrder, prepaidOrder], options, customSettings);
+assert.ok(customPick[0].html.includes("Pick List"), "custom consolidated pick list");
+assert.ok(customPick[0].html.includes("TEE-M"), "pick_lines sku");
+assert.ok(customPick[0].html.includes("2 orders"), "orders_count in pick list");
+// Starter templates render for every document type
+for (const doc of ["invoice", "packing_slip", "pick_list"]) {
+  const starterSettings = {
+    ...settings,
+    customTemplates: {
+      invoice: { enabled: false, html: "" },
+      packing_slip: { enabled: false, html: "" },
+      pick_list: { enabled: false, html: "" },
+      [doc]: { enabled: true, html: DEFAULT_CUSTOM_TEMPLATE_HTML[doc] },
+    },
+  };
+  const html =
+    doc === "invoice"
+      ? renderInvoice(codOrder, starterSettings)
+      : doc === "packing_slip"
+        ? renderPackingSlip(codOrder, starterSettings)
+        : renderPickListPerOrder(codOrder, starterSettings);
+  assert.ok(html.length > 200 && !html.includes("{{"), `starter ${doc} renders clean`);
+}
+// Sanitization: scripts, handlers, javascript: URLs stripped; CSS kept
+const dirty = `<style>.x{color:red}@import "evil.css";</style>
+  <script>alert(1)</script><iframe src="https://evil.example"></iframe>
+  <div class="x" onclick="alert(2)" onmouseover='alert(3)'>Hi</div>
+  <a href="javascript:alert(4)">click</a>
+  <a href="JaVaScRiPt:alert(5)">click2</a>
+  <img src="x" onerror="alert(6)" />
+  <a href="https://example.com">safe</a>`;
+const clean = sanitizeCustomHtml(dirty);
+assert.ok(!clean.includes("<script"), "script tag stripped");
+assert.ok(!clean.includes("<iframe"), "iframe stripped");
+assert.ok(!/onclick|onmouseover|onerror/i.test(clean), "event handlers stripped");
+assert.ok(!/javascript:/i.test(clean), "javascript: URLs stripped");
+assert.ok(!clean.includes("@import"), "css @import stripped");
+assert.ok(clean.includes("color:red"), "plain CSS kept");
+assert.ok(clean.includes("https://example.com"), "safe links kept");
+const dirtyRendered = renderInvoice(codOrder, {
+  ...settings,
+  customTemplates: {
+    ...customSettings.customTemplates,
+    invoice: { enabled: true, html: dirty + "<p>{{ order.name }}</p>" },
+  },
+});
+assert.ok(!dirtyRendered.includes("alert("), "rendered custom doc has no payloads");
+assert.ok(dirtyRendered.includes("#1001"), "vars still render after sanitize");
+// Variable values are escaped (order note XSS via custom template)
+const noteRendered = renderCustomTemplate("<p>{{ order.note }}</p>", {
+  order: { note: "<script>alert(9)</script>" },
+});
+assert.ok(!noteRendered.includes("<script>"), "variable values escaped");
+assert.ok(noteRendered.includes("&lt;script&gt;"), "escaped note shown as text");
+console.log("custom template assertions passed");
