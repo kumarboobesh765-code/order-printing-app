@@ -28,12 +28,6 @@ export function loadingProp(
   return loading ? { loading: true } : {};
 }
 
-export function indeterminateProp(
-  indeterminate: boolean,
-): { indeterminate: true } | Record<string, never> {
-  return indeterminate ? { indeterminate: true } : {};
-}
-
 /** Read value/checked off a Polaris form-control event (null-safe,
  *  capture synchronously — see lib/events.ts). */
 export { eventChecked, eventValue } from "../lib/events";
@@ -100,16 +94,6 @@ export function documentListLabel(documentTypes: string): string {
 export function statusLabel(status: string): string {
   const words = status.toLowerCase().replace(/_/g, " ");
   return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
-export function fulfilmentTone(
-  status: string,
-): "success" | "warning" | "info" | "neutral" {
-  const s = status.toUpperCase();
-  if (s === "FULFILLED") return "success";
-  if (s.includes("PARTIAL")) return "warning";
-  if (s === "UNFULFILLED") return "info";
-  return "neutral";
 }
 
 /** Usage meter + caption for a plan limit (null limit = unlimited). */
@@ -231,17 +215,3 @@ export function ActionCard({
   );
 }
 
-/** Loading placeholder rows (skeleton shimmer). */
-export function SkeletonRows({ rows = 3 }: { rows?: number }) {
-  return (
-    <div aria-hidden="true" style={{ display: "grid", gap: 10 }}>
-      {Array.from({ length: rows }).map((_, i) => (
-        <div
-          key={i}
-          className="ui-skeleton"
-          style={{ width: `${92 - i * 14}%` }}
-        />
-      ))}
-    </div>
-  );
-}

@@ -50,14 +50,6 @@ export const TEMPLATE_GROUP_ORDER: DocumentType[] = [
   "credit_note",
 ];
 
-/** Per-order document order in a collated batch. */
-export const DOCUMENT_PRINT_ORDER: DocumentType[] = [
-  "pick_list",
-  "packing_slip",
-  "invoice",
-  "credit_note",
-];
-
 export interface PrintableTemplate {
   id: string;
   name: string;
@@ -607,20 +599,6 @@ export function resolveTemplateSelection(
   };
 }
 
-/** Parse a template id's document type when it is a well-formed
- *  built-in id; null for custom/malformed ids. */
-export function documentTypeOfTemplateId(id: string): DocumentType | null {
-  const parts = String(id ?? "").split(":");
-  if (
-    parts.length === 3 &&
-    parts[0] === "builtin" &&
-    isDocumentType(parts[1]) &&
-    isDesignThemeId(parts[2])
-  ) {
-    return parts[1];
-  }
-  return null;
-}
 
 /**
  * Deterministic CSS scope class for one template id, so each document's

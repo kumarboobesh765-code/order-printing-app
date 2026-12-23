@@ -13,9 +13,7 @@ import {
 } from "./custom-template.ts";
 import { scopeStyleBlocks } from "./css-scope.ts";
 import { SAMPLE_ORDER } from "./sample-order.ts";
-import {
-  DOCUMENT_LABELS,
-  defaultTemplateForDocument,
+import {  defaultTemplateForDocument,
   resolvePrintableTemplateForPreview,
   resolvePrintableTemplates,
   templateScopeClass,
@@ -125,9 +123,6 @@ export function qrSvg(value: string, size = 72): string {
   }
   return `<svg class="qr" viewBox="0 0 ${total} ${total}" width="${size}" height="${size}" role="img" aria-label="Order QR code" fill="#111" shape-rendering="crispEdges"><rect x="0" y="0" width="${total}" height="${total}" fill="#fff"/>${rects}</svg>`;
 }
-
-/** Back-compat alias (Phase 1 placeholder name). */
-export const qrPlaceholderSvg = qrSvg;
 
 export function sortOrders(orders: PrintOrder[], sortBy: SortBy): PrintOrder[] {
   const sorted = [...orders];
@@ -1325,13 +1320,3 @@ ${documents.map((d) => d.html).join("\n")}
   return { html, error: null, templateName: template.name };
 }
 
-/** Merchant-facing preview heading, e.g. "Preview — Festive invoice (Invoice)". */
-export function templatePreviewHeading(
-  settings: TemplateSettings,
-  templateId: string,
-): string | null {
-  const template = resolvePrintableTemplateForPreview(settings, templateId);
-  return template
-    ? `Preview — ${template.name} (${DOCUMENT_LABELS[template.documentType]})`
-    : null;
-}

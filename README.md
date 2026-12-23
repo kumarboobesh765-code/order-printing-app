@@ -19,7 +19,10 @@ printing, bulk ZIP export, custom invoice numbering, Shopify Billing
 with print confirmation + optional silent printing, optional auto-email
 invoices, a public landing page (`/`) and draft privacy page
 (`/privacy`), a light orders-list GraphQL query (full details only at
-print/export/station time), and CI on every push/PR.
+print/export/station time). A CI workflow
+(`.github/workflows/ci.yml`) is in the repo; it starts running once
+the workflow file is on GitHub (push needs workflow permission —
+see `docs/PROGRESS.md`).
 
 ## Cloud staging (preferred — no local server)
 
@@ -103,10 +106,12 @@ npm run lint
 npm run typecheck
 ```
 
-CI (`.github/workflows/ci.yml`) runs the same four checks on every push
-and pull request: `npm ci`, `prisma generate` (placeholder
-`DATABASE_URL`, no database contacted), lint, typecheck, smoke, build.
-Keep CI green before pushing to `main` — Render auto-deploys `main`.
+CI (`.github/workflows/ci.yml`) is set up to run the same four checks
+on every push and pull request: `npm ci`, `prisma generate`
+(placeholder `DATABASE_URL`, no database contacted), lint, typecheck,
+smoke, build. Until the workflow file is on GitHub and its first run
+is green, run the four checks locally before pushing to `main` —
+Render auto-deploys `main`.
 
 ## Structure
 

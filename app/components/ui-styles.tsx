@@ -64,13 +64,8 @@ const UI_CSS = `
   .ui-row-card { background:#ffffff; border:1px solid #e3e3e3;
     border-radius:12px; padding:13px 15px;
     box-shadow:0 1px 0 rgba(0,0,0,.05); }
-  .ui-skeleton { border-radius:8px; min-height:16px;
-    background:linear-gradient(90deg,#e3e3e3 25%,#f1f1f1 50%,#e3e3e3 75%);
-    background-size:200% 100%; animation:ui-shimmer 1.4s infinite; }
-  @keyframes ui-shimmer { to { background-position:-200% 0; } }
   @media (prefers-reduced-motion: reduce) {
     .ui-action-card { transition:none; }
-    .ui-skeleton { animation:none; }
   }
 `;
 

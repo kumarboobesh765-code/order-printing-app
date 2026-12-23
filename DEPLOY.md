@@ -8,9 +8,10 @@ This covers the finished phases 1–4 build: bulk/collated printing,
 Free/Basic plans (Pro is a hidden legacy tier — only shops already on
 Pro see it), auto-print station with print confirmation + optional
 silent printing, reprints on every plan, public landing (`/`) and
-draft privacy page (`/privacy`). Before pushing to `main`, CI
-(`.github/workflows/ci.yml`: lint, typecheck, smoke, build) must be
-green — Render auto-deploys whatever lands on `main`.
+draft privacy page (`/privacy`). Before pushing to `main`, the checks
+(lint, typecheck, smoke, build — CI in `.github/workflows/ci.yml`
+once the workflow is on GitHub, otherwise locally) must be green —
+Render auto-deploys whatever lands on `main`.
 
 You (Ajith) do the account signups and paste the secrets yourself —
 never paste `SHOPIFY_API_SECRET` or the database password into chat.
@@ -57,8 +58,11 @@ Service → **Environment** → add/verify:
 | `EMAIL_FROM` | optional | invoice-email From address (Resend-verified domain) |
 | `CRON_SECRET` | optional | Bearer secret for `GET /cron/email-retry`; endpoint disabled until set |
 
-Dev-only, never on Render: `DEV_PLAN_OVERRIDE=basic|pro` forces a plan
-for local testing (ignored when `BILLING_TEST=false`). Full env-var
+Dev-only: `DEV_PLAN_OVERRIDE=basic|pro` forces a plan for testing
+(ignored when `BILLING_TEST=false`). It is temporarily set on the
+Render staging service until real billing can be tested (public
+distribution pending); remove it before launch and never set it on a
+production service. Full env-var
 table: README "Environment variables".
 
 Save. The first deploy builds the Docker image, runs
@@ -104,8 +108,8 @@ First build takes ~3–6 minutes.
 1. Open https://admin.shopify.com/store/order-printing-dev → Apps →
    **Order Printing Dev**. If it asks to install/update, accept.
 2. First load may take ~30–60s (free tier waking up). Then:
-   - The single Shopify admin menu (`s-app-nav`) shows Home / Orders
-     queue / Templates / Print history / Print station / Plans /
+   - The single Shopify admin menu (`s-app-nav`) shows Home / Orders /
+     Templates / Print history / Print station / Plans /
      Settings — no second in-app sidebar. Plans offers Free and Basic
      only (Pro is hidden legacy, shown only if the shop is already on
      it).

@@ -1,0 +1,145 @@
+# Progress — order-printing-app
+
+Updated: 2026-12-23 (Phase 0, approved by Ajith; 20 test orders to be
+created on the dev store as the Phase 0 confirmation gate).
+
+Product promise: "New order in, correct document out, with as little
+work as possible." India first (COD, GST), works for any country.
+Compete on: automatic printing/documents, easy templates without
+code, correct GST invoices/credit notes, real PDFs, clear
+history/retries/errors. Shopify admin free printing is the baseline.
+
+## Current phase
+
+**Phase 0 — make the current app stable.** No Phase 1 work until
+Ajith confirms 20 orders on the development store and says so.
+
+Done so far in Phase 0:
+- Dead code removed (unused exports + skeleton CSS only; no tables
+  dropped, `TemplatePreset` is still used by the Templates page and
+  `ExportButton` is still used by Orders — both kept).
+- README/DEPLOY stale claims fixed (CI status, "Orders queue" name,
+  `DEV_PLAN_OVERRIDE` staging note).
+- This file created.
+
+Still open in Phase 0:
+- Confirm the latest pushed commit is Live on Render.
+- Get `.github/workflows/ci.yml` onto GitHub (push needs workflow
+  permission — Ajith approval/manual add) and first CI run green:
+  `npm ci` -> `prisma generate` -> lint -> typecheck (zero) ->
+  smoke -> build.
+- Live flow checklist with 20 dev-store orders: print 1 and 20,
+  several templates in one print, cancelled print, blocked print,
+  reload during automatic printing, duplicate webhook,
+  uninstall/reinstall. (50/250-order prints not yet live-tested;
+  dev store had 4 orders.)
+- Ajith confirms the 20 orders -> Phase 0 done.
+
+## What exists (verified against code 2026-12-23)
+
+React Router 7 + TypeScript + Polaris web components + App Bridge,
+Prisma/PostgreSQL (Neon), Docker on Render free tier. Menu: Home /
+Orders / Templates / Print history / Print station / Plans /
+Settings (single `s-app-nav`, no in-app sidebar). Orders opens on
+All (All / To print / COD to print / Printed), search, 50 + Load
+more, Printed badge, top-bar selection, print dialog choosing
+templates shown in Settings. Documents: invoice, packing slip,
+pick list (per-order + combined), credit note; 5 built-in designs,
+custom HTML/Liquid-style editor (nested if/for parser, no JS),
+named template library, per-document scoped CSS, 9 paper sizes,
+Code128 barcode + QR, custom invoice numbering (stable per order,
+drafts never numbered), ZIP export of HTML files (no real PDFs
+yet), print history + reprints on every plan (history-verified).
+Auto-print: `orders/create` webhook -> `AutoPrintJob` -> Print
+station, atomic claim with station token, `awaiting_confirmation`
+Yes/No after the dialog (afterprint is not proof), optional silent
+printing for Chrome `--kiosk-printing`, retries with Retry button.
+Auto-email invoices via Resend (optional; off without key, retry
+backoff, idempotency header, customer email cleared after send).
+Draft orders page exists but `read_draft_orders` scope is not yet
+released (banner shown). Billing: Free $0 (50 orders/mo hard stop,
+auto-print included, branding) / Basic $6.99 unlimited; Pro $14.99
+hidden legacy tier (handle + `growth` mapping kept). Landing page
+and draft `/privacy` exist; support email from `SUPPORT_EMAIL` env.
+
+## Decisions (settled — explain and wait before changing)
+
+- Keep React Router; no Express/Tailwind/separate frontend. Polaris
+  web components + Shopify admin styling.
+- GraphQL Admin API only; orders read live, no customer/order/
+  product cache tables. Keep PostgreSQL + Prisma; no Supabase.
+- Background jobs (Phase 1): PostgreSQL queue (e.g. pg-boss), no
+  Redis until measured load requires it.
+- PDF (Phase 1): existing HTML templates via headless Chromium in a
+  separate worker, never in a web request. Private S3-compatible
+  storage behind one small interface.
+- One rendering path for preview/print/PDF/email. Templates never
+  run JS/server code; propose a sandboxed Liquid library before
+  replacing the current parser.
+- Every new paid service listed with current monthly price and
+  approved by Ajith before use. No upfront investment where
+  possible; surface unavoidable costs first.
+- Honesty: no button/plan feature that does not work, no "coming
+  soon" in paid plans, never claim printed because a window opened,
+  never claim tested when not.
+- Safety: scope every query/file to the shop from the session;
+  verify webhooks; idempotent event handling; validate input;
+  escape order data; minimal customer data; new permission only in
+  the phase that uses it; never edit old migrations; never delete
+  merchant data without asking.
+- Money: decimal-safe arithmetic, Shopify totals are truth, rows
+  must add up or warn visibly, always the order's own currency.
+- Target menu (later phases): Home / Orders / Documents /
+  Templates / Automations / Plans / Settings. Print history moves
+  into Documents; Help in Settings.
+- Merchant outreach/interviews cancelled 2026-12-21 — do not revive
+  without re-authorisation.
+- Delivery via private GitHub repo + Render auto-deploy; no zips;
+  secrets never in chat.
+
+## Known problems / blockers
+
+- Typecheck is not zero in the build VM: 7 errors, all stale Prisma
+  client (`templateId`/`templateName`/`items` in history/print)
+  because `prisma generate` engine download is network-blocked
+  there (ECONNRESET). Render/CI generate the client; zero must be
+  proven by the first green CI run.
+- `npm ci` full run is network-blocked in the VM
+  (`--ignore-scripts` passed, 828 packages); Dockerfile uses
+  `npm ci` and Render deploys have proven it there.
+- `npm audit --omit=dev` is policy-blocked in the VM; only major
+  dependency updates remain (Prisma 7, React Router 8, React 19,
+  Vite 8, TS 7) — not taken. Run audit on a normal network/CI.
+- Real billing untested: identity verification -> public
+  distribution pending (Ajith), `DEV_PLAN_OVERRIDE` still set on
+  Render staging — remove after the real billing test, before
+  launch. `BILLING_TEST=false` only at launch.
+- `read_draft_orders`: needs new Dev Dashboard app version + Render
+  `SCOPES` sync + re-approval. 16 data-protection questions still
+  unanswered for public submission.
+- Render free tier sleeps (~15 min idle, 30-60s wake) and cannot
+  run a worker + Chromium. Phase 1 needs a paid worker service
+  (~$7/mo starting, Chromium likely a larger instance) + storage —
+  exact current prices to Ajith for approval before building.
+- Browser printing cannot confirm paper printed; silent mode cannot
+  detect a paper jam. Real printer/kiosk behaviour untested.
+- 250-order browser print may be slow/memory-heavy; Phase 1
+  background PDF is the real fix.
+
+## Checks (2026-12-23, Phase 0 cleanup)
+
+- `npm run lint` — pass (exit 0)
+- `npm run test:smoke` — pass (exit 0, all assertion sections)
+- `npm run build` — pass (exit 0)
+- `npm run typecheck` — 7 stale-Prisma-client errors (see above);
+  no new errors from Phase 0 changes
+- `npx prisma generate` — fails in VM (ECONNRESET, network-blocked)
+- `npm ci` — not re-run in VM (network-blocked; proven on Render)
+
+## Next task
+
+Phase 0 live verification: confirm latest deploy Live, create 20
+test orders on `order-printing-dev.myshopify.com`, run the flow
+checklist above, get CI on GitHub and green. Then stop and wait
+for Ajith's Phase 0 confirmation before planning Phase 1 (real
+PDFs + background jobs, with paid-service prices for approval).

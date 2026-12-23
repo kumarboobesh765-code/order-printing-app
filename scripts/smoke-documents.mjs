@@ -894,7 +894,7 @@ const uiStyles = readFileSync(
   new URL("../app/components/ui-styles.tsx", import.meta.url),
   "utf8",
 );
-for (const cls of [".ui-hero", ".ui-plan-card", ".ui-action-card", ".ui-intro", ".ui-skeleton"]) {
+for (const cls of [".ui-hero", ".ui-plan-card", ".ui-action-card", ".ui-intro"]) {
   assert.ok(uiStyles.includes(cls), `shared ${cls} styles kept`);
 }
 assert.ok(uiStyles.includes("background: #f1f1f1"), "Shopify-admin-like page background");
