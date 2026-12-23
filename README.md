@@ -142,7 +142,8 @@ Render auto-deploys `main`.
 - `app/routes/app.templates.tsx` — 3-step setup: free design gallery
   (Classic / Modern Minimal / Bold Header / Compact Thermal / Elegant
   Serif, one-click apply, live mini previews), store details, paper +
-  live preview; named template library + custom HTML/Liquid editor
+  live preview; named template library, visual block editor
+  (draft/publish/versions, 12 presets) + custom HTML/Liquid editor
 - `app/routes/app.history.tsx` — print jobs, single-document reprint
 - `app/routes/app.plans.tsx` — Free/Basic plans (Pro only when already
   on it), Shopify Billing

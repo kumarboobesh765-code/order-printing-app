@@ -1,7 +1,6 @@
 # Progress — order-printing-app
 
-Updated: 2026-12-23 (Phase 0, approved by Ajith; 20 test orders to be
-created on the dev store as the Phase 0 confirmation gate).
+Updated: 2026-12-23 (Phase 3 visual editor built, not pushed by subagent).
 
 Product promise: "New order in, correct document out, with as little
 work as possible." India first (COD, GST), works for any country.
@@ -11,8 +10,14 @@ history/retries/errors. Shopify admin free printing is the baseline.
 
 ## Current phase
 
-**Phase 0 — make the current app stable.** No Phase 1 work until
-Ajith confirms 20 orders on the development store and says so.
+**Phase 3 — visual template editor (built).** Block editor in
+Templates: 17 block types, drag + button reorder, hide/duplicate,
+block/page settings, sample/real/40-item preview, undo/redo,
+unsaved warning, draft/publish, version history, restore default,
+12 visual presets, one-way convert to code. Block JSON (v1) in
+templateSettingsJson; compiled through the same Liquid renderer as
+preview/print/PDF. Existing code templates unchanged. Next: push,
+deploy, live-test editor; Phase 4 GST plan needs approval.
 
 Done so far in Phase 0:
 - Dead code removed (unused exports + skeleton CSS only; no tables

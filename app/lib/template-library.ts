@@ -10,6 +10,11 @@
 
 import { sanitizeCustomHtml } from "./custom-template.ts";
 import {
+  MAX_BLOCK_VERSIONS, compileBlockTemplate, defaultBlockTemplate,
+  normalizeBlockTemplate, validateBlockTemplate,
+  type BlockTemplate,
+} from "./block-template.ts";
+import {
   DOCUMENT_LABELS,
   builtinTemplateId,
   customTemplateId,
@@ -67,6 +72,8 @@ export interface NewTemplateInput {
   documentType: DocumentType;
   html: string;
   source?: SavedTemplateSource;
+  editorKind?: "code" | "visual";
+  blockTemplate?: BlockTemplate;
   now?: string;
   /** Apply immediately (default true — "Add template" opens it live). */
   apply?: boolean;
@@ -86,11 +93,21 @@ export function addLibraryTemplate(
     return { settings, template: null };
   }
   const now = input.now ?? new Date().toISOString();
+  const visual = input.editorKind === "visual";
+  const blockTemplate = visual
+    ? normalizeBlockTemplate(input.blockTemplate ?? defaultBlockTemplate(input.documentType), input.documentType)
+    : undefined;
   const template: SavedCustomTemplate = {
     id: input.id,
+    editorKind: visual ? "visual" : "code",
+    blockTemplate,
+    draftBlockTemplate: blockTemplate,
+    blockVersions: blockTemplate
+      ? [{ version: 1, savedAt: now, template: blockTemplate }] : undefined,
+    publishedVersion: blockTemplate ? 1 : undefined,
     name: uniqueTemplateName(settings, input.documentType, input.name),
     documentType: input.documentType,
-    html: sanitizeCustomHtml(input.html),
+    html: blockTemplate ? compileBlockTemplate(blockTemplate) : sanitizeCustomHtml(input.html),
     source: input.source ?? "custom",
     createdAt: now,
     updatedAt: now,
@@ -273,6 +290,8 @@ export function duplicateLibraryTemplate(
     name: `${source.name} copy`,
     documentType: source.documentType,
     html: source.html,
+    editorKind: source.editorKind,
+    blockTemplate: source.blockTemplate,
     source: "duplicate",
     now,
     apply: false,
@@ -322,16 +341,36 @@ export function normalizeTemplateLibrary(
       if (!id || seen.has(id) || !documentType) continue;
       seen.add(id);
       const now = new Date().toISOString();
+      const visual = entry.editorKind === "visual";
+      const blockTemplate = visual
+        ? normalizeBlockTemplate(entry.blockTemplate, documentType) : undefined;
+      const versions = Array.isArray(entry.blockVersions)
+        ? entry.blockVersions.slice(0, MAX_BLOCK_VERSIONS)
+            .filter((v): v is Record<string, unknown> => Boolean(v && typeof v === "object"))
+            .map((v, i) => ({
+              version: Number.isFinite(Number(v.version)) ? Number(v.version) : i + 1,
+              savedAt: typeof v.savedAt === "string" ? v.savedAt : now,
+              template: normalizeBlockTemplate(v.template, documentType),
+            }))
+        : undefined;
       library.push({
         id,
+        editorKind: visual ? "visual" : "code",
+        blockTemplate,
+        draftBlockTemplate: visual
+          ? normalizeBlockTemplate(entry.draftBlockTemplate ?? entry.blockTemplate, documentType)
+          : undefined,
+        blockVersions: versions,
+        publishedVersion: Number.isFinite(Number(entry.publishedVersion))
+          ? Number(entry.publishedVersion) : undefined,
         name: cleanTemplateName(
           typeof entry.name === "string" ? entry.name : "",
           `My ${DOCUMENT_LABELS[documentType].toLowerCase()} template`,
         ),
         documentType,
-        html: sanitizeCustomHtml(
-          typeof entry.html === "string" ? entry.html : "",
-        ),
+        html: blockTemplate
+          ? compileBlockTemplate(blockTemplate)
+          : sanitizeCustomHtml(typeof entry.html === "string" ? entry.html : ""),
         source:
           entry.source === "blank" ||
           entry.source === "default" ||
@@ -436,4 +475,69 @@ export function blankTemplateHtml(documentType: DocumentType): string {
   <p style="text-align:right"><strong>Grand total: {{ order.total | money }}</strong></p>
   <p>{{ shop.footer_text }}</p>
 </div>`;
+}
+
+/** Save visual draft only — published template keeps printing. */
+export function saveVisualDraft(settings: TemplateSettings, id: string,
+  raw: unknown, name?: string): TemplateSettings {
+  const entry = settings.templateLibrary.find((t) => t.id === id);
+  if (!entry || entry.editorKind !== "visual") return settings;
+  const draft = normalizeBlockTemplate(raw, entry.documentType);
+  return { ...settings, templateLibrary: settings.templateLibrary.map((t) =>
+    t.id === id ? { ...t, draftBlockTemplate: draft,
+      name: name === undefined ? t.name
+        : uniqueTemplateName(settings, entry.documentType, name, id),
+      updatedAt: new Date().toISOString() } : t) };
+}
+
+/** Publish draft: compile, version it, update active slot if applied.
+ *  Returns error string instead of publishing an invalid template. */
+export function publishVisualTemplate(settings: TemplateSettings, id: string,
+  raw?: unknown, name?: string): { settings: TemplateSettings; error: string | null } {
+  const entry = settings.templateLibrary.find((t) => t.id === id);
+  if (!entry || entry.editorKind !== "visual")
+    return { settings, error: "Visual template not found." };
+  const template = normalizeBlockTemplate(
+    raw ?? entry.draftBlockTemplate ?? entry.blockTemplate, entry.documentType);
+  const error = validateBlockTemplate(template);
+  if (error) return { settings, error };
+  const version = (entry.publishedVersion ?? 0) + 1;
+  const now = new Date().toISOString();
+  const next: TemplateSettings = { ...settings,
+    templateLibrary: settings.templateLibrary.map((t) => t.id === id ? {
+      ...t, blockTemplate: template, draftBlockTemplate: template,
+      html: compileBlockTemplate(template), publishedVersion: version,
+      name: name === undefined ? t.name
+        : uniqueTemplateName(settings, entry.documentType, name, id),
+      blockVersions: [{ version, savedAt: now, template },
+        ...(t.blockVersions ?? [])].slice(0, MAX_BLOCK_VERSIONS),
+      updatedAt: now } : t) };
+  return { settings: settings.activeTemplateIds[entry.documentType] === id
+    ? applyLibraryTemplateInternal(next, id) : next, error: null };
+}
+
+/** Restore a previous published version as a new publish. */
+export function restoreVisualVersion(settings: TemplateSettings, id: string,
+  version: number): { settings: TemplateSettings; error: string | null } {
+  const entry = settings.templateLibrary.find((t) => t.id === id);
+  const found = entry?.blockVersions?.find((v) => v.version === version);
+  if (!found) return { settings, error: "That version was not found." };
+  return publishVisualTemplate(settings, id, found.template);
+}
+
+/** Restore the default layout for the document type (new publish). */
+export function restoreVisualDefault(settings: TemplateSettings, id: string) {
+  const entry = settings.templateLibrary.find((t) => t.id === id);
+  if (!entry) return { settings, error: "Visual template not found." };
+  return publishVisualTemplate(settings, id, defaultBlockTemplate(entry.documentType));
+}
+
+/** One-way: visual -> code. Block data is dropped; compiled HTML stays. */
+export function convertVisualToCode(settings: TemplateSettings, id: string): TemplateSettings {
+  return { ...settings, templateLibrary: settings.templateLibrary.map((t) =>
+    t.id === id && t.editorKind === "visual"
+      ? { ...t, editorKind: "code" as const, blockTemplate: undefined,
+          draftBlockTemplate: undefined, blockVersions: undefined,
+          publishedVersion: undefined, updatedAt: new Date().toISOString() }
+      : t) };
 }

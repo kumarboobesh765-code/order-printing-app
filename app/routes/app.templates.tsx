@@ -49,6 +49,8 @@ import {
   deleteLibraryTemplate,
   duplicateLibraryTemplate,
   updateLibraryTemplate,
+  convertVisualToCode, publishVisualTemplate, restoreVisualDefault,
+  restoreVisualVersion, saveVisualDraft,
 } from "../lib/template-library";
 import {
   TEMPLATE_THEMES,
@@ -73,10 +75,18 @@ import type {
 import { eventChecked, eventValue } from "../lib/events";
 import { SAMPLE_ORDER } from "../lib/sample-order";
 import { Hero, PaperOptions, checkedProp, disabledProp } from "../components/ui";
+import { VisualTemplateEditor } from "../components/visual-template-editor";
+import { BLOCK_PRESETS, defaultBlockTemplate, normalizeBlockTemplate } from "../lib/block-template";
+import { fetchOrdersByIds, fetchQueueOrders } from "../lib/orders.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { admin, session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
+  let realOrder = null;
+  try {
+    const recent = await fetchQueueOrders(admin, {}, 1);
+    if (recent[0]) realOrder = (await fetchOrdersByIds(admin, [recent[0].id]))[0] ?? null;
+  } catch { realOrder = null; }
   const presets = await db.templatePreset.findMany({
     where: { shopId: shop.id },
     orderBy: { createdAt: "desc" },
@@ -88,6 +98,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     merchantLogo: plan.merchantLogo,
     settings: parseTemplateSettings(shop.templateSettingsJson),
     defaultDocuments: shop.defaultDocuments.split(",").filter(Boolean),
+    realOrder,
     presets: presets.map((p) => ({
       id: p.id,
       name: p.name,
@@ -152,6 +163,46 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       data: { templateSettingsJson: JSON.stringify(settings) },
     });
     return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
+  }
+
+  if (intent.startsWith("visual-")) {
+    const templateId = String(form.get("templateId") ?? "");
+    const entry = existing.templateLibrary.find((t) => t.id === templateId);
+    let raw: unknown = null;
+    try { raw = JSON.parse(String(form.get("blockTemplate") ?? "null")); } catch { raw = null; }
+    let settings = existing; let error: string | null = null;
+    if (intent === "visual-create") {
+      const docRaw = String(form.get("customDocumentType") ?? "invoice");
+      const documentType = isDocumentType(docRaw) ? docRaw : "invoice";
+      const preset = BLOCK_PRESETS.find((x) => x.id === String(form.get("presetId") ?? ""));
+      const created = addLibraryTemplate(existing, {
+        id: templateId || crypto.randomUUID(),
+        name: String(form.get("templateName") ?? preset?.name ?? "Visual template"),
+        documentType: preset?.documentType ?? documentType, html: "",
+        editorKind: "visual",
+        blockTemplate: preset?.template ?? normalizeBlockTemplate(raw, documentType),
+        source: "default", apply: true,
+        defaultDocuments: shop.defaultDocuments.split(",").filter(Boolean),
+      });
+      settings = created.settings;
+      if (!created.template) return { previewHtml: null, saved: false, intent, templateId: null, libraryFull: true, templateError: null };
+    } else if (!entry) {
+      error = "Visual template not found.";
+    } else if (intent === "visual-save-draft") {
+      settings = saveVisualDraft(existing, templateId, raw, String(form.get("templateName") ?? ""));
+    } else if (intent === "visual-publish") {
+      ({ settings, error } = publishVisualTemplate(existing, templateId, raw, String(form.get("templateName") ?? "")));
+    } else if (intent === "visual-restore-version") {
+      ({ settings, error } = restoreVisualVersion(existing, templateId, Number(form.get("version"))));
+    } else if (intent === "visual-restore-default") {
+      ({ settings, error } = restoreVisualDefault(existing, templateId));
+    } else if (intent === "visual-convert-code") {
+      settings = convertVisualToCode(existing, templateId);
+    }
+    if (!error) await db.shop.update({ where: { id: shop.id },
+      data: { templateSettingsJson: JSON.stringify(settings) } });
+    return { previewHtml: null, saved: !error, intent,
+      templateId: templateId || null, libraryFull: false, templateError: error };
   }
 
   // Named template library (many per document, one applied). All
@@ -372,6 +423,12 @@ function savedMessage(intent: string | undefined): string {
       return "Template deleted.";
     case "library-duplicate":
       return "Template duplicated.";
+    case "visual-create": return "Visual template created and applied.";
+    case "visual-save-draft": return "Draft saved — published template still prints.";
+    case "visual-publish": return "Visual template published.";
+    case "visual-restore-version": return "Version restored and published.";
+    case "visual-restore-default": return "Default layout restored and published.";
+    case "visual-convert-code": return "Converted to code template (one-way).";
     case "library-deactivate":
       return "Back to the built-in design for this document.";
     default:
@@ -472,6 +529,28 @@ export default function TemplatesPage() {
     libraryFetcher.submit(formData, { method: "post" });
   };
 
+  const [visualTemplateId, setVisualTemplateId] = useState<string | null>(null);
+  const visualTemplate = settings.templateLibrary.find(
+    (t) => t.id === visualTemplateId && t.editorKind === "visual") ?? null;
+  const submitVisual = (fields: Record<string, string>) => {
+    // Optimistic local mirror; server revalidates + loader refreshes.
+    submitLibrary(fields);
+  };
+  const createVisual = (presetId?: string) => {
+    const preset = BLOCK_PRESETS.find((x) => x.id === presetId);
+    const doc = preset?.documentType ?? customDoc;
+    const id = newTemplateId();
+    setSettings((prev) => addLibraryTemplate(prev, {
+      id, name: preset?.name ?? `Visual ${DOCUMENT_LABELS[doc].toLowerCase()}`,
+      documentType: doc, html: "", editorKind: "visual",
+      blockTemplate: preset?.template ?? defaultBlockTemplate(doc),
+      source: "default", defaultDocuments: data.defaultDocuments,
+    }).settings);
+    setVisualTemplateId(id); setCustomDoc(doc);
+    submitLibrary({ intent: "visual-create", templateId: id,
+      templateName: preset?.name ?? `Visual ${DOCUMENT_LABELS[doc].toLowerCase()}`,
+      customDocumentType: doc, presetId: presetId ?? "" });
+  };
   const scrollToEditor = () =>
     editorSectionRef.current?.scrollIntoView({
       behavior: "smooth",
@@ -1554,7 +1633,9 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                               ? "Default design"
                               : template.source === "duplicate"
                                 ? "Duplicate"
-                                : "Custom code"}
+                                : template.editorKind === "visual"
+                                  ? "Visual"
+                                  : "Custom code"}
                         </s-badge>
                       </s-stack>
                       <s-text color="subdued">
@@ -1575,12 +1656,16 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                         >
                           {isApplied ? "Applied ✓" : "Apply"}
                         </s-button>
-                        <s-button
-                          type="button"
-                          onClick={() => editLibraryTemplate(template.id)}
-                        >
-                          Edit code
-                        </s-button>
+                        {template.editorKind === "visual" ? (
+                          <s-button type="button" onClick={() => {
+                            setVisualTemplateId(template.id);
+                            setCustomDoc(template.documentType);
+                          }}>Edit visual</s-button>
+                        ) : (
+                          <s-button type="button" onClick={() => editLibraryTemplate(template.id)}>
+                            Edit code
+                          </s-button>
+                        )}
                         <s-button
                           type="button"
                           variant="tertiary"
@@ -1602,6 +1687,36 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                 );
               })}
             </s-grid>
+          )}
+        </s-stack>
+      </s-section>
+
+      <s-section heading="Visual editor — no code needed">
+        <s-stack direction="block" gap="base">
+          <s-paragraph>
+            Add a logo, change colours, hide SKU and publish in minutes.
+            Drafts never print until you publish. Converting a visual
+            template to code is one-way.
+          </s-paragraph>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+            <s-button type="button" variant="primary" onClick={() => createVisual()}>
+              ＋ New visual {DOCUMENT_LABELS[customDoc].toLowerCase()}
+            </s-button>
+            {BLOCK_PRESETS.map((preset) => (
+              <s-button key={preset.id} type="button" onClick={() => createVisual(preset.id)}>
+                {preset.name}
+              </s-button>
+            ))}
+          </div>
+          {visualTemplate ? (
+            <VisualTemplateEditor key={visualTemplate.id} template={visualTemplate}
+              settings={settings} realOrder={data.realOrder}
+              busy={libraryFetcher.state !== "idle"} onSubmit={submitVisual} />
+          ) : (
+            <s-paragraph color="subdued">
+              Pick a ready-made visual template above, or Edit visual on a
+              saved visual template in your library.
+            </s-paragraph>
           )}
         </s-stack>
       </s-section>

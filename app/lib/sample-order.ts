@@ -85,3 +85,27 @@ export const SAMPLE_ORDER: PrintOrder = {
   total: "1448.00",
 };
 
+
+/** Stress preview: 40 items + long address/names. */
+export const SAMPLE_ORDER_40: PrintOrder = {
+  ...SAMPLE_ORDER,
+  name: "#1040",
+  customerName: "Sample Customer With A Very Long Name For Layout Testing",
+  shippingAddress: [
+    "Sample Customer With A Very Long Name For Layout Testing",
+    "Flat 1204, Tower B, Sunrise Residency Apartments, Outer Ring Road,",
+    "Near the very long landmark name that wraps onto another line,",
+    "Bengaluru, Karnataka 560103, India", "+91 98765 43210",
+  ],
+  items: Array.from({ length: 40 }, (_, i) => ({
+    title: `Sample product ${i + 1} with a reasonably long product name`,
+    variantTitle: i % 3 === 0 ? "Size L / Colour variant" : null,
+    sku: `SKU-${String(i + 1).padStart(3, "0")}`,
+    barcode: `8901234567${String(i).padStart(3, "0")}`,
+    locationName: "Main warehouse",
+    quantity: (i % 3) + 1, unitPrice: "100.00",
+    lineTotal: `${((i % 3) + 1) * 100}.00`,
+  })),
+  subtotal: "7900.00", total: "7949.00", codAmount: "7949.00",
+  amountOutstanding: "7949.00",
+};

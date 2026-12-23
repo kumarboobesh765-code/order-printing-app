@@ -3727,3 +3727,77 @@ console.log("phase1 pdf assertions passed");
 
   console.log("documents phase2 credit/snapshot assertions passed");
 }
+
+// --- Phase 3 chunk 1: visual block templates ---
+{
+  const bt = await import("../app/lib/block-template.ts");
+  const { SAMPLE_ORDER, SAMPLE_ORDER_40 } = await import("../app/lib/sample-order.ts");
+  const { customTemplateContext, renderCustomDocument } = await import("../app/lib/documents.ts");
+  assert.equal(bt.BLOCK_PRESETS.length >= 10, true, "10+ visual presets");
+  assert.equal(new Set(bt.BLOCK_PRESETS.map(p=>p.documentType)).size >= 6, true);
+  let t = bt.defaultBlockTemplate("invoice");
+  assert.equal(t.version, 1);
+  t = bt.addBlock(t, "text"); const textId = t.blocks.at(-1).id;
+  t = bt.updateBlock(t, textId, { text: "<script>alert(1)</script> Hello {{ shop.name }}" });
+  t = bt.duplicateBlock(t, textId);
+  t = bt.moveBlock(t, textId, -1);
+  const html = bt.compileBlockTemplate(t);
+  assert.ok(!html.includes("<script>"), "merchant text escaped");
+  assert.ok(html.includes("&lt;script&gt;"));
+  const rendered = renderCustomTemplate(html, customTemplateContext(SAMPLE_ORDER_40, settings));
+  assert.ok(rendered.includes("Sample product 40"), "40-item preview renders");
+  assert.ok(rendered.includes("Sunrise Residency"), "long address renders");
+  // hidden + remove + normalize hostile JSON
+  t = bt.updateBlock(t, textId, { hidden: true });
+  assert.equal(bt.compileBlockTemplate(t).match(/Hello/g).length, 1, "hidden block omitted, duplicate remains");
+  t = bt.removeBlock(t, textId);
+  const hostile = bt.normalizeBlockTemplate({ blocks: [
+    { id:"x", type:"image", imageUrl:"javascript:alert(1)", style:{colour:"red;evil",fontSize:999} },
+    { id:"x", type:"nope" }, { id:"y", type:"text", text:"ok" },
+  ], page:{ size:"evil", marginMm:999 } }, "invoice");
+  assert.equal(hostile.blocks[0].imageUrl, "");
+  assert.equal(hostile.page.size, "a4"); assert.equal(hostile.page.marginMm, 40);
+  // shared renderer: compiled visual prints via renderCustomDocument
+  const visualSettings = { ...settings, customTemplates: { ...settings.customTemplates,
+    invoice: { enabled: true, html: bt.compileBlockTemplate(bt.defaultBlockTemplate("invoice")) } } };
+  assert.ok(renderCustomDocument("invoice", SAMPLE_ORDER, visualSettings).includes("#1001"));
+  console.log("phase3 block-template assertions passed");
+}
+
+// --- Phase 3 chunk 2: visual library draft/publish/versions ---
+{
+  const lib = await import("../app/lib/template-library.ts");
+  const bt = await import("../app/lib/block-template.ts");
+  let s = { ...settings };
+  const created = lib.addLibraryTemplate(s, { id: "vis1", name: "My visual",
+    documentType: "invoice", html: "", editorKind: "visual" });
+  s = created.settings;
+  assert.equal(created.template.editorKind, "visual");
+  assert.ok(created.template.html.includes("visual-doc"));
+  assert.equal(s.activeTemplateIds.invoice, "vis1");
+  const draft = bt.addBlock(created.template.blockTemplate, "text");
+  s = lib.saveVisualDraft(s, "vis1", draft);
+  let entry = s.templateLibrary.find(t=>t.id==="vis1");
+  assert.equal(entry.draftBlockTemplate.blocks.length, draft.blocks.length);
+  assert.notEqual(entry.blockTemplate.blocks.length, draft.blocks.length, "draft does not print");
+  const published = lib.publishVisualTemplate(s, "vis1");
+  assert.equal(published.error, null); s = published.settings;
+  entry = s.templateLibrary.find(t=>t.id==="vis1");
+  assert.equal(entry.publishedVersion, 2);
+  assert.equal(entry.blockVersions.length, 2);
+  assert.ok(s.customTemplates.invoice.html.includes("visual-doc"), "active slot updated");
+  const restored = lib.restoreVisualVersion(s, "vis1", 1);
+  assert.equal(restored.error, null);
+  assert.equal(restored.settings.templateLibrary[0].publishedVersion, 3);
+  const dup = lib.duplicateLibraryTemplate(restored.settings, "vis1", "vis2");
+  assert.equal(dup.template.editorKind, "visual");
+  const coded = lib.convertVisualToCode(dup.settings, "vis1");
+  const converted = coded.templateLibrary.find(t=>t.id==="vis1");
+  assert.equal(converted.editorKind, "code"); assert.equal(converted.blockTemplate, undefined);
+  assert.ok(converted.html.includes("visual-doc"), "compiled HTML kept");
+  // existing code templates unchanged through normalize
+  const norm = lib.normalizeTemplateLibrary(
+    [{ id:"c1", name:"Code", documentType:"invoice", html:"<p>{{ order.name }}</p>" }], {}, s);
+  assert.equal(norm.templateLibrary.find(t=>t.id==="c1").html, "<p>{{ order.name }}</p>");
+  console.log("phase3 visual-library assertions passed");
+}

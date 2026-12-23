@@ -198,6 +198,13 @@ export type SavedTemplateSource = "blank" | "default" | "duplicate" | "custom";
  *  templateSettingsJson — no DB migration. */
 export interface SavedCustomTemplate {
   id: string;
+  /** "visual" = block editor (blockTemplate is source of truth, html is
+   *  its compiled output); absent/"code" = HTML/Liquid editor. */
+  editorKind?: "code" | "visual";
+  blockTemplate?: import("./block-template.ts").BlockTemplate;
+  draftBlockTemplate?: import("./block-template.ts").BlockTemplate;
+  blockVersions?: import("./block-template.ts").BlockTemplateVersion[];
+  publishedVersion?: number;
   name: string;
   documentType: DocumentType;
   html: string;
