@@ -12,6 +12,7 @@ import db from "../db.server";
 import { estimatePages } from "../lib/documents";
 import { fetchOrders } from "../lib/orders.server";
 import { ensureShop } from "../lib/settings.server";
+import { PrintForm } from "../components/print-form";
 import type { DocumentType, PaperSize, PickListMode, SortBy } from "../lib/types";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -195,8 +196,11 @@ export default function OrdersPage() {
         {data.error ? <s-banner tone="critical">{data.error}</s-banner> : null}
       </s-section>
 
-      {/* Print setup + selection post to the print route in a new tab. */}
-      <form method="post" action="/app/print" target="_blank">
+      {/* Print setup + selection: submitted with the App Bridge session
+          token and opened as a Blob tab (see components/print-form). */}
+      <PrintForm>
+        {(printing) => (
+          <>
         <s-section heading="Print setup">
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
             <fieldset style={{ border: "none", padding: 0, margin: 0 }}>
@@ -279,10 +283,12 @@ export default function OrdersPage() {
           </s-paragraph>
           <button
             type="submit"
-            disabled={selected.size === 0 || documents.length === 0}
+            disabled={printing || selected.size === 0 || documents.length === 0}
             style={{ ...inputStyle, cursor: "pointer", fontWeight: 700 }}
           >
-            Print {selected.size > 0 ? `${selected.size} orders` : "selected orders"}
+            {printing
+              ? "Preparing print…"
+              : `Print ${selected.size > 0 ? `${selected.size} orders` : "selected orders"}`}
           </button>
         </s-section>
 
@@ -353,7 +359,9 @@ export default function OrdersPage() {
             </table>
           )}
         </s-section>
-      </form>
+          </>
+        )}
+      </PrintForm>
 
       <s-section heading="Save this setup as a preset">
         <Form method="post" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>

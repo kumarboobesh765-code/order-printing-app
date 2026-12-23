@@ -9,6 +9,7 @@ import {
   sortOrders,
 } from "../app/lib/documents.ts";
 import { DEFAULT_TEMPLATE_SETTINGS } from "../app/lib/types.ts";
+import { isCodOrder } from "../app/lib/orders.server.ts";
 
 const settings = {
   ...DEFAULT_TEMPLATE_SETTINGS,
@@ -124,3 +125,28 @@ assert.ok(thermal.includes("size: 4in 6in"));
 assert.equal(estimatePages(10, options), 21);
 
 console.log("smoke-documents: all assertions passed");
+
+// COD classification: money still to collect, never PAID orders.
+const codCases = [
+  // [financialStatus, gateways, tags, expected, label]
+  ["PAID", ["manual"], [], false, "paid + manual gateway is prepaid"],
+  ["PENDING", [], [], true, "pending + no gateway (payment terms) is COD"],
+  ["PENDING", ["Cash on Delivery"], [], true, "pending + COD gateway is COD"],
+  ["PAID", ["Cash on Delivery"], ["cod"], false, "paid + COD gateway/tag is prepaid"],
+  ["PARTIALLY_PAID", ["manual"], [], true, "partially paid + manual is COD"],
+  ["AUTHORIZED", ["shopify_payments"], [], false, "authorized card is prepaid"],
+  ["PENDING", ["shopify_payments"], ["cod"], true, "pending + cod tag is COD"],
+  ["REFUNDED", [], ["cod"], false, "refunded is never COD"],
+];
+for (const [status, gateways, tags, expected, label] of codCases) {
+  assert.equal(
+    isCodOrder({
+      displayFinancialStatus: status,
+      paymentGatewayNames: gateways,
+      tags,
+    }),
+    expected,
+    label,
+  );
+}
+console.log("COD classification cases passed");

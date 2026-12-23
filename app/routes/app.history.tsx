@@ -4,6 +4,7 @@ import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { ensureShop } from "../lib/settings.server";
+import { PrintForm } from "../components/print-form";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
@@ -69,7 +70,7 @@ export default function HistoryPage() {
                 {job.createdBy ? ` · by ${job.createdBy}` : ""}
               </div>
               {/* Reprint whole batch */}
-              <form method="post" action="/app/print" target="_blank" style={{ display: "inline-block", margin: "6px 8px 6px 0" }}>
+              <PrintForm style={{ display: "inline-block", margin: "6px 8px 6px 0" }}>
                 {job.orderIds.map((id) => (
                   <input key={id} type="hidden" name="orderIds" value={id} />
                 ))}
@@ -84,13 +85,13 @@ export default function HistoryPage() {
                 <button type="submit" style={{ cursor: "pointer" }}>
                   Reprint whole batch
                 </button>
-              </form>
+              </PrintForm>
               {/* Reprint single documents */}
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                 {job.items
                   .filter((item) => item.orderId)
                   .map((item) => (
-                    <form key={item.id} method="post" action="/app/print" target="_blank">
+                    <PrintForm key={item.id}>
                       <input type="hidden" name="orderIds" value={item.orderId} />
                       <input type="hidden" name="documents" value={item.documentType} />
                       <input type="hidden" name="paperSize" value={job.paperSize} />
@@ -104,7 +105,7 @@ export default function HistoryPage() {
                         {item.orderName} · {item.documentType.replace("_", " ")}
                         {item.fulfilmentId ? " (partial)" : ""}
                       </button>
-                    </form>
+                    </PrintForm>
                   ))}
               </div>
             </div>

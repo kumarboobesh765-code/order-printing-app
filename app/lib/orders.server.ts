@@ -143,19 +143,28 @@ function mapLineItem(item: RawLineItem, quantity = item.quantity): PrintLineItem
   };
 }
 
+/**
+ * COD = money still to collect from the customer at delivery.
+ * A PAID order is never COD, whatever gateway/tag it carries (e.g. a manual
+ * payment already collected). An unpaid order is COD when it is tagged cod,
+ * its gateway is a cash/manual one, or it has no gateway at all (payment
+ * terms / collect-on-delivery orders have no gateway names). Unpaid orders
+ * on a real card gateway (authorized, capture pending) are prepaid.
+ */
 export function isCodOrder(raw: {
   displayFinancialStatus: string;
   paymentGatewayNames: string[];
   tags: string[];
 }): boolean {
-  const gateways = raw.paymentGatewayNames.join(" ").toLowerCase();
   const unpaid = ["PENDING", "PARTIALLY_PAID", "AUTHORIZED"].includes(
     raw.displayFinancialStatus,
   );
+  if (!unpaid) return false;
+  const gateways = raw.paymentGatewayNames.join(" ").toLowerCase();
   return (
     raw.tags.some((t) => t.toLowerCase() === "cod") ||
-    /cash on delivery|\bcod\b|manual/.test(gateways) ||
-    (unpaid && gateways.includes("cash"))
+    /cash on delivery|\bcod\b|cash|manual/.test(gateways) ||
+    raw.paymentGatewayNames.length === 0
   );
 }
 
