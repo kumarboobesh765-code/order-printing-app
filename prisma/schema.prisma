@@ -1,5 +1,6 @@
 // Shopify order-printing app (codename) — Prisma schema
-// SQLite for local dev; switch provider to postgresql + DATABASE_URL for production.
+// PostgreSQL (Neon) for cloud staging/production. Local dev also needs a
+// Postgres DATABASE_URL (e.g. a Neon dev branch) — see DEPLOY.md.
 // PII policy: print history stores order IDs/names and timestamps only — no
 // customer names, addresses, or emails are persisted.
 
@@ -8,8 +9,8 @@ generator client {
 }
 
 datasource db {
-  provider = "sqlite"
-  url      = "file:dev.sqlite"
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
 }
 
 model Session {

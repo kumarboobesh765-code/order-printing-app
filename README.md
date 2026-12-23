@@ -13,7 +13,14 @@ templates, print history with single-document reprint, saved presets,
 settings/defaults. Billing, auto-print, and auto-email are Phase 2 (plan
 constants + usage counting already in `app/config/plans.ts`).
 
-## Windows setup (Ajith)
+## Cloud staging (preferred — no local server)
+
+Deployed on Render (free) + Neon Postgres (free); pushes to GitHub `main`
+auto-deploy. Full step-by-step: [DEPLOY.md](DEPLOY.md). The database is
+PostgreSQL everywhere now — local dev needs a Postgres `DATABASE_URL`
+(e.g. a free Neon dev branch in `.env`), or just test on cloud staging.
+
+## Windows setup (Ajith, local dev only)
 
 Prereqs: Node 22+ and Shopify CLI (`npm i -g @shopify/cli`), logged in to
 your Partner account.
@@ -62,7 +69,8 @@ npm run dev
   template.
 - `.env` is gitignored and created/managed by Shopify CLI during dev.
   Never commit it, and never paste API secrets into chat.
-- `prisma/dev.sqlite` is gitignored (local dev database).
+- Database is Neon Postgres via `DATABASE_URL` (Render env var in cloud;
+  `.env` locally). Never commit a connection string.
 
 ## Verify locally
 

@@ -1,0 +1,28 @@
+# Render Blueprint — order-printing-app cloud staging (free tier).
+# Deploy: Render Dashboard -> New -> Blueprint -> select this repo.
+# Secrets (sync: false) are entered in the Render dashboard by Ajith himself.
+services:
+  - type: web
+    name: order-printing-app
+    runtime: docker
+    plan: free
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: SCOPES
+        value: read_orders,read_products,read_locations,read_fulfillments
+      # Fill these in the Render dashboard (never commit real values):
+      - key: SHOPIFY_API_KEY
+        sync: false
+      - key: SHOPIFY_API_SECRET
+        sync: false
+      # Neon Postgres connection string (with ?sslmode=require):
+      - key: DATABASE_URL
+        sync: false
+      # Set to https://order-printing-app.onrender.com after first deploy,
+      # then redeploy (see DEPLOY.md step 4):
+      - key: SHOPIFY_APP_URL
+        sync: false
