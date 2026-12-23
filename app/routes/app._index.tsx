@@ -15,22 +15,94 @@ import {
   documentListLabel,
   formatDateTime,
 } from "../components/ui";
+import { timed, withTimeout, withTimeoutFallback } from "../lib/timeout";
+
+// Home must always render. Every DB/external call below is bounded
+// with a timeout + fallback (live bug: Home blank >60s while
+// Templates/Station/History loaded — Home is the only page firing
+// 4 parallel DB queries after the shop upsert, so a slow/exhausted
+// Neon pool or a hung query blanked just this page; Render cold
+// start would delay every page equally). Billing is NOT synced here
+// (effectivePlan is synchronous, DEV_PLAN_OVERRIDE checked first)
+// and webhook-ensure is fire-and-forget in the parent loader, so
+// neither can block Home. Timings are logged per step.
+const AUTH_TIMEOUT_MS = 15_000;
+const DB_TIMEOUT_MS = 5_000;
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
-  const shop = await ensureShop(session.shop);
+  const loaderStart = Date.now();
+  // Auth has no safe fallback (redirects/401s must propagate), but
+  // bound it so a hung session-store DB query errors visibly
+  // instead of hanging blank forever.
+  const { session } = await timed("home:authenticate", () =>
+    withTimeout(
+      authenticate.admin(request),
+      AUTH_TIMEOUT_MS,
+      "home authenticate",
+    ),
+  );
+  const shop = await timed("home:ensureShop", () =>
+    withTimeoutFallback(
+      ensureShop(session.shop),
+      DB_TIMEOUT_MS,
+      "home ensureShop",
+      null,
+    ),
+  );
+  if (!shop) {
+    // DB unreachable/slow: render Home with defaults rather than hang.
+    const plan = effectivePlan({ planHandle: "free" });
+    console.warn(
+      `[timing] home:loader degraded (no shop row) total=${Date.now() - loaderStart}ms`,
+    );
+    return {
+      shopDomain: session.shop,
+      usage: 0,
+      planName: plan.name,
+      planLimit: plan.monthlyOrderLimit,
+      jobCount: 0,
+      presetCount: 0,
+      templateReady: false,
+      recentJobs: [],
+    };
+  }
   const settings = parseTemplateSettings(shop.templateSettingsJson);
-  const [usage, jobCount, presetCount, recentJobs] = await Promise.all([
-    getMonthlyUsage(shop.id),
-    db.printJob.count({ where: { shopId: shop.id } }),
-    db.savedPreset.count({ where: { shopId: shop.id } }),
-    db.printJob.findMany({
-      where: { shopId: shop.id },
-      orderBy: { createdAt: "desc" },
-      take: 5,
-    }),
-  ]);
+  const [usage, jobCount, presetCount, recentJobs] = await timed(
+    "home:queries",
+    () =>
+      Promise.all([
+        withTimeoutFallback(
+          getMonthlyUsage(shop.id),
+          DB_TIMEOUT_MS,
+          "home getMonthlyUsage",
+          0,
+        ),
+        withTimeoutFallback(
+          db.printJob.count({ where: { shopId: shop.id } }),
+          DB_TIMEOUT_MS,
+          "home printJob.count",
+          0,
+        ),
+        withTimeoutFallback(
+          db.savedPreset.count({ where: { shopId: shop.id } }),
+          DB_TIMEOUT_MS,
+          "home savedPreset.count",
+          0,
+        ),
+        withTimeoutFallback(
+          db.printJob.findMany({
+            where: { shopId: shop.id },
+            orderBy: { createdAt: "desc" },
+            take: 5,
+          }),
+          DB_TIMEOUT_MS,
+          "home printJob.findMany",
+          [],
+        ),
+      ]),
+  );
   const plan = effectivePlan(shop);
+  console.log(`[timing] home:loader total=${Date.now() - loaderStart}ms`);
   return {
     shopDomain: session.shop,
     usage,

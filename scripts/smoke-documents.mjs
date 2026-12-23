@@ -251,7 +251,7 @@ console.log("mapLineItem discounted-price regression passed");
 
 // --- Live-bug regressions (2026-12-23) ---
 import { eventChecked, eventValue } from "../app/lib/events.ts";
-import { withTimeout } from "../app/lib/timeout.ts";
+import { withTimeout, withTimeoutFallback } from "../app/lib/timeout.ts";
 
 // Templates crash: updater ran after dispatch, currentTarget null.
 assert.equal(eventValue({ target: { value: "Ac" }, currentTarget: null }), "Ac");
@@ -269,3 +269,23 @@ await assert.rejects(
 );
 assert.equal(await withTimeout(Promise.resolve(42), 1000, "test"), 42);
 console.log("withTimeout guard passed");
+
+// Home loader fallback: hung/erroring DB call degrades to fallback.
+assert.equal(
+  await withTimeoutFallback(
+    new Promise((r) => setTimeout(() => r(9), 200)),
+    20,
+    "test hung",
+    0,
+  ),
+  0,
+);
+assert.deepEqual(
+  await withTimeoutFallback(Promise.reject(new Error("db down")), 1000, "test err", []),
+  [],
+);
+assert.equal(
+  await withTimeoutFallback(Promise.resolve(7), 1000, "test ok", 0),
+  7,
+);
+console.log("withTimeoutFallback guard passed");

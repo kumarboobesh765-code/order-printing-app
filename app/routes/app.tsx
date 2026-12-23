@@ -5,9 +5,13 @@ import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
 import { authenticate } from "../shopify.server";
 import { ensureWebhookSubscription } from "../lib/webhooks.server";
+import { timed, withTimeout } from "../lib/timeout";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
+  // Bounded: a hung session-store lookup must error, not blank.
+  const { admin, session } = await timed("app:authenticate", () =>
+    withTimeout(authenticate.admin(request), 15_000, "app authenticate"),
+  );
   // Self-register orders/create webhook (Dev Dashboard UI can't add
   // subscriptions; avoids Shopify CLI on a slow machine). Fire-and-
   // forget: awaiting it let one hung GraphQL call blank every page
