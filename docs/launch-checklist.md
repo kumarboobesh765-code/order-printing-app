@@ -30,7 +30,8 @@ against current Shopify docs at submission (requirements change).
   measure embedded load on dev store before submission.
 - 🔎 Accessibility: keyboard/SR on Orders selection, print dialog,
   editor buttons; phone layouts. Spot-check with keyboard only.
-- ⏳ Final app name + trademark/domain check; icon 1200×1200;
+- ⏳ Final app name **Packora** (chosen 2026-12-24; trademark/domain
+  clearance still pending); icon 1200×1200;
   screenshots 1600×900 (no prices in images); demo video.
 - ⏳ Privacy policy final review (draft at `/privacy`), support
   email set (`SUPPORT_EMAIL`), emergency contact in dashboard.
@@ -56,7 +57,7 @@ against current Shopify docs at submission (requirements change).
 - ⏳ `npm audit --omit=dev` on a normal network; fix or record.
 
 ## Listing copy (claim only what works)
-Name placeholder until final name chosen. Tagline: “New order in,
+App name: **Packora**. Tagline: “New order in,
 correct document out — auto-print packing slips, invoices and
 pick lists with as little work as possible.”
 - Bulk print up to 500 orders in parcel order; COD amount to

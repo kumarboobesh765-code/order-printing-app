@@ -1,10 +1,11 @@
-# Order Printing App (codename)
+# Packora
 
 The print station for Shopify warehouses: bulk-print up to 500 orders in
 parcel order (pick list first, then packing slip + invoice per order),
 print by fulfilment for partial shipments, and reprint any single document
-in one click. Final brand name TBD at launch — all branding lives in
-`app/config/branding.ts`.
+in one click. Final name **Packora** (chosen 2026-12-24); repo,
+dev store and dev app keep their `order-printing-*` / "Order
+Printing Dev" names. All branding lives in `app/config/branding.ts`.
 
 Phases 1–4 are built (see the phase notes below): embedded admin with a
 single Shopify admin menu (`s-app-nav` — Home / Orders / Templates /

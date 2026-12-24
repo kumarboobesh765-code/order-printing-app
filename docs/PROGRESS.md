@@ -323,5 +323,16 @@ screenshots/demo, reviewer instructions). No paid services added.
 Open: identity verification/public distribution/billing test,
 remove DEV_PLAN_OVERRIDE + BILLING_TEST=false at launch, worker +
 always-on hosting approval, backups + tested restore, CI on GitHub,
-audit, final name/icon/screenshots, GST accountant approval,
+audit, trademark/domain clearance for Packora + final
+icon/screenshots, GST accountant approval,
 translation review, real printer scan test.
+
+## Final name — Packora (2026-12-24)
+Ajith chose **Packora** (PrintStation/PackPrint/SlipStack rejected:
+existing conflicts found in search). Applied via
+`app/config/branding.ts` (landing, support, privacy, Plans, printed
+documents, email sender default) + README/docs/listing assets.
+Repo, dev store (`order-printing-dev.myshopify.com`) and dev app
+("Order Printing Dev") names unchanged. Trademark/domain clearance
+still pending — search found no exact Shopify/printing conflict,
+which is not legal clearance.

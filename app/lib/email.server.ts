@@ -23,6 +23,7 @@ import {
   latestIssuedSnapshot,
 } from "./issued-documents.server";
 import { defaultTemplateForDocument } from "./printable-templates";
+import { branding as appBranding } from "../config/branding";
 import {
   MAX_EMAIL_ATTEMPTS,
   STUCK_SENDING_MS,
@@ -212,7 +213,7 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
         "Idempotency-Key": job.id,
       },
       body: JSON.stringify({
-        from: process.env.EMAIL_FROM || "Order Printing <onboarding@resend.dev>",
+        from: process.env.EMAIL_FROM || `${appBranding.appName} <onboarding@resend.dev>`,
         to: [job.recipientEmail],
         subject: `Invoice for order ${order.name}`,
         html,

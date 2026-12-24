@@ -1,3 +1,5 @@
+import { branding } from "../config/branding";
+
 // Email provider interface (Phase 5). Resend is the only provider
 // built; other providers plug in behind this shape later.
 export interface EmailAttachment {
@@ -30,7 +32,7 @@ class ResendProvider implements EmailProvider {
         "Idempotency-Key": input.idempotencyKey,
       },
       body: JSON.stringify({
-        from: process.env.EMAIL_FROM || "Order Printing <onboarding@resend.dev>",
+        from: process.env.EMAIL_FROM || `${branding.appName} <onboarding@resend.dev>`,
         to: [input.to],
         subject: input.subject,
         html: input.html,

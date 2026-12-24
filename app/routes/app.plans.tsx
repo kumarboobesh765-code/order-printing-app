@@ -20,6 +20,7 @@ import {
 } from "../lib/billing.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
 import { PageIntro, UsageMeter } from "../components/ui";
+import { branding } from "../config/branding";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
@@ -101,7 +102,7 @@ export default function PlansPage() {
       >
         <s-stack gap="base">
           <PageIntro
-            title="Flat pricing, no per-order surprises"
+            title={`${branding.appName} plans — flat pricing, no per-order surprises`}
             text="Auto-print is included even on Free. Basic adds unlimited orders, your logo and PDF bulk download. Pro adds GST, visual editor, automations, auto-email and reports. Downgrading never removes access to documents already issued."
           />
           {actionData?.error ? (
