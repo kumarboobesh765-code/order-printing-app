@@ -57,6 +57,7 @@ export const PLANS: Plan[] = [
     pdfBulk: true, gst: false, visualEditor: false, automations: false, autoEmail: false, reports: false,
     features: [
       "Unlimited printed orders",
+      "All document types",
       "Auto-print + bulk print (500-order batches)",
       "PDF generation + bulk download",
       "Print history + reprints (never count against usage)",

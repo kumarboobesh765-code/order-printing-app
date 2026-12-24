@@ -426,6 +426,10 @@ for (const f of ["gst", "visualEditor", "automations", "autoEmail", "reports"]) 
   assert.equal(featureGateMessage(planByHandle("pro"), f), null);
 }
 assert.ok(featureGateMessage(planByHandle("free"), "pdfBulk").includes("Basic plan"));
+// Basic card: PDF bulk, logo, no branding, all document types.
+for (const copy of ["All document types", "PDF generation", "Your logo, no app branding"]) {
+  assert.ok(planByHandle("basic").features.some((f) => f.includes(copy)), `basic lists ${copy}`);
+}
 assert.ok(featureGateMessage(planByHandle("free"), "gst").includes("already issued"),
   "downgrade keeps issued documents");
 assert.deepEqual(visiblePlansFor("pro").map((p) => p.handle), ["free", "basic", "pro"]);
