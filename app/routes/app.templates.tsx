@@ -86,11 +86,22 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   let realOrder = null;
   try {
     const recent = await fetchQueueOrders(admin, {}, 5);
+    if (recent.length === 0) {
+      console.log("Templates: no recent orders for latest-real-order preview");
+    }
     for (const candidate of recent) {
       try {
         realOrder = (await fetchOrdersByIds(admin, [candidate.id]))[0] ?? null;
+        if (!realOrder) {
+          console.error(
+            `Templates: latest real order ${candidate.name} returned no full order`,
+          );
+        }
       } catch (e) {
-        console.error("Templates: latest real order fetch failed", e);
+        console.error(
+          `Templates: latest real order ${candidate.name} fetch failed`,
+          e,
+        );
       }
       if (realOrder) break;
     }

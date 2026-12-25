@@ -43,7 +43,25 @@ const LINE_ITEM_FIELDS = `
   originalTotalSet { shopMoney { amount } }
 `;
 
-const ORDER_FIELDS = `
+// fulfillmentOrders is a CONNECTION: it needs `nodes { ... }`
+// (querying its fields directly is a GraphQL validation error, which
+// silently emptied the visual editor's "Latest real order"). It also
+// needs a fulfilment-orders scope this app does not request yet, so
+// fetchOrdersByIds retries without this block if Shopify denies it.
+const FULFILLMENT_ORDERS_FIELDS = `
+  fulfillmentOrders(first: 20) {
+    nodes {
+      status
+      assignedLocation { name }
+      lineItems(first: 100) {
+        nodes { lineItem { id } }
+      }
+    }
+  }
+`;
+
+function orderFields(includeFulfillmentOrders: boolean): string {
+  return `
   id
   name
   createdAt
@@ -70,13 +88,7 @@ const ORDER_FIELDS = `
   lineItems(first: 100) {
     nodes { ${LINE_ITEM_FIELDS} }
   }
-  fulfillmentOrders(first: 20) {
-    status
-    assignedLocation { name }
-    lineItems(first: 100) {
-      nodes { lineItem { id } }
-    }
-  }
+  ${includeFulfillmentOrders ? FULFILLMENT_ORDERS_FIELDS : ""}
   fulfillments(first: 20) {
     id
     status
@@ -108,7 +120,9 @@ const ORDER_FIELDS = `
       }
     }
   }
-`;
+
+  `;
+}
 
 // Light queue fields: exactly what the orders-queue table + filters
 // render (status, COD via gateway/tags/outstanding, refund badge via
@@ -193,6 +207,11 @@ interface RawRefund {
     nodes: Array<{ subtotalAmountSet: Money; taxAmountSet: Money }>;
   };
 }
+interface FulfillmentOrderNode {
+  status: string;
+  assignedLocation: { name: string | null } | null;
+  lineItems: { nodes: Array<{ lineItem: { id: string } }> };
+}
 interface RawOrder {
   id: string;
   name: string;
@@ -219,11 +238,10 @@ interface RawOrder {
   shippingLines: { nodes: Array<{ title: string }> };
   lineItems: { nodes: RawLineItem[] };
   refunds?: RawRefund[];
-  fulfillmentOrders?: Array<{
-    status: string;
-    assignedLocation: { name: string | null } | null;
-    lineItems: { nodes: Array<{ lineItem: { id: string } }> };
-  }>;
+  fulfillmentOrders?:
+    | Array<FulfillmentOrderNode>
+    | { nodes: FulfillmentOrderNode[] }
+    | null;
   fulfillments: Array<{
     id: string;
     status: string;
@@ -380,7 +398,10 @@ export function locationByLineItemId(
   raw: Pick<RawOrder, "fulfillmentOrders">,
 ): Map<string, string> {
   const map = new Map<string, string>();
-  for (const fo of raw.fulfillmentOrders ?? []) {
+  const fulfillmentOrders = Array.isArray(raw.fulfillmentOrders)
+    ? raw.fulfillmentOrders
+    : (raw.fulfillmentOrders?.nodes ?? []);
+  for (const fo of fulfillmentOrders) {
     if (fo.status === "CLOSED" || fo.status === "CANCELLED") continue;
     const name = fo.assignedLocation?.name?.trim();
     if (!name) continue;
@@ -470,6 +491,23 @@ export interface OrderFilters {
   tag?: string;
 }
 
+/** A bare number (optionally "#1020") is an exact order-number
+ *  search, never Shopify's fuzzy text search — bare "1020" also
+ *  returned #1001–#1004 in QA. Returns the number without leading
+ *  zeros, or null for text (customer name / email) searches. */
+export function exactOrderNumber(search: string | undefined): string | null {
+  const match = search?.trim().match(/^#(\d+)$|^(\d+)$/);
+  if (!match) return null;
+  return (match[1] ?? match[2]).replace(/^0+(?=\d)/, "");
+}
+
+/** Does an order name carry exactly this order number? "#1020" and
+ *  prefixed "EN1020" match 1020; "#11020" and "#10201" do not. */
+export function orderNameMatchesNumber(name: string, number: string): boolean {
+  const trailing = name.trim().match(/(\d+)$/)?.[1];
+  return trailing !== undefined && trailing.replace(/^0+(?=\d)/, "") === number;
+}
+
 export function buildOrderSearchQuery(filters: OrderFilters): string {
   const parts: string[] = [];
   if (filters.fulfilmentStatus === "unfulfilled") parts.push("fulfillment_status:unfulfilled");
@@ -478,7 +516,13 @@ export function buildOrderSearchQuery(filters: OrderFilters): string {
   if (filters.fulfilmentStatus === "unfulfilled_or_partial")
     parts.push("(fulfillment_status:unfulfilled OR fulfillment_status:partial)");
   if (filters.tag) parts.push(`tag:'${filters.tag.replaceAll("'", "")}'`);
-  if (filters.search) parts.push(filters.search.replace(/[^\w\s#@.-]/g, " ").trim());
+  const exactNumber = exactOrderNumber(filters.search);
+  if (exactNumber) {
+    parts.push(`name:#${exactNumber}`);
+  } else if (filters.search) {
+    // Text search: customer name / email, as typed.
+    parts.push(filters.search.replace(/[^\w\s#@.-]/g, " ").trim());
+  }
   return parts.filter(Boolean).join(" ");
 }
 
@@ -749,8 +793,12 @@ export async function fetchQueueOrdersWithMeta(
       },
     );
     fetched += data.orders.nodes.length;
+    const exactNumber = exactOrderNumber(filters.search);
     for (const raw of data.orders.nodes) {
       const order = mapQueueOrder(raw);
+      // Shopify name search can still partial-match; an order-number
+      // search must return that order only.
+      if (exactNumber && !orderNameMatchesNumber(order.name, exactNumber)) continue;
       if (filters.payment === "cod" && !order.isCod) continue;
       if (filters.payment === "prepaid" && order.isCod) continue;
       if (accept && !accept(order)) continue;
@@ -785,16 +833,31 @@ export async function fetchOrdersByIds(
   const orders: PrintOrder[] = [];
   for (let i = 0; i < ids.length; i += 100) {
     const chunk = ids.slice(i, i + 100);
-    const data = await graphqlJson<{ nodes: Array<RawOrder | null> }>(
-      admin,
-      `#graphql
-        query PrintOrdersByIds($ids: [ID!]!) {
-          nodes(ids: $ids) {
-            ... on Order { ${ORDER_FIELDS} }
-          }
-        }`,
-      { ids: chunk },
-    );
+    const fetchChunk = (includeFulfillmentOrders: boolean) =>
+      graphqlJson<{ nodes: Array<RawOrder | null> }>(
+        admin,
+        `#graphql
+          query PrintOrdersByIds($ids: [ID!]!) {
+            nodes(ids: $ids) {
+              ... on Order { ${orderFields(includeFulfillmentOrders)} }
+            }
+          }`,
+        { ids: chunk },
+      );
+    let data: { nodes: Array<RawOrder | null> };
+    try {
+      data = await fetchChunk(true);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/fulfillmentOrders|fulfilment.?orders|access denied/i.test(message)) throw error;
+      // Pick-list locations are optional; never let a missing
+      // fulfilment-orders scope break printing or previews.
+      console.error(
+        "fetchOrdersByIds: fulfillmentOrders unavailable, retrying without pick-list locations:",
+        message,
+      );
+      data = await fetchChunk(false);
+    }
     for (const node of data.nodes) {
       if (node && node.id) orders.push(mapOrder(node));
     }

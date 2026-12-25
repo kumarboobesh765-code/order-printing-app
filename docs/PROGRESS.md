@@ -349,3 +349,15 @@ support, privacy, Plans, printed documents, email sender default) +
 README/docs/listing assets/screenshots. Repo, dev store
 (`order-printing-dev.myshopify.com`) and dev app
 ("Order Printing Dev") names unchanged.
+
+## QA fixes — search, latest real order, Plans wording (2026-12-25)
+Numeric Orders search ("1020" / "#1020") is now an exact order-number
+search (`name:#1020` + in-app exact-name guard); text search still
+matches customer name/email. Root cause of visual editor "Latest
+real order (none)": `fulfillmentOrders` was queried without `nodes`
+(connection validation error, swallowed by Templates loader) and
+needs a fulfilment-orders scope the app does not request — fixed the
+shape and `fetchOrdersByIds` now logs and retries without pick-list
+locations on scope denial, so printing/previews never empty out.
+Plans: "preview plan" jargon replaced with plain test-plan wording;
+test-mode note kept. Empty tabs showing no select-all is correct.

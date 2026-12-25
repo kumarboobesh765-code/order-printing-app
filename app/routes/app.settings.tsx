@@ -229,9 +229,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       let orderId = orderRef;
       let orderName = orderRef;
       if (!orderRef.startsWith("gid://shopify/Order/")) {
-        const found = await fetchQueueOrders(admin, {
-          search: `name:${orderRef.replace(/^#/, "")}`,
-        }, 10);
+        const found = await fetchQueueOrders(admin, { search: orderRef }, 10);
         const match = found.find(
           (o) => o.name.replace(/^#/, "") === orderRef.replace(/^#/, ""),
         );

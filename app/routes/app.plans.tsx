@@ -49,8 +49,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return {
       cancelled: false,
       error:
-        "A preview plan is active for testing — " +
-        "plan changes are disabled until testing ends.",
+        "Plan changes are turned off while this store is testing. " +
+        "No subscription or charge is involved.",
     };
   }
 
@@ -111,14 +111,15 @@ export default function PlansPage() {
             </s-banner>
           ) : null}
           {data.devOverrideHandle ? (
-            <s-banner tone="info" heading="Preview plan active">
-              The {data.devOverrideHandle} plan is active for testing — no
-              Shopify subscription or charge is involved.
+            <s-banner tone="info" heading="Test plan active">
+              The {data.devOverrideHandle} plan is active on this store for
+              testing. No Shopify subscription or charge is involved, and
+              plan changes are turned off while testing.
             </s-banner>
           ) : null}
           {data.billingIsTest ? (
             <s-banner tone="info" heading="Test mode">
-              Charges are test charges — no real money moves until launch.
+              Charges are test charges — no real money moves.
             </s-banner>
           ) : null}
           <UsageMeter

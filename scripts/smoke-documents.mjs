@@ -25,6 +25,9 @@ import {
   sanitizeCustomHtml,
 } from "../app/lib/custom-template.ts";
 import {
+  buildOrderSearchQuery,
+  exactOrderNumber,
+  fetchOrdersByIds,
   fetchQueueDraftOrders,
   fetchQueueOrders,
   graphqlJson,
@@ -35,6 +38,7 @@ import {
   mapQueueDraftOrder,
   mapQueueOrder,
   mapRefund,
+  orderNameMatchesNumber,
   throttleRetryDelayMs,
 } from "../app/lib/orders.server.ts";
 import { resolveSupportContact } from "../app/lib/support.ts";
@@ -3509,10 +3513,10 @@ console.log("phase1 pdf assertions passed");
       discountedTotalSet: { shopMoney: { amount: "100.00" } },
       originalTotalSet: { shopMoney: { amount: "100.00" } },
     }] },
-    fulfillmentOrders: [
+    fulfillmentOrders: { nodes: [
       { status: "CLOSED", assignedLocation: { name: "Old" }, lineItems: { nodes: [{ lineItem: { id: "gid://shopify/LineItem/1" } }] } },
       { status: "OPEN", assignedLocation: { name: "Main warehouse" }, lineItems: { nodes: [{ lineItem: { id: "gid://shopify/LineItem/1" } }] } },
-    ],
+    ] },
     fulfillments: [], refunds: [],
   };
   const mapped = mapOrder(rawOrder);
@@ -3533,8 +3537,78 @@ console.log("phase1 pdf assertions passed");
   assert.ok(!/image|barcode|fulfillmentOrders|assignedLocation/.test(queueFields), "light query has no pick-list fields");
   assert.ok(ordersSource.includes("variant { id barcode image"), "full query has variant barcode/image");
   assert.ok(ordersSource.includes("assignedLocation { name }"), "full query has location");
+  assert.ok(/fulfillmentOrders\(first: 20\) \{\s*nodes \{/.test(ordersSource), "fulfillmentOrders is a connection: nodes required");
 
   console.log("documents phase2 pick-list assertions passed");
+}
+
+
+// --- QA: exact order-number search + latest-real-order fallback ---
+{
+  assert.equal(exactOrderNumber("1020"), "1020");
+  assert.equal(exactOrderNumber("#1020"), "1020");
+  assert.equal(exactOrderNumber(" 01020 "), "1020");
+  assert.equal(exactOrderNumber("Priya Sharma"), null);
+  assert.equal(exactOrderNumber("priya@example.com"), null);
+  assert.equal(buildOrderSearchQuery({ search: "1020" }), "name:#1020");
+  assert.equal(buildOrderSearchQuery({ search: "#1020" }), "name:#1020");
+  assert.equal(buildOrderSearchQuery({ search: "Priya Sharma" }), "Priya Sharma");
+  assert.ok(orderNameMatchesNumber("#1020", "1020"));
+  assert.ok(orderNameMatchesNumber("EN1020", "1020"));
+  assert.ok(!orderNameMatchesNumber("#1001", "1020"));
+  assert.ok(!orderNameMatchesNumber("#11020", "1020"));
+  assert.ok(!orderNameMatchesNumber("#10201", "1020"));
+
+  // Shopify fuzzy name search returning neighbours: only #1020 survives.
+  const queueRow = (name) => ({
+    id: `gid://shopify/Order/${name.slice(1)}`, name,
+    createdAt: "2026-12-20T10:00:00Z", displayFulfillmentStatus: "UNFULFILLED",
+    displayFinancialStatus: "PAID", tags: [], paymentGatewayNames: [],
+    currencyCode: "INR", totalPriceSet: { shopMoney: { amount: "1.00" } },
+    totalOutstandingSet: { shopMoney: { amount: "0.00" } },
+    shippingAddress: null, billingAddress: null, shippingLines: { nodes: [] },
+    lineItems: { nodes: [] }, fulfillments: [], refunds: [],
+  });
+  let seenQuery = null;
+  const fuzzyAdmin = { graphql: async (_q, opts) => {
+    seenQuery = opts.variables.query;
+    return new Response(JSON.stringify({ data: { orders: {
+      nodes: ["#1020", "#1004", "#1003", "#1002", "#1001"].map(queueRow),
+      pageInfo: { hasNextPage: false, endCursor: null },
+    } } }), { status: 200 });
+  } };
+  const found = await fetchQueueOrders(fuzzyAdmin, { search: "1020" }, 50);
+  assert.equal(seenQuery, "name:#1020");
+  assert.deepEqual(found.map((o) => o.name), ["#1020"], "exact number search only");
+
+  // Full-order fetch denied on fulfillmentOrders scope: retry without
+  // pick-list locations instead of returning nothing (visual editor).
+  let calls = 0;
+  const rawFull = {
+    id: "gid://shopify/Order/1020", name: "#1020", createdAt: "2026-12-20T10:00:00Z",
+    displayFulfillmentStatus: "UNFULFILLED", displayFinancialStatus: "PAID",
+    tags: [], note: null, paymentGatewayNames: [], currencyCode: "INR",
+    subtotalPriceSet: { shopMoney: { amount: "1.00" } },
+    totalTaxSet: { shopMoney: { amount: "0.00" } },
+    totalShippingPriceSet: { shopMoney: { amount: "0.00" } },
+    totalDiscountsSet: { shopMoney: { amount: "0.00" } },
+    totalPriceSet: { shopMoney: { amount: "1.00" } },
+    totalOutstandingSet: { shopMoney: { amount: "0.00" } },
+    taxesIncluded: false, email: null, shippingAddress: null, billingAddress: null,
+    shippingLines: { nodes: [] }, lineItems: { nodes: [] },
+    fulfillments: [], refunds: [],
+  };
+  const deniedAdmin = { graphql: async (q) => {
+    calls++;
+    if (q.includes("fulfillmentOrders")) {
+      return new Response(JSON.stringify({ errors: [{ message: "Access denied for fulfillmentOrders field. Required access: read_merchant_managed_fulfillment_orders" }] }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ data: { nodes: [rawFull] } }), { status: 200 });
+  } };
+  const full = await fetchOrdersByIds(deniedAdmin, ["gid://shopify/Order/1020"]);
+  assert.equal(calls, 2, "retried without fulfillmentOrders");
+  assert.equal(full[0]?.name, "#1020", "latest real order loads despite scope denial");
+  console.log("QA exact-search + latest-order fallback assertions passed");
 }
 
 // --- Documents Phase 2 chunk 3: credit notes + issued snapshots ---
