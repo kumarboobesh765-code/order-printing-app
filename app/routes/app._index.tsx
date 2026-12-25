@@ -277,15 +277,16 @@ export default function Index() {
             limit={data.planLimit}
             planName={data.planName}
           />
-          <s-text color="subdued">
-            Auto-print and print-history reprints are included on every
-            plan, including Free (50 orders/mo, small app branding;
-            reprints never count against usage). Basic removes branding
-            and the limit. No surprise charges — Free hard-stops at its
-            limit.
-          </s-text>
-          <s-button variant="tertiary" href="/app/plans">
-            View plans &amp; settings
+          <ul className="ui-checklist">
+            <li><span className="ui-check" aria-hidden="true">✓</span>Auto-print included on every plan</li>
+            <li><span className="ui-check" aria-hidden="true">✓</span>Reprints never count against usage</li>
+            <li><span className="ui-check" aria-hidden="true">✓</span>{data.planLimit === null
+              ? "Unlimited orders — no branding"
+              : "Free: 50 orders/mo with small app branding"}</li>
+            <li><span className="ui-check" aria-hidden="true">✓</span>No surprise charges — never auto-charged</li>
+          </ul>
+          <s-button variant="primary" href="/app/plans">
+            View plans
           </s-button>
         </s-stack>
       </s-section>
@@ -309,32 +310,23 @@ export default function Index() {
         ) : (
           <s-stack gap="base">
             <s-stack gap="small-100">
-              {data.recentJobs.map((job, index) => (
-                <s-stack key={job.id} gap="small-100">
-                  {index > 0 ? <s-divider /> : null}
+              {data.recentJobs.map((job) => (
+                <div key={job.id} className="ui-row-card">
                   <s-stack gap="small-500">
-                    <s-stack
-                      direction="inline"
-                      gap="small-100"
-                      alignItems="center"
-                      justifyContent="space-between"
-                    >
+                    <s-stack direction="inline" gap="small-100" alignItems="center" justifyContent="space-between">
                       <s-text type="strong">
-                        {formatDateTime(job.createdAt)}
+                        {job.orderCount} order{job.orderCount === 1 ? "" : "s"}
                       </s-text>
-                      {job.isReprint ? (
-                        <s-badge tone="info">Reprint</s-badge>
-                      ) : null}
+                      {job.isReprint ? <s-badge tone="info">Reprint</s-badge> : null}
                     </s-stack>
                     <s-text color="subdued">
-                      {job.orderCount} order{job.orderCount === 1 ? "" : "s"} ·{" "}
-                      {documentListLabel(job.documentTypes)}
+                      {documentListLabel(job.documentTypes)} · {formatDateTime(job.createdAt)}
                     </s-text>
                   </s-stack>
-                </s-stack>
+                </div>
               ))}
             </s-stack>
-            <s-button variant="tertiary" href="/app/history">
+            <s-button variant="secondary" href="/app/history">
               View print history
             </s-button>
           </s-stack>

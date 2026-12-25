@@ -32,9 +32,14 @@ export function loadingProp(
  *  capture synchronously — see lib/events.ts). */
 export { eventChecked, eventValue } from "../lib/events";
 
-/** "2026-12-23T10:30:00.000Z" -> "2026-12-23 10:30" (as before, no TZ shift). */
+/** "2026-12-23T10:30:00.000Z" -> "23 Dec 2026, 10:30 AM" (local time). */
 export function formatDateTime(iso: string): string {
-  return iso.slice(0, 16).replace("T", " ");
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace("T", " ");
+  return d.toLocaleString(undefined, {
+    day: "numeric", month: "short", year: "numeric",
+    hour: "numeric", minute: "2-digit",
+  });
 }
 
 export function formatDate(iso: string): string {
@@ -96,59 +101,37 @@ export function statusLabel(status: string): string {
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
-/** Usage meter + caption for a plan limit (null limit = unlimited). */
+/** Usage meter: plan badge, big usage number, limit visual. */
 export function UsageMeter({
-  usage,
-  limit,
-  planName,
-}: {
-  usage: number;
-  limit: number | null;
-  planName?: string;
-}) {
-  if (limit === null) {
-    return (
-      <s-stack gap="small-100">
-        {planName ? (
-          <s-stack direction="inline" gap="small-100" alignItems="center">
-            <s-badge tone="info">{planName}</s-badge>
-            <s-text>{usage} printed orders this month · unlimited</s-text>
-          </s-stack>
-        ) : (
-          <s-text>{usage} printed orders this month · unlimited</s-text>
-        )}
-      </s-stack>
-    );
-  }
-  const remaining = Math.max(0, limit - usage);
-  const tone =
-    usage >= limit ? "critical" : usage >= limit * 0.8 ? "warning" : "success";
+  usage, limit, planName,
+}: { usage: number; limit: number | null; planName?: string }) {
+  const remaining = limit === null ? null : Math.max(0, limit - usage);
+  const tone = limit === null ? "success"
+    : usage >= limit ? "critical" : usage >= limit * 0.8 ? "warning" : "success";
   return (
-    <s-stack gap="small-100">
-      {planName ? (
-        <s-stack direction="inline" gap="small-100" alignItems="center">
-          <s-badge tone="info">{planName}</s-badge>
-          <s-text>
-            {usage} / {limit} printed orders this month
+    <div className="ui-usage">
+      <s-stack direction="inline" gap="small-100" alignItems="center" justifyContent="space-between">
+        {planName ? <s-badge tone="info">{planName} plan</s-badge> : <span />}
+        <s-text color="subdued">This month</s-text>
+      </s-stack>
+      <div className="ui-usage-number">
+        {usage}
+        <span className="ui-usage-limit">{limit === null ? " / unlimited" : ` / ${limit}`}</span>
+      </div>
+      <div className="ui-usage-label">printed orders</div>
+      {limit === null ? (
+        <s-badge tone="success" icon="check">No monthly limit</s-badge>
+      ) : (
+        <s-stack gap="small-500">
+          <s-progress value={Math.min(usage, limit)} max={limit} tone={tone}
+            accessibilityLabel={`Monthly usage: ${usage} of ${limit} printed orders`} />
+          <s-text color="subdued">
+            {remaining && remaining > 0 ? `${remaining} orders left this month`
+              : "Limit reached — printing pauses until next month or an upgrade. Never auto-charged."}
           </s-text>
         </s-stack>
-      ) : (
-        <s-text>
-          {usage} / {limit} printed orders this month
-        </s-text>
       )}
-      <s-progress
-        value={Math.min(usage, limit)}
-        max={limit}
-        tone={tone}
-        accessibilityLabel={`Monthly usage: ${usage} of ${limit} printed orders`}
-      />
-      <s-text color="subdued">
-        {remaining > 0
-          ? `${remaining} orders left this month.`
-          : "Limit reached — printing pauses until next month or an upgrade. You are never auto-charged."}
-      </s-text>
-    </s-stack>
+    </div>
   );
 }
 

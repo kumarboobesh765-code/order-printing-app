@@ -64,6 +64,15 @@ const UI_CSS = `
   .ui-row-card { background:#ffffff; border:1px solid #e3e3e3;
     border-radius:12px; padding:13px 15px;
     box-shadow:0 1px 0 rgba(0,0,0,.05); }
+  .ui-usage { background:#f7f7f7; border:1px solid #e3e3e3; border-radius:12px;
+    padding:16px; display:flex; flex-direction:column; gap:8px; }
+  .ui-usage-number { font-size:36px; font-weight:750; line-height:1; letter-spacing:-.03em; color:#1a1a1a; }
+  .ui-usage-limit { font-size:16px; font-weight:600; color:#616161; letter-spacing:0; }
+  .ui-usage-label { font-size:13px; color:#616161; margin-top:-4px; }
+  .ui-checklist { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:8px;
+    font-size:13.5px; color:#303030; }
+  .ui-checklist li { display:flex; gap:8px; align-items:flex-start; line-height:1.45; }
+  .ui-check { color:#007a5c; font-weight:700; flex:none; }
   @media (prefers-reduced-motion: reduce) {
     .ui-action-card { transition:none; }
   }
