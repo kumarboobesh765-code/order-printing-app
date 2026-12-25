@@ -4,7 +4,7 @@ import { SelectAllControl } from "./select-all-control";
 import { formatDate, formatMoney, statusLabel } from "../ui";
 
 export const ORDERS_PAGE_CSS = `
-.orders-top-bar{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #e3e3e3;height:56px;box-sizing:border-box;padding:8px 4px;display:flex;align-items:center;gap:8px}
+.orders-top-bar{position:sticky;top:0;z-index:5;background:#fff;border-bottom:1px solid #e3e3e3;min-height:56px;box-sizing:border-box;padding:8px 4px;display:flex;flex-direction:column;justify-content:center;gap:8px}
 .orders-tabs{display:flex;gap:8px;flex-wrap:nowrap;align-items:center;width:100%;min-width:0;overflow-x:auto}
 .orders-tab{border:1px solid #c9cccf;background:#fff;border-radius:8px;padding:6px 12px;cursor:pointer;font:inherit;white-space:nowrap;flex:none}
 .orders-tab[aria-pressed="true"]{background:#1a1a1a;color:#fff;border-color:#1a1a1a}

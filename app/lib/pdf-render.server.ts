@@ -11,7 +11,7 @@ export function chromiumPath(): string | null {
   const candidates = [process.env.CHROMIUM_PATH, "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"].filter(Boolean) as string[];
   return candidates.find((c) => existsSync(c)) ?? null;
 }
-export const CHROMIUM_UNAVAILABLE = "PDF rendering is not available on this server yet (Chromium/worker not installed). Browser printing and HTML ZIP export still work.";
+export const CHROMIUM_UNAVAILABLE = "PDF generation is not available yet. Browser printing and HTML ZIP export still work.";
 
 /** Inline remote https images with SSRF/size/time limits; drop others. */
 export async function inlineRemoteImages(html: string): Promise<string> {

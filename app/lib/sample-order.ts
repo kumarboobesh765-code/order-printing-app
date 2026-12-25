@@ -79,7 +79,7 @@ export const SAMPLE_ORDER: PrintOrder = {
       taxRefunded: "0.00",
     },
   ],
-  subtotal: "1399.00",
+  subtotal: "1499.00",
   totalTax: "0.00",
   totalShipping: "49.00",
   totalDiscounts: "100.00",

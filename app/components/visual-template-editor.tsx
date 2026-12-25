@@ -125,7 +125,7 @@ export function VisualTemplateEditor({ template, settings: rawSettings, realOrde
       <div style={{ display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center", marginBottom: 12 }}>
         <input aria-label="Template name" value={name} style={{ ...inputStyle, width: 220 }}
           onChange={(e) => { setName(e.target.value); setDirty(true); dirtyRef.current = true; }} />
-        <span style={{ fontSize: 12, background: "#eaf2ff", borderRadius: 999, padding: "3px 9px" }}>Visual · published v{Number.isFinite(Number(template?.publishedVersion)) ? Number(template.publishedVersion) : 1}</span>
+        <span style={{ fontSize: 12, background: "#eaf2ff", borderRadius: 999, padding: "3px 9px" }}>{localOnly ? "Visual · new draft — not published yet" : `Visual · published v${Number.isFinite(Number(template?.publishedVersion)) ? Number(template.publishedVersion) : 1}`}</span>
         {dirty ? <span style={{ fontSize: 12, background: "#fff4d6", borderRadius: 999, padding: "3px 9px" }}>Unsaved changes</span> : null}
         {localOnly ? <span style={{ fontSize: 12 }}>Not saved yet — Save draft or Publish to keep it.</span> : null}
         <button type="button" onClick={undo} disabled={!past.length}>Undo</button>

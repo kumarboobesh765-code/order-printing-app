@@ -85,9 +85,19 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const shop = await ensureShop(session.shop);
   let realOrder = null;
   try {
-    const recent = await fetchQueueOrders(admin, {}, 1);
-    if (recent[0]) realOrder = (await fetchOrdersByIds(admin, [recent[0].id]))[0] ?? null;
-  } catch { realOrder = null; }
+    const recent = await fetchQueueOrders(admin, {}, 5);
+    for (const candidate of recent) {
+      try {
+        realOrder = (await fetchOrdersByIds(admin, [candidate.id]))[0] ?? null;
+      } catch (e) {
+        console.error("Templates: latest real order fetch failed", e);
+      }
+      if (realOrder) break;
+    }
+  } catch (e) {
+    console.error("Templates: recent orders fetch failed", e);
+    realOrder = null;
+  }
   const presets = await db.templatePreset.findMany({
     where: { shopId: shop.id },
     orderBy: { createdAt: "desc" },

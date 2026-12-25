@@ -1,37 +1,27 @@
 import type { ReactNode } from "react";
 import type { SelectionBarState } from "../../lib/orders-page";
-import { SelectAllControl } from "./select-all-control";
 
-// Orders top bar: one sticky bar that swaps in place at the same
-// height, so the list never jumps. Nothing selected: tabs + search
-// (passed as children). Something selected: select-all checkbox,
-// "N selected", Clear, and the page's only Print button. There is
-// no bottom print bar and no Change panel; Print opens the print
-// dialog ("Print N orders") where templates/paper/options are
-// chosen before anything is sent to the printer.
+// Orders top bar: tabs + search always stay visible. When orders are
+// selected, a selection row appears below them (count, Clear, Print).
+// Select-all lives only in the list header — no duplicate here.
 
 export function OrdersTopBar({
   bar,
-  onSelectAllChange,
   onClear,
   onPrintClick,
   children,
 }: {
   bar: SelectionBarState;
-  onSelectAllChange: (checked: boolean) => void;
+  onSelectAllChange?: (checked: boolean) => void;
   onClear: () => void;
-  /** Open the print dialog for the current selection. */
   onPrintClick: () => void;
-  /** Tabs + search, shown while nothing is selected. */
   children: ReactNode;
 }) {
   return (
     <div className="orders-top-bar">
-      {bar.mode === "tabs" ? (
-        children
-      ) : (
+      {children}
+      {bar.mode !== "tabs" ? (
         <div className="orders-selection-bar">
-          <SelectAllControl bar={bar} onChange={onSelectAllChange} />
           <s-text type="strong">{bar.label}</s-text>
           <s-button type="button" variant="tertiary" onClick={onClear}>
             Clear
@@ -47,7 +37,7 @@ export function OrdersTopBar({
             </s-button>
           </span>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

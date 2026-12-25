@@ -49,8 +49,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return {
       cancelled: false,
       error:
-        `Dev plan override is active (DEV_PLAN_OVERRIDE=${override.handle}) — ` +
-        "plan changes are disabled until it is removed.",
+        "A preview plan is active for testing — " +
+        "plan changes are disabled until testing ends.",
     };
   }
 
@@ -111,15 +111,14 @@ export default function PlansPage() {
             </s-banner>
           ) : null}
           {data.devOverrideHandle ? (
-            <s-banner tone="info" heading="Dev plan override active">
-              DEV_PLAN_OVERRIDE is forcing the {data.devOverrideHandle} plan
-              for testing — no Shopify subscription is involved.
+            <s-banner tone="info" heading="Preview plan active">
+              The {data.devOverrideHandle} plan is active for testing — no
+              Shopify subscription or charge is involved.
             </s-banner>
           ) : null}
           {data.billingIsTest ? (
-            <s-banner tone="info" heading="Test billing mode">
-              Charges are test charges (BILLING_TEST is on) — no real money
-              moves until launch.
+            <s-banner tone="info" heading="Test mode">
+              Charges are test charges — no real money moves until launch.
             </s-banner>
           ) : null}
           <UsageMeter
@@ -154,6 +153,11 @@ export default function PlansPage() {
                       </>
                     )}
                   </div>
+                  <s-text color="subdued">
+                      {plan.monthlyOrderLimit === null
+                        ? "Unlimited printed orders — no monthly cap"
+                        : `${plan.monthlyOrderLimit} printed orders per month`}
+                    </s-text>
                   <div style={{ display: "grid", gap: 8, flex: 1 }}>
                     {plan.features.map((feature) => (
                       <div key={feature} className="ui-check">

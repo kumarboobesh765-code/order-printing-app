@@ -32,6 +32,7 @@ export default function App() {
         <s-link href="/app" rel="home">
           Home
         </s-link>
+        <s-link href="/app">Home</s-link>
         <s-link href="/app/orders">Orders</s-link>
         <s-link href="/app/documents">Documents</s-link>
         <s-link href="/app/templates">Templates</s-link>

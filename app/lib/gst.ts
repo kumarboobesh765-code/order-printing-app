@@ -328,13 +328,13 @@ export function normalizeGstSettings(
     const n = Math.floor(Number(value));
     return Number.isFinite(n) && n >= 1 ? Math.min(n, 999999999) : 1;
   };
-  const gstin = normalizeGstin(str(input.gstin, 30) || fallback.taxNumber || "");
+  const gstin = normalizeGstin(str(input.gstin, 30) || (input.enabled === true ? fallback.taxNumber || "" : ""));
   const gstinState = validateGstin(gstin).stateCode;
   const stateCode = gstStateByCode(str(input.stateCode, 2))?.code ?? gstinState ?? "";
   return {
     enabled: input.enabled === true,
-    legalName: str(input.legalName, 200) || (fallback.storeName ?? ""),
-    address: str(input.address, 1000) || (fallback.storeAddress ?? ""),
+    legalName: str(input.legalName, 200) || (input.enabled === true ? fallback.storeName ?? "" : ""),
+    address: str(input.address, 1000) || (input.enabled === true ? fallback.storeAddress ?? "" : ""),
     gstin,
     stateCode,
     invoiceSeriesPrefix: str(input.invoiceSeriesPrefix, 16) || "INV-",

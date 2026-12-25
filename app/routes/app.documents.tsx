@@ -159,8 +159,8 @@ export default function DocumentsPage() {
         <s-stack gap="small-100">
           <s-text type="strong">Reports — last {data.report.days} days</s-text>
           {data.reportsGate ? <s-banner tone="info" heading="Pro plan feature">{data.reportsGate}</s-banner> : (<>
-          <s-text>Printed documents: {data.report.printedDocuments} · Failures: {data.report.failures} · Automation runs: {data.report.automation.total} ({data.report.automation.success} success, {data.report.automation.failed} failed{data.report.automation.successRate !== null ? `, ${data.report.automation.successRate}% success` : ""})</s-text>
-          <s-text color="subdued">By type: {data.report.documentsByType.map(x=>`${x.type.replaceAll("_"," ")} ${x.count}`).join(" · ") || "none yet"}</s-text>
+          <s-text>Documents printed (from print history — usage counts orders, not documents): {data.report.printedDocuments} · Failures: {data.report.failures} · Automation runs: {data.report.automation.total} ({data.report.automation.success} success, {data.report.automation.failed} failed{data.report.automation.successRate !== null ? `, ${data.report.automation.successRate}% success` : ""})</s-text>
+          <s-text color="subdued">Documents created by type: {data.report.documentsByType.map(x=>`${x.type.replaceAll("_"," ")} ${x.count}`).join(" · ") || "none yet"}</s-text>
           <s-text color="subdued">Emails: {data.report.emailsByStatus.map(x=>`${x.status} ${x.count}`).join(" · ") || "none yet"}</s-text>
           <s-text color="subdued">Most used templates: {data.report.topTemplates.map(x=>`${x.template} ${x.count}`).join(" · ") || "none yet"}</s-text>
           <a href="?report=csv">Download report CSV</a></>)}
@@ -192,7 +192,7 @@ export default function DocumentsPage() {
           </s-stack>
         ) : null}
         {data.docs.length === 0 ? (
-          <s-paragraph>No documents yet. Select orders and choose Download PDF, or {params.get("q") ? "clear the search." : "generate one from Orders."}</s-paragraph>
+          <s-paragraph>{params.get("q") || data.status ? "No generated PDF/ZIP files match this search. Printed and issued documents above come from print history." : "No generated PDF/ZIP files yet. Select orders and choose Download PDF, or generate one from Orders. Printed and issued documents above come from print history."}</s-paragraph>
         ) : (
           <s-stack gap="base">
             {data.docs.map((d) => (

@@ -2042,9 +2042,10 @@ console.log("phase 4 throttle/cost assertions passed");
   assert.ok(!ordersRoute4.includes("orders-print-bar"), "no bottom bar markup");
   assert.ok(!ordersRoute4.includes("Select all shown ("), "select-all moved into the top bar");
   assert.ok(topBar.includes("bar.label"), "top bar shows N selected");
-  assert.ok(topBar.includes("SelectAllControl"), "top bar select-all checkbox");
-  // Select-all is always visible with a text label + count: in the
-  // list header before anything is selected, and in the top bar.
+  assert.ok(!topBar.includes("SelectAllControl"), "no duplicate select-all in top bar; tabs/search stay visible");
+  assert.ok(topBar.includes("{children}"), "tabs + search always rendered");
+  // Select-all is always visible with a text label + count, once:
+  // in the list header.
   const selectAllControl = readFileSync(
     new URL("../app/components/orders/select-all-control.tsx", import.meta.url), "utf8",
   );
@@ -4176,3 +4177,26 @@ import { scrubContext } from "../app/lib/monitoring.server.ts";
   assert.deepEqual(scrubbed, { route: "health", count: 3 });
 }
 console.log("phase7 operator/monitoring assertions passed");
+
+// --- QA fixes 2026-12-25: sample math, GST fallback, Basic unlimited ---
+{
+  const { SAMPLE_ORDER } = await import("../app/lib/sample-order.ts");
+  const itemsTotal = SAMPLE_ORDER.items.reduce((s, i) => s + Number(i.lineTotal), 0);
+  assert.equal(Number(SAMPLE_ORDER.subtotal), itemsTotal, "sample subtotal = items");
+  assert.equal(
+    Number(SAMPLE_ORDER.subtotal) - Number(SAMPLE_ORDER.totalDiscounts) +
+      Number(SAMPLE_ORDER.totalShipping) + Number(SAMPLE_ORDER.totalTax),
+    Number(SAMPLE_ORDER.total), "sample discount line reconciles to total");
+  const { normalizeGstSettings } = await import("../app/lib/gst.ts");
+  const off = normalizeGstSettings({ enabled: false },
+    { taxNumber: "29ABCDE1234F1ZW", storeName: "Store", storeAddress: "Addr" });
+  assert.equal(off.legalName, "", "GST off: no store-name prefill");
+  assert.equal(off.gstin, "", "GST off: no tax-number prefill");
+  const saved = normalizeGstSettings(
+    { enabled: false, legalName: "Real Co", gstin: "29ABCDE1234F1ZW" },
+    { storeName: "Store" });
+  assert.equal(saved.legalName, "Real Co", "saved merchant GST data kept while off");
+  assert.equal(PLANS.find((p) => p.handle === "basic").monthlyOrderLimit, null,
+    "Basic unlimited, not 50");
+}
+console.log("qa-fix assertions passed");

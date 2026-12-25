@@ -379,7 +379,7 @@ export default function AutomationsPage() {
           <s-section heading="Email"
             subheading={data.emailConfigured
               ? "Email service configured."
-              : "Email service not configured yet (RESEND_API_KEY) — emails queue and send once it is set."}>
+              : "Email sending is not set up yet — emails queue and send once it is ready."}>
             <s-stack gap="base">
               <Form method="post">
                 <input type="hidden" name="intent" value="email-settings" />
