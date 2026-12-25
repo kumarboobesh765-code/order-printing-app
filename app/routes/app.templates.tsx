@@ -1986,19 +1986,16 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
               alignItems="start"
             >
               <s-stack direction="block" gap="small-200">
-                <s-heading>Syntax help &amp; variables</s-heading>
+                <s-heading>Template code help</s-heading>
                 <s-paragraph>
-                  <code>{"{{ order.total | money }}"}</code> prints a
-                  value (filters: <code>money</code>, <code>date</code>,{" "}
-                  <code>upcase</code>, <code>downcase</code>,{" "}
-                  <code>{'default: "text"'}</code>).{" "}
-                  <code>{"{% for item in order.line_items %}…{% endfor %}"}</code>{" "}
-                  loops items.{" "}
-                  <code>{"{% if order.cod %}…{% else %}…{% endif %}"}</code>{" "}
-                  and <code>{"{% unless %}"}</code> show/hide blocks.
-                  Unknown variables print empty, values are escaped, and{" "}
-                  <code>&lt;script&gt;</code> / event handlers are
-                  stripped on save.
+                  Paste a code snippet below into your template and it is
+                  replaced with real order details when printing. For
+                  example, <code>{"{{ order.total | money }}"}</code>{" "}
+                  prints the order total as money. Use the item loop
+                  snippet to list products, and the COD snippet to show
+                  a collect-cash message only on COD orders. If a code
+                  has no value for an order, it prints nothing. Scripts
+                  are removed when you save, for safety.
                 </s-paragraph>
                 {CUSTOM_TEMPLATE_VARIABLES.map((v) => (
                   <s-paragraph key={v.token}>

@@ -7,7 +7,7 @@ import type {
 import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { featureGateMessage, visiblePlansFor } from "../config/plans";
+import { featureGateMessage } from "../config/plans";
 import { getSupportContact } from "../lib/support.server";
 import { effectivePlan } from "../lib/billing.server";
 import db from "../db.server";
@@ -506,7 +506,7 @@ export default function SettingsPage() {
                 onChange={(e) => setByFulfilment(eventChecked(e))}
               />
               <s-switch
-                label="Auto-email invoice to customer on new orders (needs email service configured)"
+                label="Auto-email invoice to customer on new orders"
                 name="autoEmailInvoice"
                 value="on"
                 {...checkedProp(autoEmailInvoice)}
@@ -881,7 +881,7 @@ export default function SettingsPage() {
             <s-text type="strong">Edit labels for the selected language (blank = built-in)</s-text>
             <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
               {LABEL_KEYS.map((key) => (
-                <s-text-field key={key} label={key} name={`label_${key}`} value={documentLabels(data.templateSettings.documentLanguage, data.templateSettings.labelOverrides)[key]} />
+                <s-text-field key={key} label={key.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase())} name={`label_${key}`} value={documentLabels(data.templateSettings.documentLanguage, data.templateSettings.labelOverrides)[key]} />
               ))}
             </s-grid>
             <s-button type="submit" variant="primary">Save language & codes</s-button>
@@ -891,7 +891,7 @@ export default function SettingsPage() {
 
       <s-section
         heading="Auto-print"
-        subheading="Included on every plan, including Free (50 orders/mo). This is the migrated auto-print rule — manage all rules in Automations. New orders go to the Print station (Automations tab) while it stays open; each batch opens the print dialog there for confirmation, unless silent printing is set up on that device."
+        subheading="Included on every plan, including Free. New orders go to the Print station while it stays open; confirm each batch there, unless silent printing is set up on that device. Manage all rules in Automations."
       >
         <Form method="post">
           <s-stack gap="base">
@@ -967,44 +967,12 @@ export default function SettingsPage() {
           />
           <s-text color="subdued">Usage for {data.shopDomain}.</s-text>
 
-          <s-stack gap="small-100">
-            {visiblePlansFor(data.plan.handle).map((plan, index) => {
-              const isCurrent = plan.handle === data.plan.handle;
-              return (
-                <s-stack key={plan.handle} gap="small-100">
-                  {index > 0 ? <s-divider /> : null}
-                  <s-stack gap="small-500">
-                    <s-stack
-                      direction="inline"
-                      gap="small-100"
-                      alignItems="center"
-                      justifyContent="space-between"
-                    >
-                      <s-text type="strong">{plan.name}</s-text>
-                      {isCurrent ? (
-                        <s-badge tone="success">Current plan</s-badge>
-                      ) : null}
-                    </s-stack>
-                    <s-text color="subdued">
-                      {plan.priceUsd === 0
-                        ? "Free"
-                        : `$${plan.priceUsd.toFixed(2)}/mo`}{" "}
-                      · {plan.features.join(" · ")}
-                    </s-text>
-                  </s-stack>
-                </s-stack>
-              );
-            })}
-          </s-stack>
+          <s-button variant="secondary" href="/app/plans">View plans</s-button>
 
           <s-text color="subdued">
             The free plan hard-stops at its limit — never a surprise charge.
           </s-text>
-          {data.support.setupWarning ? (
-            <s-banner tone="warning" heading="Support email not configured">
-              {data.support.setupWarning}
-            </s-banner>
-          ) : data.support.email ? (
+          {data.support.email ? (
             <s-text color="subdued">
               Template setup help:{" "}
               <s-link href={`mailto:${data.support.email}`}>
@@ -1013,7 +981,7 @@ export default function SettingsPage() {
             </s-text>
           ) : (
             <s-text color="subdued">
-              Support contact is not configured yet.
+              Need help? Use the chat bubble at the bottom right.
             </s-text>
           )}
         </s-stack>

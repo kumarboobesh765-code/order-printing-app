@@ -72,7 +72,7 @@ const UI_CSS = `
   .ui-checklist { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:8px;
     font-size:13.5px; color:#303030; }
   .ui-checklist li { display:flex; gap:8px; align-items:flex-start; line-height:1.45; }
-  .ui-check { color:#007a5c; font-weight:700; flex:none; }
+  .ui-check-mark { color:#007a5c; font-weight:700; flex:none; }
   @media (prefers-reduced-motion: reduce) {
     .ui-action-card { transition:none; }
   }

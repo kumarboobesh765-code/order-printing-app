@@ -17,6 +17,7 @@ interface TawkApi {
   onLoad?: () => void;
   visitor?: { name?: string };
   customStyle?: Record<string, unknown>;
+  minimize?: () => void;
   setAttributes?: (
     attributes: Record<string, string>,
     callback?: (error?: unknown) => void,
@@ -73,6 +74,8 @@ export function TawkChat({
           // Ignore.
         }
         identify();
+        // Keep the bubble, but never auto-open the greeting/chat.
+        try { window.Tawk_API?.minimize?.(); } catch { /* bubble stays */ }
       };
 
       if (document.getElementById(SCRIPT_ID)) {

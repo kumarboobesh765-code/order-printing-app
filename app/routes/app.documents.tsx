@@ -8,7 +8,7 @@ import { signDownloadToken } from "../lib/storage.server";
 import { enqueuePdfJob } from "../lib/queue.server";
 import { fetchPrintableByIds } from "../lib/orders.server";
 import { queueManualEmail } from "../lib/email-messages.server";
-import { PageIntro, formatDateTime } from "../components/ui";
+import { PageIntro, StatCard, documentLabel, formatDateTime, statusLabel } from "../components/ui";
 import { buildReport, reportToCsv } from "../lib/reports";
 import { effectivePlan } from "../lib/billing.server";
 import { featureGateMessage } from "../config/plans";
@@ -159,10 +159,17 @@ export default function DocumentsPage() {
         <s-stack gap="small-100">
           <s-text type="strong">Reports — last {data.report.days} days</s-text>
           {data.reportsGate ? <s-banner tone="info" heading="Pro plan feature">{data.reportsGate}</s-banner> : (<>
-          <s-text>Documents printed (from print history — usage counts orders, not documents): {data.report.printedDocuments} · Failures: {data.report.failures} · Automation runs: {data.report.automation.total} ({data.report.automation.success} success, {data.report.automation.failed} failed{data.report.automation.successRate !== null ? `, ${data.report.automation.successRate}% success` : ""})</s-text>
-          <s-text color="subdued">Documents created by type: {data.report.documentsByType.map(x=>`${x.type.replaceAll("_"," ")} ${x.count}`).join(" · ") || "none yet"}</s-text>
-          <s-text color="subdued">Emails: {data.report.emailsByStatus.map(x=>`${x.status} ${x.count}`).join(" · ") || "none yet"}</s-text>
+          <div className="ui-stats">
+            <StatCard value={String(data.report.printedDocuments)} label="Documents printed" />
+            <StatCard value={String(data.report.documentsByType.reduce((n,x)=>n+x.count,0))} label="PDF / ZIP files created" />
+            <StatCard value={String(data.report.failures)} label="Failed documents" />
+            <StatCard value={data.report.automation.successRate === null ? String(data.report.automation.total) : `${data.report.automation.successRate}%`} label={data.report.automation.successRate === null ? "Automation runs" : "Automation success"} />
+          </div>
+          <s-text color="subdued">Why counts differ: “Documents printed” counts every packing slip, invoice and other document in print jobs. “Files created” counts only PDF/ZIP downloads. Your plan usage counts orders, not documents.</s-text>
+          <s-text color="subdued">Files by type: {data.report.documentsByType.map(x=>`${documentLabel(x.type)} ${x.count}`).join(" · ") || "none yet"}</s-text>
+          <s-text color="subdued">Emails: {data.report.emailsByStatus.map(x=>`${statusLabel(x.status)} ${x.count}`).join(" · ") || "none yet"}</s-text>
           <s-text color="subdued">Most used templates: {data.report.topTemplates.map(x=>`${x.template} ${x.count}`).join(" · ") || "none yet"}</s-text>
+          <s-text color="subdued">Automation runs: {data.report.automation.total} ({data.report.automation.success} succeeded, {data.report.automation.failed} failed)</s-text>
           <a href="?report=csv">Download report CSV</a></>)}
         </s-stack>
         {data.issued.length > 0 ? (
@@ -178,7 +185,7 @@ export default function DocumentsPage() {
               <s-box key={d.id} padding="base" borderWidth="base" borderRadius="base">
                 <s-stack gap="small-100">
                   <s-text type="strong">
-                    {d.type.replaceAll("_", " ")} {d.number ? `· ${d.number}` : ""} {d.orderName ? `· ${d.orderName}` : ""}
+                    {documentLabel(d.type)} {d.number ? `· ${d.number}` : ""} {d.orderName ? `· ${d.orderName}` : ""}
                   </s-text>
                   <s-text>
                     Version {d.version}{d.version > 1 ? " (corrected)" : ""}
@@ -199,7 +206,7 @@ export default function DocumentsPage() {
               <s-box key={d.id} padding="base" borderWidth="base" borderRadius="base">
                 <s-stack gap="small-100">
                   <s-text type="strong">{d.fileName ?? d.type} {d.orderName ? `· ${d.orderName}` : ""}</s-text>
-                  <s-text>{d.type.replaceAll("_", " ")} · {d.status} · {formatDateTime(d.createdAt)}
+                  <s-text>{documentLabel(d.type)} · {statusLabel(d.status)} · {formatDateTime(d.createdAt)}
                     {d.batch && d.batch.total > 1 ? ` · batch ${d.batch.ready}/${d.batch.total} ready` : ""}
                     {d.fileSize ? ` · ${Math.round(d.fileSize / 1024)} KB` : ""}</s-text>
                   {d.failureReason ? <s-banner tone="critical">{d.failureReason}</s-banner> : null}

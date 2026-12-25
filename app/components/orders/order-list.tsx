@@ -11,7 +11,7 @@ export const ORDERS_PAGE_CSS = `
 .orders-selection-bar{display:flex;gap:12px;align-items:center;width:100%;min-width:0}
 .orders-selection-print{margin-left:auto;flex:none}
 .orders-list{border:1px solid #e3e3e3;border-radius:12px;overflow:hidden;background:#fff}
-.orders-head,.orders-row{display:grid;grid-template-columns:36px 110px 1fr 70px 110px 170px;gap:12px;align-items:center;padding:10px 14px}
+.orders-head,.orders-row{display:grid;grid-template-columns:36px 110px 1fr 60px 100px 110px 150px;gap:12px;align-items:center;padding:10px 14px}
 .orders-head{font-weight:600;color:#616161;border-bottom:1px solid #e3e3e3;font-size:13px}
 .orders-select-all{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;color:#1a1a1a;white-space:nowrap}
 .orders-select-all input{width:18px;height:18px;flex:none;cursor:pointer;margin:0}
@@ -29,7 +29,7 @@ export const ORDERS_PAGE_CSS = `
  .orders-cell-check{grid-area:check}.orders-cell-main{grid-area:main}.orders-cell-sub{grid-area:sub}
  .orders-cell-total{grid-area:total;text-align:right}.orders-cell-payment{grid-area:payment;text-align:right}
  .orders-badges{justify-content:flex-end}
- .orders-cell-items{display:none}
+ .orders-cell-items,.orders-cell-status{display:none}
 }
 `;
 
@@ -67,6 +67,7 @@ export function OrderList({
         <span className="orders-head-col">Customer</span>
         <span className="orders-head-col">Items</span>
         <span className="orders-head-col">Total</span>
+        <span className="orders-head-col">Print status</span>
         <span className="orders-head-col">Payment</span>
       </div>
       {orders.map((order) => {
@@ -121,11 +122,12 @@ export function OrderList({
             <span className="orders-cell-total">
               {formatMoney(order.total, order.currency)}
             </span>
+            <span className="orders-cell-status">
+              {order.isPrinted ? <s-badge tone="info">Printed</s-badge>
+                : <span className="orders-sub">Not printed</span>}
+            </span>
             <span className="orders-cell-payment">
               <span className="orders-badges">
-                {order.isPrinted ? (
-                  <s-badge tone="info">Printed</s-badge>
-                ) : null}
                 <s-badge tone={badge.tone}>{badge.label}</s-badge>
               </span>
             </span>

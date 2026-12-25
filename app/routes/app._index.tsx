@@ -140,7 +140,7 @@ export default function Index() {
     {
       done: data.jobCount > 0,
       label:
-        "Print your first batch from the Orders (up to 500 orders, collated in parcel order)",
+        "Print your first batch from Orders (up to 500 orders, in parcel order)",
       href: "/app/orders",
       cta: "Orders",
     },
@@ -262,7 +262,7 @@ export default function Index() {
           <ActionCard href="/app/orders" icon="🖨️" title="Print orders"
             text="Bulk-print up to 500 orders, collated in parcel order." />
           <ActionCard href="/app/station" icon="⚡" title="Print station"
-            text="Leave it open — new Orders here for printing; confirm each batch, or set up silent printing." />
+            text="Leave it open — new orders arrive here for printing. Confirm each batch, or set up silent printing." />
           <ActionCard href="/app/templates" icon="🎨" title="Templates"
             text="5 free designs, every paper size, custom Liquid code." />
           <ActionCard href="/app/history" icon="↩️" title="Print history"
@@ -271,24 +271,24 @@ export default function Index() {
       </s-section>
 
       <s-section slot="aside" heading="Plan & usage">
-        <s-stack gap="base">
+        <div className="ui-row-card"><s-stack gap="base">
           <UsageMeter
             usage={data.usage}
             limit={data.planLimit}
             planName={data.planName}
           />
           <ul className="ui-checklist">
-            <li><span className="ui-check" aria-hidden="true">✓</span>Auto-print included on every plan</li>
-            <li><span className="ui-check" aria-hidden="true">✓</span>Reprints never count against usage</li>
-            <li><span className="ui-check" aria-hidden="true">✓</span>{data.planLimit === null
+            <li><span className="ui-check-mark" aria-hidden="true">✓</span>Auto-print included on every plan</li>
+            <li><span className="ui-check-mark" aria-hidden="true">✓</span>Reprints never count against usage</li>
+            <li><span className="ui-check-mark" aria-hidden="true">✓</span>{data.planLimit === null
               ? "Unlimited orders — no branding"
               : "Free: 50 orders/mo with small app branding"}</li>
-            <li><span className="ui-check" aria-hidden="true">✓</span>No surprise charges — never auto-charged</li>
+            <li><span className="ui-check-mark" aria-hidden="true">✓</span>No surprise charges — never auto-charged</li>
           </ul>
           <s-button variant="primary" href="/app/plans">
             View plans
           </s-button>
-        </s-stack>
+        </s-stack></div>
       </s-section>
 
       <s-section slot="aside" heading="Recent print jobs">

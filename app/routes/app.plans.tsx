@@ -19,7 +19,7 @@ import {
   syncPlanFromBilling,
 } from "../lib/billing.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
-import { PageIntro, UsageMeter } from "../components/ui";
+import { PageIntro, UsageMeter, disabledProp } from "../components/ui";
 import { branding } from "../config/branding";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
@@ -94,6 +94,7 @@ export default function PlansPage() {
   const data = useLoaderData<typeof loader>();
   const actionData = useActionData<typeof action>();
   const current = planByHandle(data.currentHandle);
+  const testing = Boolean(data.devOverrideHandle || data.billingIsTest);
   return (
     <s-page heading="Plans">
       <s-section
@@ -110,16 +111,11 @@ export default function PlansPage() {
               {actionData.error}
             </s-banner>
           ) : null}
-          {data.devOverrideHandle ? (
-            <s-banner tone="info" heading="Test plan active">
-              The {data.devOverrideHandle} plan is active on this store for
-              testing. No Shopify subscription or charge is involved, and
-              plan changes are turned off while testing.
-            </s-banner>
-          ) : null}
-          {data.billingIsTest ? (
-            <s-banner tone="info" heading="Test mode">
-              Charges are test charges — no real money moves.
+          {testing ? (
+            <s-banner tone="info" heading="Testing — plan changes are off">
+              You are on the {current.name} plan for testing. No real
+              subscription or charge is involved, so plan changes are
+              turned off here.
             </s-banner>
           ) : null}
           <UsageMeter
@@ -168,6 +164,10 @@ export default function PlansPage() {
                   </div>
                     {isCurrent ? (
                       <s-badge tone="success">Current plan</s-badge>
+                    ) : testing ? (
+                      <s-button variant="secondary" {...disabledProp(true)}>
+                        Unavailable while testing
+                      </s-button>
                     ) : plan.handle === "free" ? (
                       <Form method="post">
                         <input type="hidden" name="intent" value="cancel" />

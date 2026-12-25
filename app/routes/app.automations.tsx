@@ -21,7 +21,7 @@ import { queueManualEmail, retryDueEmailMessages } from "../lib/email-messages.s
 import { emailConfigured } from "../lib/email.server";
 import { PrintStation } from "../components/print-station";
 import { loader as stationLoader } from "./app.station";
-import { PageIntro, PaperOptions, checkedProp, documentLabel, eventChecked, eventValue, formatDateTime } from "../components/ui";
+import { PageIntro, PaperOptions, checkedProp, disabledProp, documentLabel, eventChecked, eventValue, formatDateTime } from "../components/ui";
 import { DOCUMENT_TYPES, type DocumentType } from "../lib/types";
 
 // Automations: When this happens, if these conditions match, do
@@ -188,6 +188,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { ok: "Email settings saved." };
     }
     if (intent === "manual-email") {
+      if (!emailConfigured()) return { error: "Email is not set up yet, so nothing was sent. Use the chat bubble if you need help." };
       const facts = await factsForOrder(admin as never,
         String(form.get("orderQuery") ?? ""));
       if (!facts?.email) return { error: "Order not found or it has no customer email." };
@@ -199,6 +200,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { ok: `Email for ${facts.orderName}: ${status}.` };
     }
     if (intent === "retry-emails") {
+      if (!emailConfigured()) return { error: "Email is not set up yet, so queued emails cannot be sent." };
       const sent = await retryDueEmailMessages(shop.id);
       return { ok: `Retried queued emails — ${sent} sent.` };
     }
@@ -378,8 +380,8 @@ export default function AutomationsPage() {
 
           <s-section heading="Email"
             subheading={data.emailConfigured
-              ? "Email service configured."
-              : "Email sending is not set up yet — emails queue and send once it is ready."}>
+              ? "Send invoices and other documents to customers by email."
+              : "Email is not set up yet. You can save your wording below, but sending is turned off until email is ready."}>
             <s-stack gap="base">
               <Form method="post">
                 <input type="hidden" name="intent" value="email-settings" />
@@ -388,7 +390,7 @@ export default function AutomationsPage() {
                     name="emailSubject" value={data.emailSettings.subject} />
                   <s-text-area label="Message" name="emailMessage"
                     value={data.emailSettings.message} rows={5} />
-                  <s-switch label="Attach PDF (needs the PDF worker running; otherwise emails wait)"
+                  <s-switch label="Attach a PDF copy (emails wait until the PDF is ready)"
                     name="emailAttachPdf" value="on"
                     {...checkedProp(data.emailSettings.attachPdf)} />
                   <s-button type="submit" variant="primary">Save email settings</s-button>
@@ -402,12 +404,12 @@ export default function AutomationsPage() {
                     {DOCUMENT_TYPES.map((doc) => (
                       <s-option key={doc} value={doc}>{documentLabel(doc)}</s-option>))}
                   </s-select>
-                  <s-button type="submit">Send email</s-button>
+                  <s-button type="submit" {...disabledProp(!data.emailConfigured)}>Send email</s-button>
                 </s-stack>
               </Form>
               <Form method="post">
                 <input type="hidden" name="intent" value="retry-emails" />
-                <s-button type="submit">Retry queued emails</s-button>
+                <s-button type="submit" {...disabledProp(!data.emailConfigured)}>Retry queued emails</s-button>
               </Form>
               {data.emails.length ? (
                 <s-stack gap="small-100">
