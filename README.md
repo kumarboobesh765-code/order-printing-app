@@ -464,6 +464,8 @@ Render auto-deploys `main`.
 | `DATABASE_URL` | yes | Neon Postgres connection string (`?sslmode=require`) |
 | `NODE_ENV` | set by host/Docker | `production` on Render; anything else = development warnings |
 | `SUPPORT_EMAIL` | before launch | Real support inbox shown on landing/privacy/Settings |
+| `TAWK_PROPERTY_ID` | optional | Enables Tawk.to support chat bubble (bottom-right, in-app); widget hidden until set. From tawk.to → Administration → Channels → Chat Widget embed code (`embed.tawk.to/<ID>/<WIDGET>`) |
+| `TAWK_WIDGET_ID` | optional | Tawk widget id from the same embed code; defaults to `default` |
 | `BILLING_TEST` | staging | Test charges unless `false` (set `false` only at public launch) |
 | `RESEND_API_KEY` | optional | Enables auto-email invoices; without it jobs queue pending |
 | `EMAIL_FROM` | optional | From address for invoice email (Resend-verified domain) |

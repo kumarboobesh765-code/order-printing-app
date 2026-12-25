@@ -166,7 +166,11 @@ export default function PrivacyPage() {
         data and do not use it for advertising. Data is processed by
         Shopify, by our hosting and database providers, and — only if
         auto-email invoices are enabled and configured — by our email
-        delivery provider to send the invoice to your customer.
+        delivery provider to send the invoice to your customer. If
+        in-app support chat is enabled, the chat provider (Tawk.to)
+        receives your shop domain and shop name so we can identify
+        your store, plus whatever you type into the chat; no customer
+        data is sent to it.
       </p>
 
       <h2>Retention and deletion</h2>

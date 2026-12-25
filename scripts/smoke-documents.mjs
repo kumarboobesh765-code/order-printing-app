@@ -42,6 +42,7 @@ import {
   throttleRetryDelayMs,
 } from "../app/lib/orders.server.ts";
 import { resolveSupportContact } from "../app/lib/support.ts";
+import { resolveTawkConfig, shopDisplayName } from "../app/lib/tawk.ts";
 import { buildZip, crc32, zipSafeName } from "../app/lib/zip.ts";
 import { pdfPageSpec, remoteImageUrlAllowed, isPrivateIp, retentionCutoff, shouldRunInBackground, documentFileName } from "../app/lib/pdf.ts";
 
@@ -1525,6 +1526,35 @@ assert.deepEqual(resolveSupportContact("", "production"), {
 assert.match(
   resolveSupportContact("not-an-email", "development").setupWarning,
   /not a usable support address/,
+);
+
+// ---- Tawk.to support chat: off unless TAWK_PROPERTY_ID is set ----
+assert.equal(resolveTawkConfig({}), null, "tawk off when env unset");
+assert.equal(resolveTawkConfig({ TAWK_PROPERTY_ID: "  " }), null);
+assert.equal(
+  resolveTawkConfig({ TAWK_PROPERTY_ID: 'x";alert(1)//' }),
+  null,
+  "tawk rejects injectable property id",
+);
+assert.deepEqual(resolveTawkConfig({ TAWK_PROPERTY_ID: " abc123 " }), {
+  propertyId: "abc123",
+  widgetId: "default",
+  embedUrl: "https://embed.tawk.to/abc123/default",
+});
+assert.equal(
+  resolveTawkConfig({ TAWK_PROPERTY_ID: "abc123", TAWK_WIDGET_ID: "w-1_x" })
+    .embedUrl,
+  "https://embed.tawk.to/abc123/w-1_x",
+);
+assert.equal(
+  resolveTawkConfig({ TAWK_PROPERTY_ID: "abc123", TAWK_WIDGET_ID: "../evil" })
+    .widgetId,
+  "default",
+  "tawk invalid widget id falls back to default",
+);
+assert.equal(
+  shopDisplayName("order-printing-dev.myshopify.com"),
+  "Order Printing Dev",
 );
 for (const rel of [
   "../app/config/branding.ts",

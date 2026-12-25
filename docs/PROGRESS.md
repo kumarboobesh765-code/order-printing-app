@@ -361,3 +361,12 @@ shape and `fetchOrdersByIds` now logs and retries without pick-list
 locations on scope denial, so printing/previews never empty out.
 Plans: "preview plan" jargon replaced with plain test-plan wording;
 test-mode note kept. Empty tabs showing no select-all is correct.
+
+## Tawk.to support chat (2026-12-25)
+Bottom-right Tawk.to chat bubble inside the embedded app, off unless
+`TAWK_PROPERTY_ID` is set (`TAWK_WIDGET_ID` optional, default
+`default`). Visitor identified by shop domain + shop name only via
+`Tawk_API.setAttributes` — no customer PII/email/order data. Embed
+failure (blocked/offline) is swallowed; app unaffected. Privacy page
+discloses Tawk.to. Ajith still needs a free tawk.to account/property
+and to set the env vars on Render (or VPS at launch) to switch it on.

@@ -54,6 +54,8 @@ Service → **Environment** → add/verify:
 | `SHOPIFY_APP_URL` | leave blank for the very first deploy | set in Step 4 |
 | `BILLING_TEST` | `true` | already set by blueprint; set `false` only at public launch |
 | `SUPPORT_EMAIL` | real support inbox | shown on landing/`/privacy`/Settings; no placeholder is shown when unset — set it before launch |
+| `TAWK_PROPERTY_ID` | optional | Tawk.to support chat: create free account at tawk.to, add a property, copy IDs from Administration → Channels → Chat Widget embed code (`embed.tawk.to/<PROPERTY>/<WIDGET>`). Bubble appears bottom-right inside the app, labelled with shop domain/name; hidden until set |
+| `TAWK_WIDGET_ID` | optional | widget id from same embed code; leave unset for the default widget |
 | `RESEND_API_KEY` | optional | enables document emails; without it jobs queue pending |
 | `RESEND_WEBHOOK_SECRET` | optional | Resend bounce webhook signing secret (`/webhooks/email/bounce`) |
 | `EMAIL_FROM` | optional | invoice-email From address (Resend-verified domain) |

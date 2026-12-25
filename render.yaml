@@ -40,6 +40,13 @@ services:
       # No placeholder is shown when unset (dev shows a setup warning):
       - key: SUPPORT_EMAIL
         sync: false
+      # Tawk.to support chat (optional; widget hidden until set).
+      # IDs from tawk.to dashboard -> Administration -> Channels ->
+      # Chat Widget -> embed code: embed.tawk.to/<PROPERTY>/<WIDGET>:
+      - key: TAWK_PROPERTY_ID
+        sync: false
+      - key: TAWK_WIDGET_ID
+        sync: false
       # Bearer secret for GET /cron/email-retry (optional):
       - key: CRON_SECRET
         sync: false
