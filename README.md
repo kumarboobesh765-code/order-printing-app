@@ -1,9 +1,9 @@
-# Packora
+# Prinvera
 
 The print station for Shopify warehouses: bulk-print up to 500 orders in
 parcel order (pick list first, then packing slip + invoice per order),
 print by fulfilment for partial shipments, and reprint any single document
-in one click. Final name **Packora** (chosen 2026-12-24); repo,
+in one click. Final name **Prinvera** (chosen 2026-12-25; Packora rejected after close packaging/printing conflicts were found); repo,
 dev store and dev app keep their `order-printing-*` / "Order
 Printing Dev" names. All branding lives in `app/config/branding.ts`.
 

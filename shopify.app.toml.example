@@ -1,4 +1,4 @@
-# Shopify app configuration — Packora (repo codename order-printing-app)
+# Shopify app configuration — Prinvera (repo codename order-printing-app)
 # On Windows: copy to shopify.app.toml OR run `shopify app config link` and
 # create/link the dev app named "Order Printing Dev". The linked
 # shopify.app.toml (with client_id/URLs) is gitignored and stays local.

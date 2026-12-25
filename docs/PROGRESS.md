@@ -323,7 +323,7 @@ screenshots/demo, reviewer instructions). No paid services added.
 Open: identity verification/public distribution/billing test,
 remove DEV_PLAN_OVERRIDE + BILLING_TEST=false at launch, worker +
 always-on hosting approval, backups + tested restore, CI on GitHub,
-audit, trademark/domain clearance for Packora + final
+audit, trademark/domain clearance for Prinvera + final
 icon/screenshots, GST accountant approval,
 translation review, real printer scan test.
 
@@ -336,3 +336,16 @@ Repo, dev store (`order-printing-dev.myshopify.com`) and dev app
 ("Order Printing Dev") names unchanged. Trademark/domain clearance
 still pending — search found no exact Shopify/printing conflict,
 which is not legal clearance.
+
+## Rename — Prinvera (2026-12-25)
+Ajith chose **Prinvera** after Packora was rejected: close existing
+uses in packaging/printing/e-commerce (packora.com custom packaging,
+Packora Prints India, Packora AI commerce studio, Packora packaging
+software) made it too risky pre-submission. Prinvera deep check found
+no exact printing/Shopify conflict; prinvera.com and prinvera.app
+were available at check (not bought). This is screening, not legal
+trademark clearance. Applied via `app/config/branding.ts` (landing,
+support, privacy, Plans, printed documents, email sender default) +
+README/docs/listing assets/screenshots. Repo, dev store
+(`order-printing-dev.myshopify.com`) and dev app
+("Order Printing Dev") names unchanged.
