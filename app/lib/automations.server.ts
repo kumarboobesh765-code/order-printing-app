@@ -5,6 +5,7 @@
 // batches and emails carry action idempotency keys — 5 deliveries
 // create 1 run, 1 document, 1 email, 1 print job, 1 number
 // (numbering itself is stable per order/refund).
+import { randomUUID } from "node:crypto";
 import db from "../db.server";
 import { effectivePlan, planAccessForShop } from "./billing.server";
 import { automationActionGate, planFeatureGate } from "./billing";
@@ -43,7 +44,7 @@ interface ShopRow {
 }
 const autoDb = db as unknown as {
   automation: {
-    upsert: (a: unknown) => Promise<AutomationRow>;
+    createMany: (a: unknown) => Promise<{ count: number }>;
     findMany: (a: unknown) => Promise<AutomationRow[]>;
     findFirst: (a: unknown) => Promise<AutomationRow | null>;
     create: (a: unknown) => Promise<AutomationRow>;
@@ -68,27 +69,32 @@ export { autoDb };
  *  Legacy rules stay in sync with Shop fields both ways so existing
  *  behaviour is unchanged whichever screen the merchant uses. */
 export async function ensureAutomations(shop: ShopRow): Promise<AutomationRow[]> {
-  for (const rule of READY_RULES) {
-    await autoDb.automation.upsert({
-      where: { shopId_sourceKey: { shopId: shop.id, sourceKey: rule.sourceKey } },
-      update: {},
-      create: { shopId: shop.id, name: rule.name, enabled: false,
+  // Prisma upsert is NOT atomic: concurrent calls (webhook + page
+  // load, or 5 duplicate webhooks) can both see "missing" and both
+  // insert, so one dies on the shopId+sourceKey unique index
+  // (P2002). createMany+skipDuplicates is a single
+  // INSERT ... ON CONFLICT DO NOTHING, so racing seeds are a no-op
+  // for the loser instead of an error. Existing rows are untouched
+  // (same semantics as the old upsert update:{}).
+  const now = new Date();
+  await autoDb.automation.createMany({
+    data: [
+      ...READY_RULES.map((rule) => ({
+        id: randomUUID(), shopId: shop.id, name: rule.name, enabled: false,
         event: rule.event, conditionsJson: JSON.stringify(rule.conditions),
-        actionsJson: JSON.stringify(rule.actions), sourceKey: rule.sourceKey },
-    });
-  }
-  for (const rule of legacyRules(shop)) {
-    await autoDb.automation.upsert({
-      where: { shopId_sourceKey: { shopId: shop.id, sourceKey: rule.sourceKey } },
+        actionsJson: JSON.stringify(rule.actions), sourceKey: rule.sourceKey,
+      })),
       // First migration copies Settings; after that the rule is
       // the source of truth (Settings writes it explicitly too).
-      update: {},
-      create: { shopId: shop.id, name: rule.name, enabled: rule.enabled,
-        enabledAt: rule.enabled ? new Date() : null,
+      ...legacyRules(shop).map((rule) => ({
+        id: randomUUID(), shopId: shop.id, name: rule.name, enabled: rule.enabled,
+        enabledAt: rule.enabled ? now : null,
         event: rule.event, conditionsJson: JSON.stringify(rule.conditions),
-        actionsJson: JSON.stringify(rule.actions), sourceKey: rule.sourceKey },
-    });
-  }
+        actionsJson: JSON.stringify(rule.actions), sourceKey: rule.sourceKey,
+      })),
+    ],
+    skipDuplicates: true,
+  });
   return autoDb.automation.findMany({
     where: { shopId: shop.id }, orderBy: { createdAt: "asc" } });
 }

@@ -59,7 +59,7 @@ if (getStorage().kind !== "local") {
 const { reserveOrderUsage, getMonthlyUsage } = await import(
   "../app/lib/usage.server"
 );
-const { runAutomationsForEvent, retryAutomationRun } = await import(
+const { ensureAutomations, runAutomationsForEvent, retryAutomationRun } = await import(
   "../app/lib/automations.server"
 );
 const { actionIdempotencyKey, runIdempotencyKey } = await import(
@@ -196,6 +196,21 @@ await test("usage: 20 concurrent reservations at 49/50 accept exactly 1", async 
   });
   assert(repeat.allowed, "already-counted repeat allowed at limit");
   assertEq(await getMonthlyUsage(freeShop.id), 50, "repeat adds nothing");
+});
+
+// ---- 1b. Automation seeding race: concurrent ensure is idempotent --
+await test("automation seeding: 20 concurrent ensureAutomations, no unique error", async () => {
+  const seedShop = await createShop("seed-race", "pro");
+  const shopRow = await tdb.shop.findUnique({ where: { id: seedShop.id } });
+  assert(shopRow, "seed shop row");
+  const results = await Promise.all(
+    Array.from({ length: 20 }, () =>
+      ensureAutomations(shopRow as never)),
+  );
+  for (const rules of results) assertEq(rules.length, 6, "4 ready + 2 legacy rules");
+  assertEq(
+    await tdb.automation.count({ where: { shopId: seedShop.id } }), 6,
+    "exactly one row per sourceKey");
 });
 
 // ---- 2. Automation: same event 5x = 1 run/doc/email/print job -----
