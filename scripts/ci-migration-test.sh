@@ -72,10 +72,6 @@ echo "== A: migrate diff (migrations vs schema datamodel)"
 # Known, deliberate drift in hand-written migrations that Prisma's
 # datamodel cannot express / does not model:
 #   * expression unique index InvoiceNumberAssignment_shopId_formatted_key
-#   * Automation_enabled_enabledAt_idx (extra plain index)
-#   * DB-level CURRENT_TIMESTAMP defaults on @updatedAt columns
-#   * Shop.emailMessage DB default is the older one-line text; the
-#     schema @default (applied by the Prisma client) is newer
 # Statements matching ONLY those are reported as warnings; any
 # other drift fails. Remove entries here when the drift is fixed.
 diff_out="$(mktemp)"
@@ -96,9 +92,6 @@ elif [ "$diff_code" -eq 2 ]; then
     const sql = fs.readFileSync(process.argv[1], "utf8");
     const known = [
       /DROP INDEX "InvoiceNumberAssignment_shopId_formatted_key"/,
-      /DROP INDEX "Automation_enabled_enabledAt_idx"/,
-      /ALTER TABLE "[A-Za-z]+" ALTER COLUMN "updatedAt" DROP DEFAULT/,
-      /ALTER TABLE "Shop" ALTER COLUMN "emailMessage" SET DEFAULT/,
     ];
     const statements = sql
       .split(";")

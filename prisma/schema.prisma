@@ -62,7 +62,7 @@ model Shop {
   installedAt       DateTime        @default(now())
   uninstalledAt     DateTime?
   createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
+  updatedAt         DateTime        @default(now()) @updatedAt
   printJobs         PrintJob[]
   orderUsages       OrderUsage[]
   webhookEvents     WebhookEvent[]
@@ -184,7 +184,7 @@ model TemplatePreset {
   settingsJson String // same shape as Shop.templateSettingsJson
   isDefault    Boolean  @default(false)
   createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  updatedAt    DateTime @default(now()) @updatedAt
 
   @@index([shopId, documentType])
 }
@@ -203,7 +203,7 @@ model SavedPreset {
   byFulfilment  Boolean  @default(false)
   filtersJson   String? // { fulfilmentStatus, payment, search, tag }
   createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  updatedAt     DateTime @default(now()) @updatedAt
 
   @@index([shopId])
 }
@@ -224,7 +224,7 @@ model AutoPrintJob {
   claimToken  String?   // "<stationId>:<uuid>" — claiming station + batch
   lastError   String?
   createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  updatedAt   DateTime  @default(now()) @updatedAt
   printedAt   DateTime?
   // Phase 5: which automation event queued this job, so a later
   // event (fulfilled) can queue again while duplicate deliveries
@@ -253,7 +253,7 @@ model InvoiceEmailJob {
   nextAttemptAt  DateTime? // retry backoff; null = due now
   lastError      String?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
   sentAt         DateTime?
 
   @@unique([shopId, orderId])
@@ -302,7 +302,7 @@ model Document {
   snapshot       DocumentSnapshot? @relation("DocumentFileSnapshot", fields: [snapshotId], references: [id], onDelete: SetNull)
   snapshots      DocumentSnapshot[] @relation("IssuedDocumentSnapshots")
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([shopId, refundId])
   @@index([shopId, createdAt])
@@ -365,7 +365,7 @@ model TaxRule {
   taxRate      String   @default("") // percent string; blank = shop default
   hsnConfirmed Boolean  @default(false)
   createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  updatedAt    DateTime @default(now()) @updatedAt
 
   @@index([shopId, matchType])
 }
@@ -383,7 +383,7 @@ model NumberSeries {
   prefix        String
   nextNumber    Int      @default(1)
   createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  updatedAt     DateTime @default(now()) @updatedAt
 
   @@unique([shopId, documentType, financialYear])
   @@index([shopId])
@@ -432,7 +432,7 @@ model OrderGstOverride {
   placeOfSupplyReason      String   @default("")
   reverseCharge            Boolean?
   createdAt                DateTime @default(now())
-  updatedAt                DateTime @updatedAt
+  updatedAt                DateTime @default(now()) @updatedAt
 
   @@unique([shopId, orderId])
   @@index([shopId])
@@ -458,11 +458,12 @@ model Automation {
   successCount   Int       @default(0)
   failureCount   Int       @default(0)
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
   runs           AutomationRun[]
 
   @@unique([shopId, sourceKey])
   @@index([shopId, enabled, event])
+  @@index([enabled, enabledAt])
 }
 
 // One execution of one rule for one event occurrence. The unique
@@ -483,7 +484,7 @@ model AutomationRun {
   attempts       Int        @default(1)
   idempotencyKey String     @unique
   createdAt      DateTime   @default(now())
-  updatedAt      DateTime   @updatedAt
+  updatedAt      DateTime   @default(now()) @updatedAt
   finishedAt     DateTime?
   emailMessages  EmailMessage[]
 
@@ -517,7 +518,7 @@ model EmailMessage {
   sentAt            DateTime?
   bouncedAt         DateTime?
   createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  updatedAt         DateTime       @default(now()) @updatedAt
 
   @@index([shopId, status, createdAt])
   @@index([shopId, orderId])
@@ -548,7 +549,7 @@ model CustomerDataExport {
   downloadedAt          DateTime?
   expiresAt             DateTime
   createdAt             DateTime  @default(now())
-  updatedAt             DateTime  @updatedAt
+  updatedAt             DateTime  @default(now()) @updatedAt
 
   @@unique([shopId, requestFingerprint])
   @@index([shopId, status, expiresAt])
@@ -574,7 +575,7 @@ model ShopRedactionJob {
   lastError           String? // generic category only, never file contents
   nextAttemptAt       DateTime?
   createdAt           DateTime  @default(now())
-  updatedAt           DateTime  @updatedAt
+  updatedAt           DateTime  @default(now()) @updatedAt
 
   @@index([status, nextAttemptAt])
 }
@@ -602,7 +603,7 @@ model WebhookEvent {
   startedAt    DateTime?
   finishedAt   DateTime?
   createdAt    DateTime  @default(now())
-  updatedAt    DateTime  @updatedAt
+  updatedAt    DateTime  @default(now()) @updatedAt
 
   @@index([status, updatedAt])
   @@index([shopId, orderId])
@@ -620,5 +621,5 @@ model PdfWorkerHeartbeat {
   chromiumAvailable Boolean  @default(false)
   lastSeenAt        DateTime
   createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  updatedAt         DateTime @default(now()) @updatedAt
 }
