@@ -29,9 +29,13 @@ BASE_URL="${CI_DATABASE_URL_BASE:?CI_DATABASE_URL_BASE is not set}"
 DB_A="prinvera_mig_a"
 DB_B="prinvera_mig_b"
 DB_SHADOW="prinvera_mig_shadow"
-URL_A="${BASE_URL}/${DB_A}?schema=public"
-URL_B="${BASE_URL}/${DB_B}?schema=public"
-URL_SHADOW="${BASE_URL}/${DB_SHADOW}?schema=public"
+# NOTE: no "?schema=public" here — that is a Prisma-only URL
+# parameter and psql/libpq rejects unknown URI query parameters
+# ("invalid URI query parameter: schema", exit 2). These URLs are
+# shared by prisma and psql; both default to the public schema.
+URL_A="${BASE_URL}/${DB_A}"
+URL_B="${BASE_URL}/${DB_B}"
+URL_SHADOW="${BASE_URL}/${DB_SHADOW}"
 
 command -v psql >/dev/null 2>&1 || { echo "psql client is required"; exit 1; }
 
