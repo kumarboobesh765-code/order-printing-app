@@ -1,4 +1,5 @@
 import { branding } from "../config/branding";
+import { resolveEmailSender } from "./email-retry";
 
 // Email provider interface (Phase 5). Resend is the only provider
 // built; other providers plug in behind this shape later.
@@ -16,13 +17,24 @@ export interface SendEmailInput {
 export interface EmailProvider {
   name: string;
   configured(): boolean;
+  setupError?(): string | null;
   send(input: SendEmailInput): Promise<{ providerMessageId: string | null }>;
 }
 
 class ResendProvider implements EmailProvider {
   name = "resend";
-  configured() { return Boolean(process.env.RESEND_API_KEY); }
+  configured() {
+    return resolveEmailSender(process.env, branding.appName).configured;
+  }
+  /** Clear reason email is off (prod test sender, no key, bad From). */
+  setupError(): string | null {
+    return resolveEmailSender(process.env, branding.appName).error;
+  }
   async send(input: SendEmailInput) {
+    const sender = resolveEmailSender(process.env, branding.appName);
+    if (!sender.configured) {
+      throw new Error(sender.error ?? "Email is not set up yet.");
+    }
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
@@ -32,7 +44,7 @@ class ResendProvider implements EmailProvider {
         "Idempotency-Key": input.idempotencyKey,
       },
       body: JSON.stringify({
-        from: process.env.EMAIL_FROM || `${branding.appName} <onboarding@resend.dev>`,
+        from: sender.from,
         to: [input.to],
         subject: input.subject,
         html: input.html,

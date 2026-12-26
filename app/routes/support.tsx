@@ -2,6 +2,7 @@ import type { MetaFunction } from "react-router";
 import { Link, useLoaderData } from "react-router";
 import { branding } from "../config/branding";
 import { getSupportContact } from "../lib/support.server";
+import { getPdfAvailability } from "../lib/pdf-availability.server";
 
 // Public support page (/support, no login). Help also lives in
 // Settings; error messages in the app link here.
@@ -11,7 +12,10 @@ export const meta: MetaFunction = () => [
     content: `Help for ${branding.appName}: printing, auto-print, templates, GST and billing.` },
 ];
 
-export const loader = async () => ({ support: getSupportContact() });
+export const loader = async () => ({
+  support: getSupportContact(),
+  pdfAvailable: (await getPdfAvailability()).available,
+});
 
 const pageStyle: React.CSSProperties = {
   maxWidth: "46rem", margin: "0 auto", padding: "2.5rem 1rem 3rem",
@@ -20,7 +24,7 @@ const pageStyle: React.CSSProperties = {
 };
 
 export default function SupportPage() {
-  const { support } = useLoaderData<typeof loader>();
+  const { support, pdfAvailable } = useLoaderData<typeof loader>();
   return (
     <main style={pageStyle}>
       <h1>Support — {branding.appName}</h1>
@@ -45,7 +49,7 @@ export default function SupportPage() {
       <h3>What happens if I downgrade?</h3>
       <p>You keep access to documents already issued — download and
         reprint them on any plan. Plan features (GST, visual editor,
-        automations, auto-email, reports, PDF bulk) pause until you
+        automations, auto-email, reports{pdfAvailable ? ", PDF bulk" : ""}) pause until you
         upgrade again. You are never charged without approving it in
         Shopify, and the Free plan hard-stops instead of auto-charging.</p>
       <h3>Does the app file GST returns or create e-invoices?</h3>

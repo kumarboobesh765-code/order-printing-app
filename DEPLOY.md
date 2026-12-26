@@ -4,9 +4,8 @@ Goal: the app runs in the cloud 24×7, so no local `npm run dev` on the slow
 Windows machine. Code pushed to GitHub `main` auto-deploys to Render.
 Total cost: ₹0 on free tiers (caveats at the bottom).
 
-This covers the finished phases 1–4 build: bulk/collated printing,
-Free/Basic plans (Pro is a hidden legacy tier — only shops already on
-Pro see it), auto-print station with print confirmation + optional
+This covers the full build: bulk/collated printing, Free/Basic/Pro
+plans (all visible), auto-print station with print confirmation + optional
 silent printing, reprints on every plan, public landing (`/`) and
 draft privacy page (`/privacy`). Before pushing to `main`, the checks
 (lint, typecheck, smoke, build — CI in `.github/workflows/ci.yml`
@@ -58,17 +57,24 @@ Service → **Environment** → add/verify:
 | `TAWK_WIDGET_ID` | optional | widget id from same embed code; leave unset for the default widget |
 | `RESEND_API_KEY` | optional | enables document emails; without it jobs queue pending |
 | `RESEND_WEBHOOK_SECRET` | optional | Resend bounce webhook signing secret (`/webhooks/email/bounce`) |
-| `EMAIL_FROM` | optional | invoice-email From address (Resend-verified domain) |
+| `EMAIL_FROM` | required in production for email | From address on a Resend-verified domain you own; unset or the Resend test sender (`onboarding@resend.dev`) turns production email clearly OFF |
 | `OPERATOR_PASSWORD_HASH` | optional | scrypt hash for `/operator` login (see `app/lib/operator.server.ts` for the generate command); area disabled until set |
 | `OPERATOR_SESSION_SECRET` | optional | long random string signing operator sessions |
 | `ERROR_WEBHOOK_URL` | optional | https webhook for scrubbed error alerts (no customer data) |
-| `CRON_SECRET` | optional | Bearer secret for `GET /cron/email-retry`; endpoint disabled until set |
+| `CRON_SECRET` | optional | Bearer secret for `GET /cron/email-retry`; endpoint disabled until set | Each run retries legacy invoice emails AND Phase 5 EmailMessages (incl. stuck-"sending" recovery), resumes webhook events, reconciles missed orders, times out stale PDF jobs, and does retention/redaction cleanup |
+| `DOCUMENT_LINK_SECRET` | optional | Signs download links (else `SHOPIFY_API_SECRET`; production refuses to start with neither) |
+| `DOCUMENT_STORAGE_DIR` | dev only | Local generated-file fallback (ephemeral) |
+| `CHROMIUM_PATH` / `CHROMIUM_ALLOW_NO_SANDBOX` | worker | Chromium binary / documented sandbox last resort (see worker section) |
+| `SHOP_CUSTOM_DOMAIN` | optional | Extra custom shop domain for the Shopify app config |
+| `S3_BUCKET` / `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | PDF worker | Shared storage, identical on web + worker |
 
 Dev-only: `DEV_PLAN_OVERRIDE=basic|pro` forces a plan for testing
-(ignored when `BILLING_TEST=false`). It is temporarily set on the
-Render staging service until real billing can be tested (public
-distribution pending); remove it before launch and never set it on a
-production service. Full env-var
+ONLY for stores listed in `DEV_PLAN_OVERRIDE_SHOPS` (comma-separated
+shop domains, e.g. `order-printing-dev.myshopify.com`) and only while
+`BILLING_TEST` is not `false`. With no listed store it never applies,
+so staging env cannot grant a paid plan to a real store. Remove both
+before launch; the operator page shows launch warnings while either
+test billing or the override remains set. Full env-var
 table: README "Environment variables".
 
 Save. The first deploy builds the Docker image, runs
@@ -97,8 +103,10 @@ First build takes ~3–6 minutes.
      version, `shopify.app.toml` and Render `SCOPES` in sync.
    - Release the version. (Shopify may ask for passkey verification —
      complete it in your browser.)
-   - Webhooks: `orders/create` is self-registered by the app via Admin
-     GraphQL on load (no action needed). The other subscriptions
+   - Webhooks: the six automation order topics (create/paid/fulfilled/
+     partly-fulfilled/cancelled, refunds create) and
+     `app_subscriptions/update` are self-registered by the app via
+     Admin GraphQL on load (no action needed). The other subscriptions
      declared in `shopify.app.toml.example` — `app/uninstalled`,
      `app/scopes_update`, and the compliance topics
      `customers/data_request`, `customers/redact`, `shop/redact` —
@@ -115,10 +123,8 @@ First build takes ~3–6 minutes.
    **Order Printing Dev**. If it asks to install/update, accept.
 2. First load may take ~30–60s (free tier waking up). Then:
    - The single Shopify admin menu (`s-app-nav`) shows Home / Orders /
-     Documents / Templates / Automations / Plans /
-     Settings — no second in-app sidebar. Plans offers Free and Basic
-     only (Pro is hidden legacy, shown only if the shop is already on
-     it).
+     Documents / Templates / Automations / Plans / Settings — no
+     second in-app sidebar. Plans offers Free, Basic and Pro.
    - Home loads (Free plan usage, checklist).
    - **Orders** lists #1001 (paid ₹999), #1002 (unpaid ₹3,997),
      #1003 (paid ₹1,499), with COD/refund badges as applicable. The
@@ -134,7 +140,7 @@ First build takes ~3–6 minutes.
      dialog there, then asks "Did these print?" (Yes = done, No =
      requeue). Silent printing stays off unless you enable it on that
      device after Chrome `--kiosk-printing` setup.
-   - Public pages: `/` shows the landing page (Free/Basic pricing) and
+   - Public pages: `/` shows the landing page (Free/Basic/Pro pricing) and
      `/privacy` shows the draft privacy policy. If `SUPPORT_EMAIL` is
      set, both footers and Settings show it; if unset, no fake address
      appears (development builds show a setup warning instead).
@@ -178,13 +184,20 @@ First build takes ~3–6 minutes.
 - **Blank frame in admin**: free tier asleep — wait 60s, refresh.
 
 ## Phase 1 worker/PDF env (code only)
-Web enqueues via pg-boss; PDFs need the worker running with Chromium. Do not add the Render worker service until the paid plan is approved (see commented block in render.yaml). Env: `CHROMIUM_PATH` (Dockerfile sets /usr/bin/chromium), optional `S3_*` storage (else local ephemeral), `DOCUMENT_STORAGE_DIR`, `DOCUMENT_LINK_SECRET` (falls back to SHOPIFY_API_SECRET). Migration `20261223230000_documents_phase1` is idempotent; undo instructions in its SQL header.
+Web enqueues via pg-boss; PDFs need the worker running with Chromium. Do not add the Render worker service until the paid plan is approved (see commented block in render.yaml). Env: `CHROMIUM_PATH` (Dockerfile sets /usr/bin/chromium), optional `S3_*` storage (else local ephemeral), `DOCUMENT_STORAGE_DIR`, `DOCUMENT_LINK_SECRET` (or `SHOPIFY_API_SECRET`; production refuses to start with neither — there is no default secret).
+
+PDF Chromium hardening: JavaScript is disabled in the render page, request interception allows only `data:`/`about:` (no `file://`, no network from templates), remote images are fetched by Node over https with the connection pinned to a DNS-validated public IP (anti DNS-rebinding), no redirects, streaming 2MB cap, and the container runs as a non-root user with Chromium's sandbox ON. If the host cannot provide user namespaces or the setuid sandbox helper and Chromium refuses to launch, set `CHROMIUM_ALLOW_NO_SANDBOX=true` as a documented last resort — it retries with `--no-sandbox` (JS-off, interception, CSP and non-root still apply) and logs a warning on every launch. Prefer fixing host sandboxing over setting it. Migration `20261223230000_documents_phase1` is idempotent; undo instructions in its SQL header.
 
 Phase 5 automations: webhook topics self-register on app load
 (orders create/paid/fulfilled/partly-fulfilled/cancelled, refunds
 create) — no Dev Dashboard step, no new permissions. Migration
 `20261224010000_phase5_automations` idempotent. PDF-attached
-emails need the worker; keep "Attach PDF" off until it runs.
+emails send without a PDF attachment until it runs. The worker
+heartbeats every minute into `PdfWorkerHeartbeat`; PDF buttons and
+plan claims only appear with a recent heartbeat (≤3 min) AND shared
+S3 (identical `S3_*` bucket/endpoint on web and worker) AND Chromium.
+Otherwise the operator page explains exactly what is missing and new
+PDF jobs are refused instead of queueing forever.
 
 
 ## Operations (Phase 7)

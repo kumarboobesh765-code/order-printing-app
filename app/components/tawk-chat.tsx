@@ -1,8 +1,10 @@
 import { useEffect } from "react";
 import type { TawkConfig } from "../lib/tawk";
 
-// Tawk.to support chat widget (bottom-right bubble inside the
-// embedded Shopify admin iframe).
+// Tawk.to support chat widget. Mounted ONLY on the Help page and
+// only after the merchant clicks "Open support chat" — the
+// third-party script never loads on pages showing customer data.
+// Leaving Help hides the widget and removes the embed script.
 //
 // - Rendered only when the server resolved a Tawk config from env
 //   (TAWK_PROPERTY_ID set); otherwise nothing loads.
@@ -18,6 +20,9 @@ interface TawkApi {
   visitor?: { name?: string };
   customStyle?: Record<string, unknown>;
   minimize?: () => void;
+  maximize?: () => void;
+  hideWidget?: () => void;
+  showWidget?: () => void;
   setAttributes?: (
     attributes: Record<string, string>,
     callback?: (error?: unknown) => void,
@@ -37,10 +42,13 @@ export function TawkChat({
   config,
   shopDomain,
   shopName,
+  autoOpen = false,
 }: {
   config: TawkConfig | null;
   shopDomain: string;
   shopName: string;
+  /** Open the chat window on load (merchant just clicked Help). */
+  autoOpen?: boolean;
 }) {
   useEffect(() => {
     if (!config) return;
@@ -74,13 +82,21 @@ export function TawkChat({
           // Ignore.
         }
         identify();
-        // Keep the bubble, but never auto-open the greeting/chat.
-        try { window.Tawk_API?.minimize?.(); } catch { /* bubble stays */ }
+        // The merchant explicitly clicked "Open support chat":
+        // open the window. Without autoOpen, never auto-open.
+        try {
+          if (autoOpen) window.Tawk_API?.maximize?.();
+          else window.Tawk_API?.minimize?.();
+        } catch { /* bubble stays */ }
       };
 
       if (document.getElementById(SCRIPT_ID)) {
         // Already loaded (route remount): refresh identity only.
         identify();
+        try { window.Tawk_API?.showWidget?.(); } catch { /* ignore */ }
+        if (autoOpen) {
+          try { window.Tawk_API?.maximize?.(); } catch { /* ignore */ }
+        }
         return;
       }
       const script = document.createElement("script");
@@ -95,7 +111,13 @@ export function TawkChat({
     } catch {
       // Support chat is best-effort only.
     }
-  }, [config, shopDomain, shopName]);
+    return () => {
+      // Leaving Help: hide the widget and remove the embed script
+      // so chat does not follow the merchant onto other pages.
+      try { window.Tawk_API?.hideWidget?.(); } catch { /* ignore */ }
+      document.getElementById(SCRIPT_ID)?.remove();
+    };
+  }, [config, shopDomain, shopName, autoOpen]);
 
   return null;
 }

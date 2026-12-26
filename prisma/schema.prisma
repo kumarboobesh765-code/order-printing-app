@@ -41,6 +41,8 @@ model Shop {
   planHandle        String          @default("free") // free|starter|growth (synced from Shopify Billing)
   billingSubscriptionId String?     // gid://shopify/AppSubscription/... when subscribed
   billingStatus     String?         // ACTIVE|CANCELLED|... last synced status
+  billingConfirmedAt DateTime?      // last successful billing check / subscription webhook
+  billingCheckFailedAt DateTime?    // first failed billing check since last success (48h grace, then paid pauses; never a cancellation)
   // No-code template settings JSON: { logoUrl, storeName, taxNumber,
   // accentColour, showPrices, showSku, showBarcode, showCodAmount, showNotes,
   // footerText } — see app/lib/settings.server.ts for defaults.
@@ -60,8 +62,10 @@ model Shop {
   installedAt       DateTime        @default(now())
   uninstalledAt     DateTime?
   createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
+  updatedAt         DateTime        @default(now()) @updatedAt
   printJobs         PrintJob[]
+  orderUsages       OrderUsage[]
+  webhookEvents     WebhookEvent[]
   templatePresets   TemplatePreset[]
   savedPresets      SavedPreset[]
   autoPrintJobs     AutoPrintJob[]
@@ -76,6 +80,7 @@ model Shop {
   automations       Automation[]
   automationRuns    AutomationRun[]
   emailMessages     EmailMessage[]
+  customerDataExports CustomerDataExport[]
   // Email settings (Phase 5): merchant subject/message, PDF attachment.
   emailSubject      String @default("Invoice for order {{ order.name }}")
   emailMessage      String @default("Hi {{ customer.name }},\n\nThank you for your order {{ order.name }}. Your document is attached as a PDF.\n\n{{ shop.name }}")
@@ -93,6 +98,9 @@ model InvoiceNumberAssignment {
   orderId   String // gid://shopify/Order/... or DraftOrder/...
   number    Int
   prefix    String
+  // Set when the order is cancelled: the number stays this order's
+  // forever and is never reissued to another order.
+  cancelledAt DateTime?
   createdAt DateTime @default(now())
 
   @@unique([shopId, orderId])
@@ -111,13 +119,19 @@ model PrintJob {
   sortBy         String         @default("age") // courier|cod|sku|age
   pickListMode   String         @default("consolidated")
   byFulfilment   Boolean        @default(false)
-  status         String         @default("printed") // printed|reprint
+  // Every print starts awaiting_confirmation until "Did it print?"
+  // is answered (Yes -> printed|reprint, No -> not_printed, Later
+  // -> unconfirmed; still answerable in History). Station prints
+  // are answered via the AutoPrintJob queue Yes/No.
+  status         String         @default("printed") // awaiting_confirmation|unconfirmed|printed|reprint|not_printed|exported
   isReprint      Boolean        @default(false)
+  confirmedAt    DateTime? // when Yes/No was answered (manual prints)
   createdBy      String? // staff email/name from session when available
   createdAt      DateTime       @default(now())
   items          PrintJobItem[]
 
   @@index([shopId, createdAt])
+  @@index([shopId, status, createdAt])
 }
 
 // One row per printed document — enables one-click reprint of a single
@@ -144,6 +158,23 @@ model PrintJobItem {
   @@index([snapshotId])
 }
 
+// Plan-usage ledger (Phase 3): one row per shop + order + calendar
+// month (UTC, monthKey "2026-12"), inserted when a batch is prepared
+// (print/export/PDF), never on the "Did it print?" answer. Reprints
+// and repeats of a counted order insert nothing. Order ID only.
+model OrderUsage {
+  id        String   @id @default(cuid())
+  shopId    String
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  orderId   String // gid://shopify/Order/... (or DraftOrder/...)
+  monthKey  String // YYYY-MM (UTC calendar month)
+  source    String   @default("manual") // manual|station|export|pdf
+  createdAt DateTime @default(now())
+
+  @@unique([shopId, orderId, monthKey])
+  @@index([shopId, monthKey])
+}
+
 model TemplatePreset {
   id           String   @id @default(cuid())
   shopId       String
@@ -153,7 +184,7 @@ model TemplatePreset {
   settingsJson String // same shape as Shop.templateSettingsJson
   isDefault    Boolean  @default(false)
   createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  updatedAt    DateTime @default(now()) @updatedAt
 
   @@index([shopId, documentType])
 }
@@ -172,7 +203,7 @@ model SavedPreset {
   byFulfilment  Boolean  @default(false)
   filtersJson   String? // { fulfilmentStatus, payment, search, tag }
   createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  updatedAt     DateTime @default(now()) @updatedAt
 
   @@index([shopId])
 }
@@ -193,13 +224,16 @@ model AutoPrintJob {
   claimToken  String?   // "<stationId>:<uuid>" — claiming station + batch
   lastError   String?
   createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
+  updatedAt   DateTime  @default(now()) @updatedAt
   printedAt   DateTime?
   // Phase 5: which automation event queued this job, so a later
   // event (fulfilled) can queue again while duplicate deliveries
   // of the same event never print twice. Legacy rows: order_created.
   eventKey    String    @default("legacy:order_created")
   automationId String?
+  // PrintJob prepared for the current attempt, so the station's
+  // Yes/No also settles that job's confirmation. Null until printed.
+  printJobId  String?
 
   @@unique([shopId, orderId, eventKey])
   @@index([shopId, status, createdAt])
@@ -219,7 +253,7 @@ model InvoiceEmailJob {
   nextAttemptAt  DateTime? // retry backoff; null = due now
   lastError      String?
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
   sentAt         DateTime?
 
   @@unique([shopId, orderId])
@@ -259,6 +293,8 @@ model Document {
   source         String    @default("manual") // manual|automation|email|export|pdf
   failureReason  String?
   attempts       Int       @default(0)
+  jobPayloadJson String?   // full original PDF job payload for exact Retry (main batch row)
+  jobQueuedAt    DateTime? // when the current PDF attempt was queued (15-min timeout)
   idempotencyKey String    @unique
   expiresAt      DateTime?
   // Snapshot a generated file was rendered from (issued invoice/credit).
@@ -266,7 +302,7 @@ model Document {
   snapshot       DocumentSnapshot? @relation("DocumentFileSnapshot", fields: [snapshotId], references: [id], onDelete: SetNull)
   snapshots      DocumentSnapshot[] @relation("IssuedDocumentSnapshots")
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
 
   @@unique([shopId, refundId])
   @@index([shopId, createdAt])
@@ -283,7 +319,10 @@ model Document {
 // (normal print after an edit) creates a new version under the same
 // canonical Document; old versions stay for old reprints. Contains
 // customer data as issued — customers/redact scrubs it, shop/redact
-// cascades via Shop/Document.
+// cascades via Shop/Document. Retention decision (docs/
+// privacy-decisions.md, pending legal review): kept while the app
+// is installed, no automatic expiry; merchants are told on the
+// Documents page to export issued copies before uninstalling.
 model DocumentSnapshot {
   id                 String    @id @default(cuid())
   shopId             String
@@ -326,7 +365,7 @@ model TaxRule {
   taxRate      String   @default("") // percent string; blank = shop default
   hsnConfirmed Boolean  @default(false)
   createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  updatedAt    DateTime @default(now()) @updatedAt
 
   @@index([shopId, matchType])
 }
@@ -344,7 +383,7 @@ model NumberSeries {
   prefix        String
   nextNumber    Int      @default(1)
   createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  updatedAt     DateTime @default(now()) @updatedAt
 
   @@unique([shopId, documentType, financialYear])
   @@index([shopId])
@@ -365,10 +404,16 @@ model NumberAssignment {
   number          Int
   formattedNumber String
   prefix          String
+  // Set when the order is cancelled: the number stays this order's
+  // forever and is never reissued to another order (not even after
+  // a financial-year series reset).
+  cancelledAt     DateTime?
   createdAt       DateTime @default(now())
 
   @@unique([shopId, documentType, orderId, refundId])
-  @@unique([shopId, documentType, financialYear, formattedNumber])
+  // Formatted numbers are unique per shop + document type across
+  // ALL financial years: a series reset must skip taken numbers.
+  @@unique([shopId, documentType, formattedNumber])
   @@unique([shopId, documentType, financialYear, number])
   @@index([shopId, orderId])
 }
@@ -387,7 +432,7 @@ model OrderGstOverride {
   placeOfSupplyReason      String   @default("")
   reverseCharge            Boolean?
   createdAt                DateTime @default(now())
-  updatedAt                DateTime @updatedAt
+  updatedAt                DateTime @default(now()) @updatedAt
 
   @@unique([shopId, orderId])
   @@index([shopId])
@@ -402,6 +447,9 @@ model Automation {
   shop           Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
   name           String
   enabled        Boolean   @default(false)
+  // When the rule was last turned on. Cron reconciliation only
+  // runs events after this moment — never retroactively.
+  enabledAt      DateTime?
   event          String    // order_created|order_paid|order_fulfilled|order_partly_fulfilled|order_cancelled|refund_created
   conditionsJson String    @default("{}")
   actionsJson    String    @default("[]")
@@ -410,11 +458,12 @@ model Automation {
   successCount   Int       @default(0)
   failureCount   Int       @default(0)
   createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  updatedAt      DateTime  @default(now()) @updatedAt
   runs           AutomationRun[]
 
   @@unique([shopId, sourceKey])
   @@index([shopId, enabled, event])
+  @@index([enabled, enabledAt])
 }
 
 // One execution of one rule for one event occurrence. The unique
@@ -435,7 +484,7 @@ model AutomationRun {
   attempts       Int        @default(1)
   idempotencyKey String     @unique
   createdAt      DateTime   @default(now())
-  updatedAt      DateTime   @updatedAt
+  updatedAt      DateTime   @default(now()) @updatedAt
   finishedAt     DateTime?
   emailMessages  EmailMessage[]
 
@@ -469,9 +518,108 @@ model EmailMessage {
   sentAt            DateTime?
   bouncedAt         DateTime?
   createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  updatedAt         DateTime       @default(now()) @updatedAt
 
   @@index([shopId, status, createdAt])
   @@index([shopId, orderId])
   @@index([providerMessageId])
+}
+
+// Compiled customers/data_request export (Phase 2 privacy): a ZIP in
+// private storage holding everything stored about one customer, for
+// the store owner to download in-app. The record itself stores NO
+// customer identifiers — only keyed HMAC fingerprints (dedupe of a
+// repeated request, and matching a later customers/redact so the
+// export is erased too) plus record counts. Deleted (file + row)
+// 30 days after creation, on customers/redact for that customer,
+// and with the shop on shop/redact (cascade + file sweep).
+model CustomerDataExport {
+  id                    String    @id @default(cuid())
+  shopId                String
+  shop                  Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  status                String    @default("ready") // ready|expired
+  fileKey               String?
+  fileName              String    @default("customer-data-export.zip")
+  fileSize              Int?
+  requestFingerprint    String // HMAC of customer + requested orders
+  customerFingerprint   String // HMAC of customer identity only
+  recordCountsJson      String    @default("{}") // counts per section, no contents
+  ownerNotification     String    @default("pending") // pending|sent|not_configured|no_owner_email|failed
+  ownerNotifiedAt       DateTime?
+  downloadedAt          DateTime?
+  expiresAt             DateTime
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @default(now()) @updatedAt
+
+  @@unique([shopId, requestFingerprint])
+  @@index([shopId, status, expiresAt])
+  @@index([shopId, customerFingerprint])
+  @@index([expiresAt])
+}
+
+// Pending shop/redact erasure (Phase 2 privacy): stored files are
+// deleted BEFORE any DB rows; when a file deletion fails, the
+// remaining internal file keys are recorded here (shop domain/id
+// and keys only — no customer data) so cron / a repeated webhook
+// can retry. The record itself is deleted once erasure completes,
+// so no merchant data is retained after shop/redact succeeds.
+// Deliberately no Shop relation: it must also work when the shop
+// row is already gone.
+model ShopRedactionJob {
+  id                  String    @id @default(cuid())
+  shopId              String?
+  shopDomain          String    @unique
+  status              String    @default("pending") // pending|failed
+  pendingFileKeysJson String    @default("[]") // internal storage keys only
+  attempts            Int       @default(0)
+  lastError           String? // generic category only, never file contents
+  nextAttemptAt       DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @default(now()) @updatedAt
+
+  @@index([status, nextAttemptAt])
+}
+
+// Saved automation webhook (Phase 3): the event is stored before
+// processing and the delivery answered immediately; processing runs
+// in the background and cron resumes received/failed/stuck-running
+// rows. factsJson holds minimized order facts (no customer email or
+// tags — enriched live at process time). dedupeKey is Shopify's
+// webhook/event id, so redelivery of a processed event is a no-op.
+model WebhookEvent {
+  id           String    @id @default(cuid())
+  shopId       String
+  shop         Shop      @relation(fields: [shopId], references: [id], onDelete: Cascade)
+  shopDomain   String
+  event        String // order_created|order_paid|order_fulfilled|order_partly_fulfilled|order_cancelled|refund_created
+  dedupeKey    String    @unique
+  orderId      String
+  occurrenceId String    @default("")
+  factsJson    String    @default("{}")
+  status       String    @default("received") // received|running|processed|failed
+  attempts     Int       @default(0)
+  lastError    String?
+  receivedAt   DateTime  @default(now())
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @default(now()) @updatedAt
+
+  @@index([status, updatedAt])
+  @@index([shopId, orderId])
+  @@index([shopId, status, createdAt])
+}
+
+// PDF worker heartbeat (Phase 4): singleton row the worker updates
+// every minute. PDF is only offered with a recent heartbeat + shared
+// S3 storage (same bucket fingerprint on web and worker) + Chromium.
+model PdfWorkerHeartbeat {
+  id                String   @id // "pdf-worker"
+  workerId          String?
+  storageKind       String   // s3|local
+  storageBucketHash String?  // non-secret bucket+endpoint fingerprint
+  chromiumAvailable Boolean  @default(false)
+  lastSeenAt        DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @default(now()) @updatedAt
 }

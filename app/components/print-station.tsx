@@ -5,18 +5,16 @@ import {
   useSearchParams,
 } from "react-router";
 import {
-  RECORDED_PRINT_JOBS_STORAGE_KEY,
   SILENT_PRINTING_STORAGE_KEY,
   STATION_ID_STORAGE_KEY,
   groupAwaitingConfirmation,
   isValidStationId,
-  parseRecordedPrintJobs,
   parseSilentPrinting,
   serializeSilentPrinting,
-  shouldSubmitAsReprint,
   statusAfterPrintDialog,
 } from "../lib/autoprint";
 import { PrintForm } from "../components/print-form";
+import { safeStorageGet, safeStorageSet } from "../lib/browser-storage";
 import {
   Hero,
   StatCard,
@@ -47,20 +45,27 @@ import {
 // Silent printing (per-device, off by default) is for Chrome launched
 // with --kiosk-printing: no dialog, marked done on afterprint, no ask.
 
+// Storage blocked (embedded iframe policy / incognito): settings
+// just won't persist on this device; defaults stay safe (silent
+// off) and the station id survives via the URL instead.
 function storageGet(key: string): string | null {
-  try {
-    return window.localStorage.getItem(key);
-  } catch {
-    return null;
-  }
+  return safeStorageGet(undefined, key);
 }
 
 function storageSet(key: string, value: string) {
+  safeStorageSet(undefined, key, value);
+}
+
+function newStationId(): string {
   try {
-    window.localStorage.setItem(key, value);
+    return window.crypto.randomUUID();
   } catch {
-    // Storage blocked (embedded iframe policy): settings just won't
-    // persist on this device; defaults stay safe (silent off).
+    // UUID-shaped fallback (isValidStationId requires the shape).
+    const hex = (n: number) =>
+      Array.from({ length: n }, () =>
+        Math.floor(Math.random() * 16).toString(16),
+      ).join("");
+    return `${hex(8)}-${hex(4)}-4${hex(3)}-a${hex(3)}-${hex(12)}`;
   }
 }
 
@@ -79,6 +84,9 @@ export type StationData = Awaited<ReturnType<typeof stationLoader>>;
 export function PrintStation({ data }: { data: StationData }) {
   const revalidator = useRevalidator();
   const fetcher = useFetcher<{ ok: boolean; intent: string; updated: number }>();
+  // Separate fetcher for linking the prepared PrintJob: it must not
+  // hide the printable batch (the main fetcher's handled-keys do).
+  const preparedFetcher = useFetcher<{ ok: boolean; intent: string; updated: number }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const formRef = useRef<HTMLDivElement>(null);
   // Optimistically hide handled jobs, keyed by id+status so a job that
@@ -86,7 +94,6 @@ export function PrintStation({ data }: { data: StationData }) {
   const [handledKeys, setHandledKeys] = useState<string[]>([]);
   const [silentPrinting, setSilentPrinting] = useState(false);
   const silentRef = useRef(false);
-  const [recordedJobIds, setRecordedJobIds] = useState<string[]>([]);
   const [printError, setPrintError] = useState<{
     message: string;
     ids: string[];
@@ -110,11 +117,17 @@ export function PrintStation({ data }: { data: StationData }) {
   // Per-device station id: generate once, keep in localStorage, carry
   // in the URL so the loader claims for this station only.
   useEffect(() => {
-    let stationId = storageGet(STATION_ID_STORAGE_KEY);
+    // URL first: with storage blocked the id in the URL is the
+    // only copy that survives a reload, and claimed batches stay
+    // this station's instead of being orphaned.
+    let stationId = searchParams.get("station");
     if (!isValidStationId(stationId)) {
-      stationId = window.crypto.randomUUID();
-      storageSet(STATION_ID_STORAGE_KEY, stationId);
+      stationId = storageGet(STATION_ID_STORAGE_KEY);
     }
+    if (!isValidStationId(stationId)) {
+      stationId = newStationId();
+    }
+    storageSet(STATION_ID_STORAGE_KEY, stationId);
     if (searchParams.get("station") !== stationId) {
       setSearchParams(
         (prev) => {
@@ -136,23 +149,12 @@ export function PrintStation({ data }: { data: StationData }) {
     silentRef.current = silent;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time device preference read after mount (SSR-safe)
     setSilentPrinting(silent);
-    setRecordedJobIds(
-      parseRecordedPrintJobs(storageGet(RECORDED_PRINT_JOBS_STORAGE_KEY)),
-    );
   }, []);
 
   const toggleSilentPrinting = (enabled: boolean) => {
     silentRef.current = enabled;
     setSilentPrinting(enabled);
     storageSet(SILENT_PRINTING_STORAGE_KEY, serializeSilentPrinting(enabled));
-  };
-
-  const recordPrintedBatch = (ids: string[]) => {
-    setRecordedJobIds((prev) => {
-      const next = [...new Set([...prev, ...ids])].slice(-1000);
-      storageSet(RECORDED_PRINT_JOBS_STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
   };
 
   const submitIntent = (
@@ -226,10 +228,10 @@ export function PrintStation({ data }: { data: StationData }) {
   ];
   const paperSize = printable[0]?.paperSize ?? "a4";
   const printableIds = printable.map((j) => j.id);
-  const submitAsReprint = shouldSubmitAsReprint(
-    printableIds,
-    recordedJobIds,
-  );
+  // Station batches always print normally, never as verified
+  // reprints: usage counts once per order per month, so a retry
+  // after "No" is free the same month, and an unprinted batch
+  // cannot vouch for a usage-free reprint in a later month.
   const queueList = [...printable, ...queued];
 
   return (
@@ -451,7 +453,27 @@ export function PrintStation({ data }: { data: StationData }) {
             <div ref={formRef}>
               <PrintForm
                 mode="iframe"
-                onPrepared={() => recordPrintedBatch(printableIds)}
+                askConfirmation={false}
+                onPrepared={(info) => {
+                  // Link this batch to its awaiting_confirmation
+                  // PrintJob so the queue Yes/No (or silent done)
+                  // settles that job too.
+                  if (info.printJobId) {
+                    const formData = new FormData();
+                    formData.set("intent", "prepared");
+                    formData.set("printJobId", info.printJobId);
+                    if (data.claimToken) {
+                      formData.set("claimToken", data.claimToken);
+                    }
+                    printableIds.forEach((id) =>
+                      formData.append("jobIds", id),
+                    );
+                    preparedFetcher.submit(formData, {
+                      method: "post",
+                      action: "/app/station",
+                    });
+                  }
+                }}
                 onAfterPrint={() =>
                   submitIntent(
                     statusAfterPrintDialog(silentRef.current) === "done"
@@ -491,9 +513,6 @@ export function PrintStation({ data }: { data: StationData }) {
                       name="pickListMode"
                       value="consolidated"
                     />
-                    {submitAsReprint ? (
-                      <input type="hidden" name="isReprint" value="true" />
-                    ) : null}
                     <s-button
                       type="submit"
                       variant="primary"

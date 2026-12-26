@@ -1,5 +1,6 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { useLoaderData } from "react-router";
+import { useFetcher, useLoaderData, useRevalidator } from "react-router";
+import { useEffect } from "react";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
@@ -10,6 +11,10 @@ import {
 } from "../lib/printable-templates";
 import { isDocumentType } from "../lib/types";
 import { PrintForm } from "../components/print-form";
+import {
+  isAwaitingConfirmation,
+  printConfirmationLabel,
+} from "../lib/print-confirmation";
 import {
   PageIntro,
   documentLabel,
@@ -36,6 +41,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       id: string; createdAt: Date; documentTypes: string; orderCount: number;
       paperSize: string; sortBy: string; pickListMode: string;
       byFulfilment: boolean; isReprint: boolean; createdBy: string | null;
+      status: string; confirmedAt: Date | null;
       orderIdsJson: string;
       items: Array<{
         id: string; orderId: string; orderName: string; documentType: string;
@@ -80,6 +86,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       pickListMode: job.pickListMode,
       byFulfilment: job.byFulfilment,
       isReprint: job.isReprint,
+      status: job.status,
+      confirmedAt: job.confirmedAt?.toISOString() ?? null,
       createdBy: job.createdBy,
       orderIds: parseOrderIds(job.orderIdsJson),
       items: job.items.map((item) => {
@@ -109,6 +117,65 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
+
+/** "Did it print?" for a job left unconfirmed (browser closed, or
+ *  answered Later). Posts to /app/print/confirm, then revalidates. */
+function ConfirmPrintButtons({ jobId }: { jobId: string }) {
+  const fetcher = useFetcher<{ ok: boolean; status?: string }>();
+  const revalidator = useRevalidator();
+  const answered = fetcher.data?.ok === true;
+  useEffect(() => {
+    if (answered) revalidator.revalidate();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [answered]);
+  const answer = (value: "yes" | "no" | "later") => {
+    const formData = new FormData();
+    formData.set("jobId", jobId);
+    formData.set("answer", value);
+    fetcher.submit(formData, {
+      method: "post",
+      action: "/app/print/confirm",
+    });
+  };
+  const busy = fetcher.state !== "idle";
+  return (
+    <s-banner tone="warning" heading="Did it print?">
+      <s-stack gap="small-100">
+        <s-text>
+          This batch was prepared but never confirmed. Check the
+          printer output, then answer — until then it does not count
+          as printed.
+        </s-text>
+        <s-stack direction="inline" gap="small-100">
+          <s-button
+            type="button"
+            variant="primary"
+            onClick={() => answer("yes")}
+            {...(busy ? { disabled: true } : {})}
+          >
+            Yes, it printed
+          </s-button>
+          <s-button
+            type="button"
+            variant="secondary"
+            onClick={() => answer("no")}
+            {...(busy ? { disabled: true } : {})}
+          >
+            No, it did not print
+          </s-button>
+          <s-button
+            type="button"
+            variant="tertiary"
+            onClick={() => answer("later")}
+            {...(busy ? { disabled: true } : {})}
+          >
+            Not sure yet
+          </s-button>
+        </s-stack>
+      </s-stack>
+    </s-banner>
+  );
+}
 
 export default function HistoryPage() {
   const data = useLoaderData<typeof loader>();
@@ -231,6 +298,17 @@ export default function HistoryPage() {
                     {job.byFulfilment ? (
                       <s-badge tone="neutral">By fulfilment</s-badge>
                     ) : null}
+                    <s-badge
+                      tone={
+                        isAwaitingConfirmation(job.status)
+                          ? "warning"
+                          : job.status === "not_printed"
+                            ? "critical"
+                            : "success"
+                      }
+                    >
+                      {printConfirmationLabel(job.status)}
+                    </s-badge>
                     {job.isReprint ? (
                       <s-badge tone="info">Reprint</s-badge>
                     ) : null}
@@ -238,6 +316,16 @@ export default function HistoryPage() {
                       <s-text color="subdued">by {job.createdBy}</s-text>
                     ) : null}
                   </s-stack>
+
+                  {isAwaitingConfirmation(job.status) ? (
+                    <ConfirmPrintButtons jobId={job.id} />
+                  ) : null}
+                  {job.status === "not_printed" ? (
+                    <s-text color="subdued">
+                      Marked as did not print — the orders stayed in
+                      the to-print queue. Print them again from Orders.
+                    </s-text>
+                  ) : null}
 
                   {/* Reprint whole batch */}
                   <PrintForm>

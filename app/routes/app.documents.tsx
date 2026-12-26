@@ -1,17 +1,24 @@
 import type { ActionFunctionArgs, HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { Form, Link, useLoaderData, useSearchParams } from "react-router";
+import { Form, Link, useActionData, useLoaderData, useSearchParams } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { ensureShop } from "../lib/settings.server";
 import { signDownloadToken } from "../lib/storage.server";
-import { enqueuePdfJob } from "../lib/queue.server";
+import {
+  failStalePdfJobs,
+  retryPdfDocument,
+} from "../lib/documents-service.server";
 import { fetchPrintableByIds } from "../lib/orders.server";
 import { queueManualEmail } from "../lib/email-messages.server";
 import { PageIntro, StatCard, documentLabel, formatDateTime, statusLabel } from "../components/ui";
 import { buildReport, reportToCsv } from "../lib/reports";
-import { effectivePlan } from "../lib/billing.server";
-import { featureGateMessage } from "../config/plans";
+import { syncPlanAccessFromBilling } from "../lib/billing.server";
+import { planFeatureGate } from "../lib/billing";
+import {
+  getPdfAvailability,
+  PDF_UNAVAILABLE_MESSAGE,
+} from "../lib/pdf-availability.server";
 
 // Documents: everything generated (PDF/ZIP), search, status, download
 // (expiring signed link), retry failed, resend invoice email; plus
@@ -43,11 +50,18 @@ const documentsDb = db as unknown as {
   };
 };
 export const loader = async ({ request }: LoaderFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
+  // Fresh server plan check: report data is Pro-only and is not even
+  // queried/returned for gated plans (not just hidden in the UI).
+  const access = await syncPlanAccessFromBilling(billing, shop);
+  const reportsGate = planFeatureGate(access, "reports");
   const url = new URL(request.url);
   const q = (url.searchParams.get("q") ?? "").trim();
   const status = url.searchParams.get("status") ?? "";
+  // Jobs stuck >15 min fail with a clear reason + Retry, even if
+  // the worker is dead (this page is where merchants look).
+  await failStalePdfJobs(shop.id).catch(() => 0);
   const docs = await documentsDb.document.findMany({
     where: { shopId: shop.id, kind: "file",
       ...(status ? { status } : {}),
@@ -66,24 +80,24 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     orderBy: { updatedAt: "desc" }, take: 100,
   });
   const since = new Date(Date.now() - 30*24*60*60*1000);
-  const [rDocs, rPrint, rEmails, rRuns] = await Promise.all([
+  const [rDocs, rPrint, rEmails, rRuns] = reportsGate ? [[], [], [], []] : await Promise.all([
     reportDb.document.findMany({ where:{shopId:shop.id,createdAt:{gte:since}}, select:{type:true,status:true,templateName:true,createdAt:true}, take:5000 }),
     reportDb.printJobItem.findMany({ where:{createdAt:{gte:since},printJob:{shopId:shop.id}}, select:{documentType:true,templateName:true,createdAt:true,printJob:{select:{shopId:true}}}, take:5000 }),
     reportDb.emailMessage.findMany({ where:{shopId:shop.id,createdAt:{gte:since}}, select:{status:true,createdAt:true}, take:5000 }).catch(()=>[]),
     reportDb.automationRun.findMany({ where:{shopId:shop.id,createdAt:{gte:since}}, select:{status:true,createdAt:true}, take:5000 }).catch(()=>[]),
   ]);
-  const report = buildReport({
+  const report = reportsGate ? null : buildReport({
     documents: rDocs.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
     printItems: rPrint.map(d=>({documentType:d.documentType,templateName:d.templateName,createdAt:d.createdAt.toISOString()})),
     emails: rEmails.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
     automationRuns: rRuns.map(d=>({...d,createdAt:d.createdAt.toISOString()})),
   }, 30);
-  const reportsGate = featureGateMessage(effectivePlan(shop), "reports");
   if (url.searchParams.get("report") === "csv") {
-    if (reportsGate) return new Response(reportsGate, { status: 403 });
+    if (reportsGate || !report) return new Response(reportsGate ?? "Reports unavailable.", { status: 403 });
     return new Response(reportToCsv(report), { headers: { "Content-Type":"text/csv; charset=utf-8", "Content-Disposition":'attachment; filename="order-printing-report-30d.csv"' } });
   }
-  return { q, status, report, reportsGate,
+  const pdfAvailable = (await getPdfAvailability()).available;
+  return { q, status, pdfAvailable, report: reportsGate ? null : report, reportsGate,
     issued: issued.map((d) => ({
       id: d.id, type: d.type, number: d.number, orderName: d.orderName,
       refundId: d.refundId, templateName: d.templateName,
@@ -100,27 +114,35 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
+  const { admin, session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
+  const access = await syncPlanAccessFromBilling(billing, shop);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   const id = String(form.get("documentId") ?? "");
   const doc = await documentsDb.document.findFirst({ where: { id, shopId: shop.id, kind: "file" } });
   if (!doc) return { error: "Document not found for this shop." };
   if (intent === "retry") {
-    // Re-queue the batch; ready children are reused, no duplicates.
-    await documentsDb.document.update({ where: { id: doc.id }, data: { status: "queued", failureReason: null } });
+    const gate = planFeatureGate(access, "pdfBulk");
+    if (gate) return { error: gate };
+    if (!(await getPdfAvailability()).available) {
+      return { error: PDF_UNAVAILABLE_MESSAGE };
+    }
+    // Exact retry: re-queue the full original payload saved at
+    // creation (orders/templates/documents/paper/sort/mode/snapshots),
+    // never guessed settings. Ready children are reused.
     try {
-      await enqueuePdfJob({ batchId: doc.batchId, shopId: shop.id, shopDomain: session.shop,
-        orderIds: doc.orderId ? [doc.orderId] : [], templateIds: doc.templateId ? [doc.templateId] : [],
-        documents: [], paperSize: "a4", sortBy: "age", pickListMode: "consolidated",
-        byFulfilment: false, mode: doc.type === "zip" ? "separate" : "combined",
-        documentIds: [doc.id], idempotencyKey: `pdf:${doc.batchId}:retry:${Date.now()}`,
-        snapshotIds: doc.snapshotId ? [doc.snapshotId] : undefined });
-      return { ok: "Queued again — refresh in a moment." };
-    } catch (e) { return { error: e instanceof Error ? e.message : "Queue unavailable." }; }
+      await retryPdfDocument({
+        shopId: shop.id, shopDomain: session.shop, documentId: doc.id,
+      });
+      return { ok: "PDF retry queued — refresh in a moment." };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : "PDF retry failed." };
+    }
   }
   if (intent === "resend-email") {
+    const gate = planFeatureGate(access, "autoEmail");
+    if (gate) return { error: gate };
     if (!doc.orderId) return { error: "This document has no single order to email." };
     const orders = await fetchPrintableByIds(admin, [doc.orderId]);
     const email = orders[0]?.email;
@@ -137,10 +159,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
 export default function DocumentsPage() {
   const data = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>();
   const [params] = useSearchParams();
   return (
     <s-page heading="Documents">
       <PageIntro title="Documents" text="Generated PDFs and ZIPs. Download links expire after 1 hour; files are deleted after your retention period in Settings." />
+      {actionData?.error ? <s-banner tone="critical">{actionData.error}</s-banner> : null}
+      {actionData?.ok ? <s-banner tone="success">{actionData.ok}</s-banner> : null}
       <s-section>
         <Form method="get">
           <s-stack direction="inline" gap="base" alignItems="end">
@@ -157,8 +182,8 @@ export default function DocumentsPage() {
           </s-stack>
         </Form>
         <s-stack gap="small-100">
-          <s-text type="strong">Reports — last {data.report.days} days</s-text>
-          {data.reportsGate ? <s-banner tone="info" heading="Pro plan feature">{data.reportsGate}</s-banner> : (<>
+          <s-text type="strong">Reports — last 30 days</s-text>
+          {data.reportsGate || !data.report ? <s-banner tone="info" heading="Pro plan feature">{data.reportsGate}</s-banner> : (<>
           <div className="ui-stats">
             <StatCard value={String(data.report.printedDocuments)} label="Documents printed" />
             <StatCard value={String(data.report.documentsByType.reduce((n,x)=>n+x.count,0))} label="PDF / ZIP files created" />
@@ -181,6 +206,13 @@ export default function DocumentsPage() {
               template edits; printing again after an edit creates a
               corrected version.
             </s-text>
+            <s-banner tone="warning" heading="Export issued copies before uninstalling">
+              Issued invoices and credit notes are kept while the app is
+              installed so reprints stay exact. They are deleted when
+              Shopify sends its shop-redaction request after uninstall,
+              and cannot be recovered afterwards. Download the issued
+              copies you need for your records before uninstalling.
+            </s-banner>
             {data.issued.map((d) => (
               <s-box key={d.id} padding="base" borderWidth="base" borderRadius="base">
                 <s-stack gap="small-100">
@@ -193,13 +225,14 @@ export default function DocumentsPage() {
                     {d.refundId ? ` · refund ${d.refundId.split("/").pop()}` : ""}
                     {" · "}{formatDateTime(d.createdAt)}
                   </s-text>
+                  <a href={`/app/issued/${d.id}`}>Download issued copy</a>
                 </s-stack>
               </s-box>
             ))}
           </s-stack>
         ) : null}
         {data.docs.length === 0 ? (
-          <s-paragraph>{params.get("q") || data.status ? "No generated PDF/ZIP files match this search. Printed and issued documents above come from print history." : "No generated PDF/ZIP files yet. Select orders and choose Download PDF, or generate one from Orders. Printed and issued documents above come from print history."}</s-paragraph>
+          <s-paragraph>{params.get("q") || data.status ? "No generated PDF/ZIP files match this search. Printed and issued documents above come from print history." : data.pdfAvailable ? "No generated PDF/ZIP files yet. Select orders and choose Download PDF, or generate one from Orders. Printed and issued documents above come from print history." : "No generated files yet. Printed and issued documents above come from print history."}</s-paragraph>
         ) : (
           <s-stack gap="base">
             {data.docs.map((d) => (
@@ -212,7 +245,7 @@ export default function DocumentsPage() {
                   {d.failureReason ? <s-banner tone="critical">{d.failureReason}</s-banner> : null}
                   <s-stack direction="inline" gap="small-100">
                     {d.downloadUrl ? <a href={d.downloadUrl}>Download</a> : null}
-                    {d.status === "failed" ? (
+                    {d.status === "failed" && data.pdfAvailable ? (
                       <Form method="post"><input type="hidden" name="intent" value="retry" />
                         <input type="hidden" name="documentId" value={d.id} />
                         <s-button type="submit">Retry</s-button></Form>) : null}

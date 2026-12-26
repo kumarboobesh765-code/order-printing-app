@@ -67,3 +67,63 @@ export function stuckSendingRecovery(
       : "Email send timed out (stuck in sending) — will retry",
   };
 }
+
+export interface EmailSenderStatus {
+  configured: boolean;
+  /** From header to send with (only meaningful when configured). */
+  from: string;
+  /** Clear merchant/operator reason when email is off. */
+  error: string | null;
+}
+
+export const PROD_EMAIL_OFF_MESSAGE =
+  "Email is off in production: set EMAIL_FROM to a verified sender " +
+  "on your own domain. The Resend test sender " +
+  "(onboarding@resend.dev) can only email the account owner, so " +
+  "customer email stays off until a real sender is set.";
+
+/**
+ * Single sender gate for every email path (document emails, legacy
+ * invoice jobs, privacy exports). In production the Resend test
+ * sender — explicit in EMAIL_FROM or reached by leaving it unset —
+ * turns email clearly OFF instead of silently failing to reach
+ * customers. Development may still use it for test sends.
+ */
+export function resolveEmailSender(
+  env: {
+    NODE_ENV?: string;
+    RESEND_API_KEY?: string;
+    EMAIL_FROM?: string;
+  },
+  appName: string,
+): EmailSenderStatus {
+  const from = env.EMAIL_FROM?.trim() ?? "";
+  if (!env.RESEND_API_KEY?.trim()) {
+    return {
+      configured: false,
+      from,
+      error:
+        "Email is not set up yet (no RESEND_API_KEY), so nothing " +
+        "was sent. Queued emails send once email is set up.",
+    };
+  }
+  const isTestSender = /onboarding@resend\.dev/i.test(from);
+  if (env.NODE_ENV === "production" && (!from || isTestSender)) {
+    return { configured: false, from, error: PROD_EMAIL_OFF_MESSAGE };
+  }
+  if (from && !/[^\s<>]+@[^\s<>]+\.[^\s<>]+/.test(from)) {
+    return {
+      configured: false,
+      from,
+      error:
+        "Email is off: EMAIL_FROM is not a valid sender address. " +
+        "Set it to a verified sender on your own domain, e.g. " +
+        "\"Prinvera <invoices@yourdomain.com>\".",
+    };
+  }
+  return {
+    configured: true,
+    from: from || `${appName} <onboarding@resend.dev>`,
+    error: null,
+  };
+}

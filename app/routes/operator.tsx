@@ -5,12 +5,16 @@ import {
   clearOperatorCookieHeader,
   createOperatorSession,
   loginThrottled,
+  operatorClientKey,
   operatorConfigured,
   operatorCookieHeader,
   operatorSessionFromCookie,
   recordLoginAttempt,
+  recordLoginSuccess,
   verifyOperatorPassword,
 } from "../lib/operator.server";
+import { launchWarnings } from "../lib/billing";
+import { getPdfAvailability } from "../lib/pdf-availability.server";
 
 // Private operator area (Phase 7): separate password login, shops /
 // plans / usage / failed jobs / health. NO customer details are
@@ -20,8 +24,8 @@ const opDb = db as unknown as {
     id: string; shopDomain: string; planHandle: string;
     installedAt: Date; uninstalledAt: Date | null;
   }>> };
-  printJob: { groupBy: (a: unknown) => Promise<Array<{
-    shopId: string; _sum: { orderCount: number | null };
+  orderUsage: { groupBy: (a: unknown) => Promise<Array<{
+    shopId: string; _count: { _all: number };
   }>> };
   document: { count: (a: unknown) => Promise<number> };
   autoPrintJob: { count: (a: unknown) => Promise<number> };
@@ -39,9 +43,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   if (!operatorSessionFromCookie(request.headers.get("cookie"))) {
     return { configured: true, authed: false };
   }
-  const monthStart = new Date();
-  monthStart.setUTCDate(1);
-  monthStart.setUTCHours(0, 0, 0, 0);
+  const now = new Date();
+  const monthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
   const [shops, usage, failedDocuments, failedPrint, failedEmails, failedRuns] =
     await Promise.all([
       opDb.shop.findMany({
@@ -49,24 +52,34 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
         select: { id: true, shopDomain: true, planHandle: true,
           installedAt: true, uninstalledAt: true },
       }),
-      opDb.printJob.groupBy({
+      opDb.orderUsage.groupBy({
         by: ["shopId"],
-        where: { createdAt: { gte: monthStart }, isReprint: false },
-        _sum: { orderCount: true },
+        where: { monthKey },
+        _count: { _all: true },
       }),
       opDb.document.count({ where: { status: "failed" } }),
       opDb.autoPrintJob.count({ where: { status: "failed" } }),
       opDb.emailMessage.count({ where: { status: "failed" } }).catch(() => 0),
       opDb.automationRun.count({ where: { status: "failed" } }).catch(() => 0),
     ]);
-  const usageByShop = new Map(usage.map((u) => [u.shopId, u._sum.orderCount ?? 0]));
+  const usageByShop = new Map(usage.map((u) => [u.shopId, u._count._all]));
   const planCounts: Record<string, number> = {};
   for (const shop of shops) {
     planCounts[shop.planHandle] = (planCounts[shop.planHandle] ?? 0) + 1;
   }
+  const pdf = await getPdfAvailability();
   return {
     configured: true,
     authed: true,
+    launchWarnings: launchWarnings(process.env),
+    pdf: {
+      available: pdf.available,
+      reasons: pdf.reasons,
+      lastSeenAt: pdf.lastSeenAt?.toISOString() ?? null,
+      heartbeatAgeMinutes: pdf.heartbeatAgeMs === null
+        ? null : Math.round(pdf.heartbeatAgeMs / 60000),
+      workerId: pdf.workerId,
+    },
     planCounts,
     failed: { documents: failedDocuments, print: failedPrint,
       emails: failedEmails, automationRuns: failedRuns },
@@ -91,16 +104,20 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   if (!operatorConfigured()) {
     return Response.json({ error: "Operator area is not configured." }, { status: 503 });
   }
-  const key = request.headers.get("x-forwarded-for") ?? "operator";
+  const key = operatorClientKey(request.headers);
   if (loginThrottled(key)) {
+    console.warn(`[operator] login throttled ip=${key} at=${new Date().toISOString()}`);
     return Response.json(
       { error: "Too many attempts — wait 15 minutes." }, { status: 429 });
   }
   recordLoginAttempt(key);
   const password = String(form.get("password") ?? "");
   if (!verifyOperatorPassword(password, process.env.OPERATOR_PASSWORD_HASH)) {
+    console.warn(`[operator] login failed ip=${key} at=${new Date().toISOString()}`);
     return Response.json({ error: "Wrong password." }, { status: 401 });
   }
+  recordLoginSuccess(key);
+  console.info(`[operator] login succeeded ip=${key} at=${new Date().toISOString()}`);
   const token = createOperatorSession(process.env.OPERATOR_SESSION_SECRET ?? "");
   return Response.json({ ok: true }, {
     headers: { "Set-Cookie": operatorCookieHeader(token, isSecure(request)) },
@@ -148,6 +165,49 @@ export default function OperatorPage() {
         <input type="hidden" name="intent" value="logout" />
         <button type="submit">Log out</button>
       </Form>
+      {(data.launchWarnings ?? []).length ? (
+        <section aria-label="Launch warnings" style={{
+          border: "2px solid #b42318", background: "#fef3f2",
+          borderRadius: 8, padding: "0.75rem 1rem", margin: "1rem 0",
+        }}>
+          <h2 style={{ marginTop: 0 }}>Launch warnings</h2>
+          <ul>
+            {(data.launchWarnings ?? []).map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </section>
+      ) : (
+        <p>Launch warnings: none (real billing, no dev override).</p>
+      )}
+      <h2>PDF worker</h2>
+      {data.pdf?.available ? (
+        <p>
+          Available — worker heartbeat {data.pdf.heartbeatAgeMinutes} min ago
+          {data.pdf.workerId ? ` (${data.pdf.workerId})` : ""}, shared S3 and
+          Chromium confirmed. PDF buttons and plan claims are shown.
+        </p>
+      ) : (
+        <div>
+          <p>
+            <strong>Unavailable — PDF buttons and PDF plan claims are hidden
+            from merchants</strong> and new PDF jobs are refused with a clear
+            message instead of queueing forever. Invoice emails send without
+            a PDF attachment. To enable PDF:
+          </p>
+          <ul>
+            {(data.pdf?.reasons ?? []).map((reason) => (
+              <li key={reason}>{reason}</li>
+            ))}
+          </ul>
+          <p>
+            Last heartbeat: {data.pdf?.lastSeenAt ?? "never"}
+            {data.pdf?.workerId ? ` from ${data.pdf.workerId}` : ""}. The worker
+            must run as its own service (npm run worker) with the same
+            DATABASE_URL and identical S3_* env as web, plus Chromium.
+          </p>
+        </div>
+      )}
       <h2>Plans</h2>
       <p>{Object.entries(data.planCounts ?? {})
         .map(([plan, count]) => `${plan}: ${count}`).join(" · ") || "No shops yet"}</p>

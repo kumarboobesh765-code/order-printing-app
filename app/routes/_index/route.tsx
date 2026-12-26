@@ -5,6 +5,8 @@ import { branding } from "../../config/branding";
 import { TRIAL_DAYS, visiblePlansFor } from "../../config/plans";
 import { getSupportContact } from "../../lib/support.server";
 import { login } from "../../shopify.server";
+import { getPdfAvailability } from "../../lib/pdf-availability.server";
+import { planFeaturesForPdfAvailability } from "../../lib/pdf";
 
 import styles from "./styles.module.css";
 
@@ -28,14 +30,16 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     throw redirect(`/app?${url.searchParams.toString()}`);
   }
 
+  const pdfAvailable = (await getPdfAvailability()).available;
   return {
     showForm: Boolean(login),
-    // All three plans for new customers.
+    // All three plans for new customers. PDF claim only while a
+    // worker heartbeat + shared S3 prove PDF actually works.
     plans: visiblePlansFor(null).map((plan) => ({
       handle: plan.handle,
       name: plan.name,
       priceUsd: plan.priceUsd,
-      features: plan.features,
+      features: planFeaturesForPdfAvailability(plan.features, pdfAvailable),
     })),
     trialDays: TRIAL_DAYS,
     support: getSupportContact(),

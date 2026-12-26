@@ -156,7 +156,8 @@ assert.ok(partialDocs[0].html.includes(">1<") || partialDocs[0].html.includes(">
 // Full print document + page estimate
 const html = renderPrintDocument(docs, options, settings, "Test batch");
 assert.ok(html.includes("@page { size: A4"));
-assert.ok(html.includes("window.print()"));
+assert.ok(!/<script|onclick=/i.test(html), "print doc runs no script (CSP-locked, parent drives print)");
+assert.ok(html.includes("Content-Security-Policy"), "print doc carries CSP");
 const thermal = renderPrintDocument(docs, { ...options, paperSize: "thermal_4x6" }, settings, "Thermal");
 assert.ok(thermal.includes("size: 4in 6in"));
 assert.equal(estimatePages(10, options), 21);
@@ -1118,10 +1119,9 @@ assert.equal(shouldSubmitAsReprint(["a", "b"], ["a", "b", "c"]), true);
 assert.equal(shouldSubmitAsReprint(["a", "new"], ["a", "b"]), false, "merged newer orders print normally");
 assert.equal(shouldSubmitAsReprint([], ["a"]), false);
 
-// Hidden-iframe printing: no auto-print script when the parent drives it.
-const embedded = renderPrintDocument(docs, options, settings, "Embedded", { autoPrint: false });
-assert.ok(!embedded.includes("setTimeout(function () { window.print(); }"), "iframe HTML has no auto-print script");
-assert.ok(html.includes("setTimeout(function () { window.print(); }"), "tab HTML still auto-prints");
+// Print documents never carry an auto-print script: the parent
+// window drives print() for both tab and hidden-iframe modes.
+assert.ok(!html.includes("window.print"), "no in-document print script");
 
 // Verified reprints: every requested document must match shop history.
 const history = [
@@ -1581,8 +1581,8 @@ const privacySource = readFileSync(
   new URL("../app/routes/privacy.tsx", import.meta.url),
   "utf8",
 );
-assert.match(privacySource, /Draft for review/, "privacy marked draft");
-assert.match(privacySource, /only until\s+sent/, "privacy: customer email until sent");
+assert.match(privacySource, /Draft for legal review/, "privacy marked draft");
+assert.match(privacySource, /only until the email is sent/, "privacy: customer email until sent");
 assert.match(privacySource, /staff email/, "privacy: createdBy staff email");
 console.log("phase 4 support/landing/privacy assertions passed");
 
@@ -3566,7 +3566,7 @@ console.log("phase1 pdf assertions passed");
   );
   assert.ok(!/image|barcode|fulfillmentOrders|assignedLocation/.test(queueFields), "light query has no pick-list fields");
   assert.ok(ordersSource.includes("variant { id barcode image"), "full query has variant barcode/image");
-  assert.ok(ordersSource.includes("assignedLocation { name }"), "full query has location");
+  assert.ok(ordersSource.includes("assignedLocation { name location { id } }"), "full query has location");
   assert.ok(/fulfillmentOrders\(first: 20\) \{\s*nodes \{/.test(ordersSource), "fulfillmentOrders is a connection: nodes required");
 
   console.log("documents phase2 pick-list assertions passed");

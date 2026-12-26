@@ -167,6 +167,8 @@ export interface PrintOrder {
   creditNoteNumbers?: Record<string, string>;
   /** Shopify order custom attributes (cart/checkout attributes). */
   customAttributes?: Array<{ key: string; value: string }>;
+  shippingCountryCode?: string; // ISO country of shipping (or billing) address
+  locationId?: string; // assigned fulfilment location id (numeric), "" if unknown
   shippingStateCode?: string | null; // GST state code, e.g. "29"
   shippingStateName?: string | null;
   billingStateCode?: string | null;

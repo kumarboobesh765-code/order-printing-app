@@ -78,7 +78,7 @@ export const ACTION_LABELS: Record<AutomationActionType, string> = {
 const str = (v: unknown, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const decimal = (v: unknown) => {
   const s = str(v, 32);
-  return /^\d+(\.\d{1,2})?$/.test(s) ? s : "";
+  return /^\d+(\.\d{1,3})?$/.test(s) ? s : "";
 };
 
 export function normalizeConditions(raw: unknown): AutomationConditions {
@@ -142,30 +142,76 @@ export interface AutomationOrderFacts {
 
 /** Decimal-string compare without floating point. */
 export function compareDecimal(a: string, b: string): number {
-  const norm = (s: string) => {
-    const [whole = "0", frac = ""] = s.split(".");
-    return { whole: whole.replace(/^0+(?=\d)/, ""), frac: (frac + "00").slice(0, 2) };
+  // Exact at any precision (KWD totals carry 3 decimals).
+  const parse = (s: string) => {
+    const m = /^([+-]?)(\d*)(?:\.(\d*))?$/.exec((s || "0").trim());
+    return {
+      sign: m?.[1] === "-" ? -1 : 1,
+      whole: (m?.[2] || "0").replace(/^0+(?=\d)/, ""),
+      frac: m?.[3] ?? "",
+    };
   };
-  const x = norm(a || "0"); const y = norm(b || "0");
-  if (x.whole.length !== y.whole.length) return x.whole.length - y.whole.length;
-  if (x.whole !== y.whole) return x.whole < y.whole ? -1 : 1;
-  return x.frac === y.frac ? 0 : x.frac < y.frac ? -1 : 1;
+  const x = parse(a); const y = parse(b);
+  const scale = Math.max(x.frac.length, y.frac.length);
+  const xi = BigInt(x.whole + x.frac.padEnd(scale, "0")) * BigInt(x.sign);
+  const yi = BigInt(y.whole + y.frac.padEnd(scale, "0")) * BigInt(y.sign);
+  return xi < yi ? -1 : xi > yi ? 1 : 0;
+}
+
+/** Location ids compare equal as "123" or gid://shopify/Location/123. */
+export function normalizeLocationId(value: string): string {
+  const tail = String(value ?? "").trim().split("/").filter(Boolean).pop() ?? "";
+  return tail;
+}
+
+/**
+ * Every condition this order fails, in plain words (empty = match).
+ * "Test with order" shows these so a rule that would not run says
+ * exactly why — country and location included, never bypassed.
+ */
+export function conditionMismatches(
+  c: AutomationConditions,
+  f: AutomationOrderFacts,
+): string[] {
+  const paid = ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"].includes(f.financialStatus);
+  const out: string[] = [];
+  if (c.payment === "cod" && !f.isCod) out.push("payment is not COD");
+  if (c.payment === "prepaid" && f.isCod) out.push("payment is COD, not prepaid");
+  if (c.payment === "paid" && !paid) {
+    out.push(`payment is not paid (order is ${f.financialStatus || "unknown"})`);
+  }
+  if (c.payment === "unpaid" && paid) out.push("order is already paid");
+  if (c.country && f.country.toUpperCase() !== c.country.toUpperCase()) {
+    out.push(
+      `country is ${f.country.toUpperCase() || "unknown"}, rule needs ${c.country.toUpperCase()}`,
+    );
+  }
+  if (c.tag && !f.tags.some((t) => t.toLowerCase() === c.tag.toLowerCase())) {
+    out.push(`order is not tagged "${c.tag}"`);
+  }
+  if (c.minValue && compareDecimal(f.total, c.minValue) < 0) {
+    out.push(`order value ${f.total} is below the minimum (at least ${c.minValue})`);
+  }
+  if (c.maxValue && compareDecimal(f.total, c.maxValue) > 0) {
+    out.push(`order value ${f.total} is above the maximum (at most ${c.maxValue})`);
+  }
+  if (c.shippingContains &&
+    !f.shippingMethod.toLowerCase().includes(c.shippingContains.toLowerCase())) {
+    out.push(
+      `shipping method "${f.shippingMethod || "unknown"}" does not contain "${c.shippingContains}"`,
+    );
+  }
+  if (c.locationId &&
+    normalizeLocationId(f.locationId) !== normalizeLocationId(c.locationId)) {
+    out.push(
+      `location is ${normalizeLocationId(f.locationId) || "unknown"}, rule needs ${normalizeLocationId(c.locationId)}`,
+    );
+  }
+  return out;
 }
 
 export function conditionsMatch(c: AutomationConditions, f: AutomationOrderFacts): boolean {
-  const paid = ["PAID", "PARTIALLY_REFUNDED", "REFUNDED"].includes(f.financialStatus);
-  if (c.payment === "cod" && !f.isCod) return false;
-  if (c.payment === "prepaid" && f.isCod) return false;
-  if (c.payment === "paid" && !paid) return false;
-  if (c.payment === "unpaid" && paid) return false;
-  if (c.country && f.country.toUpperCase() !== c.country.toUpperCase()) return false;
-  if (c.tag && !f.tags.some((t) => t.toLowerCase() === c.tag.toLowerCase())) return false;
-  if (c.minValue && compareDecimal(f.total, c.minValue) < 0) return false;
-  if (c.maxValue && compareDecimal(f.total, c.maxValue) > 0) return false;
-  if (c.shippingContains &&
-    !f.shippingMethod.toLowerCase().includes(c.shippingContains.toLowerCase())) return false;
-  if (c.locationId && f.locationId !== c.locationId) return false;
-  return true;
+  return conditionMismatches(c, f).length === 0;
 }
 
 export interface ReadyRule {

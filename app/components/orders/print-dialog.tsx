@@ -65,6 +65,7 @@ export function PrintDialog({
   isReprint,
   onPrepared,
   onAfterPrint,
+  onConfirmation,
   onError,
   onTemplateFailure,
   onPrintingChange,
@@ -82,10 +83,13 @@ export function PrintDialog({
   documentDefaultTemplateIds: Record<string, string | null>;
   onSavePreset: (name: string) => void;
   presetSaving: boolean;
-  /** Retry after a prepared batch was blocked: do not count usage twice. */
+  /** Verified reprint (only after a confirmed print). Retries of an
+   *  unconfirmed batch print normally — usage counts once per
+   *  order per month, so they are not charged twice. */
   isReprint: boolean;
   onPrepared: (info: PrintPreparedInfo) => void;
   onAfterPrint: () => void;
+  onConfirmation?: (answer: "yes" | "no" | "later", jobId: string) => void;
   onError: (message: string) => void;
   onTemplateFailure: (message: string) => void;
   onPrintingChange: (printing: boolean) => void;
@@ -191,6 +195,7 @@ export function PrintDialog({
       errorPlacement="children"
       onPrepared={onPrepared}
       onAfterPrint={onAfterPrint}
+      onConfirmation={onConfirmation}
       onError={onError}
       onTemplateFailure={onTemplateFailure}
       onPrintingChange={(next) => {

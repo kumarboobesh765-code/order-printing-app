@@ -3,7 +3,7 @@ import { useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import { branding } from "../config/branding";
-import { effectivePlan } from "../lib/billing.server";
+import { effectivePlan, planAccessForShop } from "../lib/billing.server";
 import db from "../db.server";
 import {
   ensureShop,
@@ -20,6 +20,10 @@ import {
 } from "../components/ui";
 import { timed, withTimeout, withTimeoutFallback } from "../lib/timeout";
 import { retryDueInvoiceEmails } from "../lib/email.server";
+import {
+  cleanupExpiredCustomerDataExports,
+  listReadyCustomerDataExports,
+} from "../lib/privacy.server";
 
 // Home must always render. Every DB/external call below is bounded
 // with a timeout + fallback (live bug: Home blank >60s while
@@ -64,15 +68,22 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       usage: 0,
       planName: plan.name,
       planLimit: plan.monthlyOrderLimit,
+      billingMessage: null as string | null,
       jobCount: 0,
       presetCount: 0,
       templateReady: false,
       recentJobs: [],
+      privacyExports: [],
+      isAccountOwner: false,
     };
   }
   void retryDueInvoiceEmails(shop.id).catch(() => {});
+  // Exports are deleted 30 days after creation; cron does this too,
+  // Home load is the opportunistic path so it happens even without
+  // a scheduler. Fire-and-forget: never blocks or breaks Home.
+  void cleanupExpiredCustomerDataExports().catch(() => {});
   const settings = parseTemplateSettings(shop.templateSettingsJson);
-  const [usage, jobCount, presetCount, recentJobs] = await timed(
+  const [usage, jobCount, presetCount, recentJobs, privacyExports, sessionRow] = await timed(
     "home:queries",
     () =>
       Promise.all([
@@ -104,15 +115,32 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
           "home printJob.findMany",
           [],
         ),
+        withTimeoutFallback(
+          listReadyCustomerDataExports(shop.id),
+          DB_TIMEOUT_MS,
+          "home privacyExports",
+          [],
+        ),
+        withTimeoutFallback(
+          db.session.findUnique({
+            where: { id: session.id },
+            select: { accountOwner: true },
+          }),
+          DB_TIMEOUT_MS,
+          "home session owner",
+          null,
+        ),
       ]),
   );
-  const plan = effectivePlan(shop);
+  const access = planAccessForShop(shop);
+  const plan = access.plan;
   console.log(`[timing] home:loader total=${Date.now() - loaderStart}ms`);
   return {
     shopDomain: session.shop,
     usage,
     planName: plan.name,
     planLimit: plan.monthlyOrderLimit,
+    billingMessage: access.message ?? access.warningMessage,
     jobCount,
     presetCount,
     templateReady: Boolean(settings.storeName),
@@ -123,6 +151,14 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       isReprint: j.isReprint,
       createdAt: j.createdAt.toISOString(),
     })),
+    privacyExports: privacyExports.map((e) => ({
+      id: e.id,
+      expiresAt: e.expiresAt.toISOString(),
+      downloaded: e.downloadedAt !== null,
+    })),
+    isAccountOwner:
+      sessionRow?.accountOwner === true ||
+      session.onlineAccessInfo?.associated_user?.account_owner === true,
   };
 };
 
@@ -169,6 +205,53 @@ export default function Index() {
       >
         Print orders
       </s-button>
+
+      {data.privacyExports.length > 0 ? (
+        <s-section heading="Customer data request">
+          <s-stack direction="block" gap="base">
+            {data.privacyExports.map((privacyExport) => (
+              <s-banner
+                key={privacyExport.id}
+                tone="warning"
+                heading="Customer data request export ready"
+              >
+                <s-stack direction="block" gap="small-100">
+                  <s-text>
+                    Shopify sent a customer data request for this store.
+                    Everything {branding.appName} stores about that
+                    customer has been compiled into an export
+                    {privacyExport.downloaded ? " (already downloaded)" : ""}.
+                    Download it and pass it to the customer through your
+                    privacy-request process. The export is deleted on{" "}
+                    {formatDateTime(privacyExport.expiresAt)}.
+                  </s-text>
+                  {data.isAccountOwner ? (
+                    <s-button
+                      variant="primary"
+                      href={`/app/privacy-export/${privacyExport.id}`}
+                    >
+                      Download customer data export
+                    </s-button>
+                  ) : (
+                    <s-text color="subdued">
+                      Only the store account owner can download it — ask
+                      the account owner to open this page.
+                    </s-text>
+                  )}
+                </s-stack>
+              </s-banner>
+            ))}
+          </s-stack>
+        </s-section>
+      ) : null}
+
+      {data.billingMessage ? (
+        <s-section>
+          <s-banner tone="warning" heading="Subscription check">
+            {data.billingMessage}
+          </s-banner>
+        </s-section>
+      ) : null}
 
       <s-section>
         <Hero

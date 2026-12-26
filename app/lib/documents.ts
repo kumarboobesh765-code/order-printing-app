@@ -22,6 +22,15 @@ import {
   type GstCalculation,
 } from "./gst.ts";
 import { SAMPLE_ORDER } from "./sample-order.ts";
+import {
+  addMoney,
+  compareMoney,
+  formatMoney as formatMoneyDecimal,
+  isPositiveMoney,
+  negateMoney,
+  normalizeMoney,
+  subtractMoney,
+} from "./money.ts";
 import { documentLabels, resolveDocumentLanguage } from "./i18n.ts";
 import {  defaultTemplateForDocument,
   resolvePrintableTemplateForPreview,
@@ -85,16 +94,7 @@ export function qrValueFor(order: PrintOrder, settings: TemplateSettings): strin
   return order.id;
 }
 export function formatMoney(amount: string, currency: string): string {
-  const n = Number(amount);
-  if (!Number.isFinite(n)) return `${currency} ${amount}`;
-  try {
-    return new Intl.NumberFormat("en", {
-      style: "currency",
-      currency,
-    }).format(n);
-  } catch {
-    return `${currency} ${n.toFixed(2)}`;
-  }
+  return formatMoneyDecimal(amount, currency);
 }
 
 // code-128-encoder types `output` as a const enum
@@ -429,53 +429,51 @@ export interface InvoiceTotalRow {
  * becomes an explicit Adjustment row instead of a silent mismatch.
  */
 export function invoiceTotals(order: PrintOrder): InvoiceTotalRow[] {
-  const subtotal = Number(order.subtotal) || 0;
-  const discounts = Number(order.totalDiscounts) || 0;
-  const shipping = Number(order.totalShipping) || 0;
-  const tax = Number(order.totalTax) || 0;
-  const total = Number(order.total) || 0;
+  const cur = order.currency;
+  const subtotal = normalizeMoney(order.subtotal, cur);
+  const discounts = normalizeMoney(order.totalDiscounts, cur);
+  const shipping = normalizeMoney(order.totalShipping, cur);
+  const tax = normalizeMoney(order.totalTax, cur);
+  const total = normalizeMoney(order.total, cur);
   const rows: InvoiceTotalRow[] = [];
-  if (discounts > 0) {
+  if (isPositiveMoney(discounts, cur)) {
     rows.push({
       label: "Subtotal before discounts",
-      amount: (subtotal + discounts).toFixed(2),
+      amount: addMoney([subtotal, discounts], cur),
       additive: true,
     });
     rows.push({
       label: "Discounts",
-      amount: (-discounts).toFixed(2),
+      amount: negateMoney(discounts, cur),
       kind: "discount",
       additive: true,
     });
   } else {
-    rows.push({ label: "Subtotal", amount: subtotal.toFixed(2), additive: true });
+    rows.push({ label: "Subtotal", amount: subtotal, additive: true });
   }
   rows.push({
     label: "Shipping",
-    amount: shipping.toFixed(2),
-    kind: shipping === 0 ? "free" : undefined,
+    amount: shipping,
+    kind: compareMoney(shipping, "0", cur) === 0 ? "free" : undefined,
     additive: true,
   });
-  if (tax > 0 && order.taxesIncluded) {
+  if (isPositiveMoney(tax, cur) && order.taxesIncluded) {
     rows.push({
       label: "Includes tax",
-      amount: tax.toFixed(2),
+      amount: tax,
       kind: "memo",
       additive: false,
     });
-  } else if (tax > 0) {
-    rows.push({ label: "Tax", amount: tax.toFixed(2), additive: true });
+  } else if (isPositiveMoney(tax, cur)) {
+    rows.push({ label: "Tax", amount: tax, additive: true });
   }
-  const additiveSum = rows
-    .filter((r) => r.additive)
-    .reduce((sum, r) => sum + Number(r.amount), 0);
-  const residual = Math.round((total - additiveSum) * 100) / 100;
-  if (Math.abs(residual) >= 0.01) {
-    rows.push({
-      label: "Adjustment",
-      amount: residual.toFixed(2),
-      additive: true,
-    });
+  const additiveSum = addMoney(
+    rows.filter((r) => r.additive).map((r) => r.amount),
+    cur,
+  );
+  const residual = subtractMoney(total, additiveSum, cur);
+  if (compareMoney(residual, "0", cur) !== 0) {
+    rows.push({ label: "Adjustment", amount: residual, additive: true });
   }
   return rows;
 }
@@ -864,33 +862,35 @@ export function creditNoteTotals(
   order: PrintOrder,
   refund: PrintRefund,
 ): InvoiceTotalRow[] {
-  const items = refund.items.reduce((sum, i) => sum + (Number(i.lineTotal) || 0), 0);
-  const shipping = Number(refund.shippingRefunded) || 0;
-  const tax = Number(refund.taxRefunded) || 0;
-  const total = Number(refund.totalRefunded) || 0;
+  const cur = order.currency;
+  const items = addMoney(refund.items.map((i) => i.lineTotal), cur);
+  const shipping = normalizeMoney(refund.shippingRefunded, cur);
+  const tax = normalizeMoney(refund.taxRefunded, cur);
+  const total = normalizeMoney(refund.totalRefunded, cur);
   const rows: InvoiceTotalRow[] = [];
   if (refund.items.length > 0) {
-    rows.push({ label: "Items refunded", amount: items.toFixed(2), additive: true });
+    rows.push({ label: "Items refunded", amount: items, additive: true });
   }
-  if (shipping > 0) {
-    rows.push({ label: "Shipping refunded", amount: shipping.toFixed(2), additive: true });
+  if (isPositiveMoney(shipping, cur)) {
+    rows.push({ label: "Shipping refunded", amount: shipping, additive: true });
   }
-  if (tax > 0) {
+  if (isPositiveMoney(tax, cur)) {
     rows.push({
       label: order.taxesIncluded ? "Includes tax refunded" : "Tax refunded",
-      amount: tax.toFixed(2),
+      amount: tax,
       kind: order.taxesIncluded ? "memo" : undefined,
       additive: !order.taxesIncluded,
     });
   }
-  const additiveSum = rows
-    .filter((r) => r.additive)
-    .reduce((sum, r) => sum + Number(r.amount), 0);
-  const residual = Math.round((total - additiveSum) * 100) / 100;
-  if (Math.abs(residual) >= 0.01 || rows.length === 0) {
+  const additiveSum = addMoney(
+    rows.filter((r) => r.additive).map((r) => r.amount),
+    cur,
+  );
+  const residual = subtractMoney(total, additiveSum, cur);
+  if (compareMoney(residual, "0", cur) !== 0 || rows.length === 0) {
     rows.push({
       label: rows.length === 0 ? "Amount refunded" : "Adjustment",
-      amount: (rows.length === 0 ? total : residual).toFixed(2),
+      amount: rows.length === 0 ? total : residual,
       additive: true,
     });
   }
@@ -974,7 +974,7 @@ export function gstDocumentBlock(
       <tbody>${calc.lines.map((line) => `<tr><td class="item-cell"><span class="item-title">${escapeHtml(line.description)}</span>${line.variantTitle ? `<div class="muted">${escapeHtml(line.variantTitle)}</div>` : ""}${line.sku ? `<div class="muted">${escapeHtml(line.sku)}</div>` : ""}</td><td>${escapeHtml(line.hsnSac || "—")}</td><td class="num qty">${line.quantity}</td><td class="num">${money(line.taxablePaise)}</td><td class="num">${formatRate(line.rateBasisPoints)}</td>${splitCells(line)}<td class="num line-total">${money(line.totalPaise)}</td></tr>`).join("")}</tbody>
     </table>
     <div class="totals-wrap"><table class="totals">
-      ${!refund && Number(order.totalDiscounts) > 0 ? `<tr class="memo"><td>Discount (already in taxable value)</td><td class="num">−${formatMoney(order.totalDiscounts, order.currency)}</td></tr>` : ""}
+      ${!refund && isPositiveMoney(order.totalDiscounts, order.currency) ? `<tr class="memo"><td>Discount (already in taxable value)</td><td class="num">−${formatMoney(order.totalDiscounts, order.currency)}</td></tr>` : ""}
       <tr><td>Taxable value</td><td class="num">${money(calc.taxablePaise)}</td></tr>
       ${calc.taxKind === "igst" ? `<tr><td>IGST</td><td class="num">${money(calc.igstPaise)}</td></tr>` : `<tr><td>CGST</td><td class="num">${money(calc.cgstPaise)}</td></tr><tr><td>${calc.taxKind === "cgst_utgst" ? "UTGST" : "SGST"}</td><td class="num">${money(calc.taxKind === "cgst_utgst" ? calc.utgstPaise : calc.sgstPaise)}</td></tr>`}
       <tr><td>Total GST</td><td class="num">${money(calc.taxPaise)}</td></tr>
@@ -1069,30 +1069,33 @@ export function receiptPayment(order: PrintOrder): {
   outstanding: string;
   status: "paid" | "partial" | "cod" | "due";
 } {
-  const total = Number(order.total) || 0;
+  const cur = order.currency;
+  const total = normalizeMoney(order.total, cur);
   const paid =
     order.amountPaid !== undefined
-      ? Number(order.amountPaid) || 0
+      ? normalizeMoney(order.amountPaid, cur)
       : order.financialStatus === "PAID"
         ? total
-        : 0;
-  const outstanding =
+        : normalizeMoney("0", cur);
+  const outstandingRaw =
     order.amountOutstanding !== undefined
-      ? Number(order.amountOutstanding) || 0
-      : Math.max(0, total - paid);
+      ? normalizeMoney(order.amountOutstanding, cur)
+      : subtractMoney(total, paid, cur);
+  const outstanding =
+    compareMoney(outstandingRaw, "0", cur) < 0
+      ? normalizeMoney("0", cur)
+      : outstandingRaw;
+  const hasOutstanding = isPositiveMoney(outstanding, cur);
+  const hasPaid = isPositiveMoney(paid, cur);
   const status =
-    outstanding <= 0.005 && paid > 0
+    !hasOutstanding && hasPaid
       ? "paid"
-      : paid > 0 && outstanding > 0.005
+      : hasPaid && hasOutstanding
         ? "partial"
         : order.isCod
           ? "cod"
           : "due";
-  return {
-    paid: paid.toFixed(2),
-    outstanding: outstanding.toFixed(2),
-    status,
-  };
+  return { paid, outstanding, status };
 }
 
 export function renderReceipt(
@@ -1358,7 +1361,7 @@ export function renderPickListConsolidated(
         total_units: totalUnits,
         cod_count: codCount,
         pick_lines: lines.map((l) => ({ sku: l.sku, title: l.title, variant_title: l.variantTitle ?? "", quantity: l.totalQuantity, order_count: l.orderCount, image_url: l.imageUrl ?? "", image_alt: l.imageAlt ?? "", barcode: l.barcode ?? "", location: l.locationName ?? "" })),
-        order: { ...(customTemplateContext(orders[0], eff, brandingOpts, {}, undefined, "pick_list").order as object), name: `${orders.length} orders`, cod: codCount > 0, cod_amount: orders.filter(o=>o.isCod).reduce((sum,o)=>sum+Number(o.codAmount ?? o.total),0).toFixed(2), line_items: lines.map((l) => ({ title: l.title, variant_title: l.variantTitle ?? "", sku: l.sku, quantity: l.totalQuantity, price: "", unit_price: "", line_total: "", total: "" })) },
+        order: { ...(customTemplateContext(orders[0], eff, brandingOpts, {}, undefined, "pick_list").order as object), name: `${orders.length} orders`, cod: codCount > 0, cod_amount: addMoney(orders.filter(o=>o.isCod).map(o=>o.codAmount ?? o.total), orders[0]?.currency ?? "USD"), line_items: lines.map((l) => ({ title: l.title, variant_title: l.variantTitle ?? "", sku: l.sku, quantity: l.totalQuantity, price: "", unit_price: "", line_total: "", total: "" })) },
       },
       undefined,
       template,
@@ -1815,30 +1818,40 @@ export function renderBatchDocuments(
   return documents;
 }
 
+/**
+ * Strict CSP for every print/preview document. These documents carry
+ * merchant template HTML and customer data, so they must never run
+ * script, submit forms, or load anything except inline styles and
+ * https/data images (logos, product images, barcodes). The parent
+ * window drives printing; nothing in the document needs JS.
+ */
+export const PRINT_DOCUMENT_CSP =
+  "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; " +
+  "font-src data:; base-uri 'none'; form-action 'none'";
+
+export function printCspMeta(): string {
+  return `<meta http-equiv="Content-Security-Policy" content="${PRINT_DOCUMENT_CSP}" />`;
+}
+
 export function renderPrintDocument(
   docs: RenderedDocument[],
   options: PrintOptions,
   settings: TemplateSettings,
   title: string,
-  // autoPrint=false for the Print station's hidden iframe, which calls
-  // print() itself so it can hear afterprint — the inline script would
-  // open a second dialog.
-  renderOptions: { autoPrint?: boolean } = {},
 ): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+${printCspMeta()}
 <title>${escapeHtml(title)}</title>
 <style>${printCss(options.paperSize, settings.accentColour, settings.designTheme ?? "classic")}</style>
 </head>
 <body class="paper-${options.paperSize} theme-${settings.designTheme ?? "classic"}">
 <div class="no-print">
-  <button onclick="window.print()">Print ${docs.length} document${docs.length === 1 ? "" : "s"}</button>
-  <span>Paper: ${paperOption(options.paperSize).label} — check printer paper size matches.</span>
+  <span>Print ${docs.length} document${docs.length === 1 ? "" : "s"} — Paper: ${paperOption(options.paperSize).label}, check printer paper size matches. If the print dialog did not open, press Ctrl+P (Cmd+P on Mac).</span>
 </div>
 ${docs.map((d) => d.html).join("\n")}
-${renderOptions.autoPrint === false ? "" : `<script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 350); });</script>`}
 </body>
 </html>`;
 }
@@ -1906,7 +1919,7 @@ export function renderTemplatePreviewHtml(
   }
   const html = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8" /><style>${printCss("a4", settings.accentColour, settings.designTheme)}
+<head><meta charset="utf-8" />${printCspMeta()}<style>${printCss("a4", settings.accentColour, settings.designTheme)}
   body { background: #e8eaee; padding: 18px 12px; }
   .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: 30px 34px; max-width: 794px; margin: 0 auto; }
 </style></head>

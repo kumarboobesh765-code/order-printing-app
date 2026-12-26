@@ -7,15 +7,20 @@ import type {
 import { Form, useActionData, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import { featureGateMessage } from "../config/plans";
+import { planFeatureGate } from "../lib/billing";
 import { getSupportContact } from "../lib/support.server";
-import { effectivePlan } from "../lib/billing.server";
+import { effectivePlan, syncPlanAccessFromBilling } from "../lib/billing.server";
 import db from "../db.server";
 import {
   ensureShop,
   getMonthlyUsage,
   parseTemplateSettings,
+  saveTemplateSettings,
 } from "../lib/settings.server";
+import {
+  SETTINGS_CONFLICT_MESSAGE,
+  settingsVersion,
+} from "../lib/concurrency";
 import {
   DOCUMENT_LABELS,
   TEMPLATE_GROUP_ORDER,
@@ -61,6 +66,25 @@ function validPaper(value: FormDataEntryValue | null): string {
   return isPaperSize(v) ? v : "a4";
 }
 
+/** Version token over the print-default/auto-print Shop fields
+ *  (updatedAt bumps on every ensureShop, so it cannot be used). */
+function defaultsVersionOf(shop: {
+  defaultDocuments: string; defaultPaperSize: string;
+  defaultSort: string; pickListMode: string;
+  printByFulfilment: boolean; autoEmailInvoice: boolean;
+  autoPrintEnabled: boolean; autoPrintDocuments: string;
+  autoPrintPaperSize: string; autoPrintPayment: string;
+  documentRetentionDays?: number;
+}): string {
+  return settingsVersion(JSON.stringify([
+    shop.defaultDocuments, shop.defaultPaperSize, shop.defaultSort,
+    shop.pickListMode, shop.printByFulfilment, shop.autoEmailInvoice,
+    shop.autoPrintEnabled, shop.autoPrintDocuments,
+    shop.autoPrintPaperSize, shop.autoPrintPayment,
+    shop.documentRetentionDays ?? 30,
+  ]));
+}
+
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
@@ -91,6 +115,8 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     // applied custom template per document, selected by default for
     // the shop's default documents.
     templateSettings,
+    settingsVersion: settingsVersion(shop.templateSettingsJson),
+    defaultsVersion: defaultsVersionOf(shop as never),
     templates: listPrintableTemplates(templateSettings),
     shownTemplateIds: listPrintableTemplates(templateSettings)
       .filter((t) => t.enabled)
@@ -124,15 +150,20 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
+  const { admin, session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const form = await request.formData();
 
   const intent = String(form.get("intent") ?? "");
   if (intent.startsWith("gst-")) {
-    const gstGate = featureGateMessage(effectivePlan(shop), "gst");
+    const access = await syncPlanAccessFromBilling(billing, shop);
+    const gstGate = planFeatureGate(access, "gst");
+    // Turning GST off and deleting rules/corrections are cleanup,
+    // always allowed after downgrade; new GST work is Pro.
     const turningOff = intent === "gst-settings" && form.get("gstEnabled") !== "on";
-    if (gstGate && !turningOff) {
+    const cleanup = turningOff || intent === "gst-rule-delete" ||
+      intent === "gst-override-delete";
+    if (gstGate && !cleanup) {
       return { saved: false, section: "gst" as const, error: gstGate };
     }
     const existing = parseTemplateSettings(shop.templateSettingsJson);
@@ -170,18 +201,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       }
       const errors = gstSettingsErrors(gst);
       if (errors.length > 0) return fail(errors.join(" "));
-      await db.shop.update({
-        where: { id: shop.id },
-        data: {
-          templateSettingsJson: JSON.stringify({
-            ...existing,
-            gst,
-            // Keep the legacy tax number in sync so non-GST
-            // documents keep showing the same GSTIN.
-            taxNumber: gst.gstin || existing.taxNumber,
-          }),
-        },
-      });
+      const saved = await saveTemplateSettings(shop, {
+        ...existing,
+        gst,
+        // Keep the legacy tax number in sync so non-GST
+        // documents keep showing the same GSTIN.
+        taxNumber: gst.gstin || existing.taxNumber,
+      }, String(form.get("settingsVersion") ?? ""));
+      if (!saved.ok) return fail(SETTINGS_CONFLICT_MESSAGE);
       return { saved: true, section: "gst" as const, error: null };
     }
     if (intent === "gst-rule-add") {
@@ -278,7 +305,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       qrPosition: form.get("qrPosition") === "header" ? "header" as const : "footer" as const,
       barcodeHeightMm: Math.min(30, Math.max(5, Number(form.get("barcodeHeightMm")) || 12)),
     };
-    await db.shop.update({ where: { id: shop.id }, data: { templateSettingsJson: JSON.stringify(settings) } });
+    const saved = await saveTemplateSettings(
+      shop, settings, String(form.get("settingsVersion") ?? ""));
+    if (!saved.ok) {
+      return { saved: false, section: "language" as const,
+        error: SETTINGS_CONFLICT_MESSAGE };
+    }
     return { saved: true, section: "language" as const, error: null };
   }
   if (form.get("intent") === "template-visibility") {
@@ -288,10 +320,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       form.getAll("shownTemplateIds").map(String),
       form.getAll("defaultSelectedTemplateIds").map(String),
     );
-    await db.shop.update({
-      where: { id: shop.id },
-      data: { templateSettingsJson: JSON.stringify(settings) },
-    });
+    const saved = await saveTemplateSettings(
+      shop, settings, String(form.get("settingsVersion") ?? ""));
+    if (!saved.ok) {
+      return { saved: false, section: "templates" as const,
+        error: SETTINGS_CONFLICT_MESSAGE };
+    }
     return { saved: true, section: "templates" as const, error: null };
   }
   // Other forms on this page (defaults + auto-print): only update the
@@ -307,6 +341,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data.pickListMode = String(form.get("pickListMode") ?? "consolidated");
     data.printByFulfilment = form.get("byFulfilment") === "on";
     data.autoEmailInvoice = form.get("autoEmailInvoice") === "on";
+    if (data.autoEmailInvoice && !shop.autoEmailInvoice) {
+      const access = await syncPlanAccessFromBilling(billing, shop);
+      const autoEmailGate = planFeatureGate(access, "autoEmail");
+      if (autoEmailGate) {
+        return { saved: false, section: "defaults" as const, error: autoEmailGate };
+      }
+    }
     const retention = Number(form.get("documentRetentionDays"));
     if (Number.isFinite(retention)) data.documentRetentionDays = Math.min(365, Math.max(1, Math.floor(retention)));
   }
@@ -319,7 +360,41 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     data.autoPrintPaperSize = validPaper(form.get("autoPrintPaperSize"));
     data.autoPrintPayment = String(form.get("autoPrintPayment") ?? "any");
   }
-  const updatedShop = await db.shop.update({ where: { id: shop.id }, data });
+  // Optimistic concurrency for the defaults fields too: a stale
+  // tab must not overwrite another save. Conditional updateMany on
+  // the exact values read, plus the version token the page loaded.
+  if (String(form.get("defaultsVersion") ?? "") !==
+      defaultsVersionOf(shop as never)) {
+    return { saved: false,
+      section: form.has("autoPrintPaperSize")
+        ? ("auto-print" as const) : ("defaults" as const),
+      error: SETTINGS_CONFLICT_MESSAGE };
+  }
+  const conditional = await db.shop.updateMany({
+    where: {
+      id: shop.id,
+      defaultDocuments: shop.defaultDocuments,
+      defaultPaperSize: shop.defaultPaperSize,
+      defaultSort: shop.defaultSort,
+      pickListMode: shop.pickListMode,
+      printByFulfilment: shop.printByFulfilment,
+      autoEmailInvoice: shop.autoEmailInvoice,
+      autoPrintEnabled: shop.autoPrintEnabled,
+      autoPrintDocuments: shop.autoPrintDocuments,
+      autoPrintPaperSize: shop.autoPrintPaperSize,
+      autoPrintPayment: shop.autoPrintPayment,
+    },
+    data,
+  });
+  if (conditional.count === 0) {
+    return { saved: false,
+      section: form.has("autoPrintPaperSize")
+        ? ("auto-print" as const) : ("defaults" as const),
+      error: SETTINGS_CONFLICT_MESSAGE };
+  }
+  const updatedShop = await db.shop.findUniqueOrThrow({
+    where: { id: shop.id },
+  });
   // Phase 5: legacy toggles migrated to automation rules — keep the
   // migrated rules in step with this Settings save, then derive
   // station claiming from any enabled print rule.
@@ -332,9 +407,17 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       const touched = rule.sourceKey === "legacy:auto-print"
         ? form.has("autoPrintPaperSize") : form.has("paperSize");
       if (!touched) continue;
+      const existing = await autoDb.automation.findFirst({
+        where: { shopId: shop.id, sourceKey: rule.sourceKey } });
       await autoDb.automation.updateMany({
         where: { shopId: shop.id, sourceKey: rule.sourceKey },
         data: { enabled: rule.enabled,
+          // Stamp enabledAt only on the off->on transition so the
+          // reconciliation boundary never moves while a rule stays on.
+          enabledAt: rule.enabled
+            ? (existing?.enabled && existing.enabledAt
+                ? existing.enabledAt : new Date())
+            : null,
           conditionsJson: JSON.stringify(rule.conditions),
           actionsJson: JSON.stringify(rule.actions) } });
     }
@@ -434,7 +517,13 @@ export default function SettingsPage() {
               Your print defaults are up to date.
             </s-banner>
           ) : null}
+          {actionData?.section === "defaults" && actionData.error ? (
+            <s-banner tone="critical" heading="Not saved">
+              {actionData.error}
+            </s-banner>
+          ) : null}
           <Form method="post">
+            <input type="hidden" name="defaultsVersion" value={data.defaultsVersion} />
             <s-stack gap="base">
               <s-stack gap="small-100">
                 <s-text type="strong">Default documents</s-text>
@@ -560,6 +649,7 @@ export default function SettingsPage() {
           ) : null}
           <Form method="post">
             <input type="hidden" name="intent" value="gst-settings" />
+            <input type="hidden" name="settingsVersion" value={data.settingsVersion} />
             <s-stack gap="base">
               <s-switch
                 label="Enable GST invoices and credit notes"
@@ -729,7 +819,11 @@ export default function SettingsPage() {
       >
         <Form method="post">
           <input type="hidden" name="intent" value="template-visibility" />
+          <input type="hidden" name="settingsVersion" value={data.settingsVersion} />
           <s-stack gap="base">
+            {actionData?.section === "templates" && actionData.error ? (
+              <s-banner tone="critical" heading="Not saved">{actionData.error}</s-banner>
+            ) : null}
             {actionData?.saved && actionData.section === "templates" ? (
               <s-banner tone="success" heading="Templates saved">
                 Your print dialog choices are up to date.
@@ -827,6 +921,7 @@ export default function SettingsPage() {
                   </s-banner>
                 ) : preview.html ? (
                   <iframe
+                    sandbox=""
                     title={`Preview of ${preview.templateName ?? "template"}`}
                     srcDoc={preview.html}
                     style={{
@@ -855,7 +950,9 @@ export default function SettingsPage() {
       <s-section heading="Language & codes" subheading="Document labels in English, Hindi, Tamil, French, German or Spanish. Please have translations reviewed. Codes must be big enough to scan from paper.">
         <Form method="post">
           <input type="hidden" name="intent" value="language-codes" />
+          <input type="hidden" name="settingsVersion" value={data.settingsVersion} />
           <s-stack gap="base">
+            {actionData?.section === "language" && actionData.error ? <s-banner tone="critical" heading="Not saved">{actionData.error}</s-banner> : null}
             {actionData?.saved && actionData.section === "language" ? <s-banner tone="success" heading="Language & codes saved">Next prints use these labels and codes.</s-banner> : null}
             {codeWarnings(data.templateSettings).map((w) => <s-banner key={w} tone="warning" heading="Code may be too small to scan">{w}</s-banner>)}
             <s-grid gridTemplateColumns="repeat(auto-fit, minmax(180px, 1fr))" gap="base">
@@ -894,7 +991,11 @@ export default function SettingsPage() {
         subheading="Included on every plan, including Free. New orders go to the Print station while it stays open; confirm each batch there, unless silent printing is set up on that device. Manage all rules in Automations."
       >
         <Form method="post">
+          <input type="hidden" name="defaultsVersion" value={data.defaultsVersion} />
           <s-stack gap="base">
+            {actionData?.section === "auto-print" && actionData.error ? (
+              <s-banner tone="critical" heading="Not saved">{actionData.error}</s-banner>
+            ) : null}
             <s-switch
               label="Enable auto-print for new orders"
               name="autoPrintEnabled"
@@ -981,7 +1082,7 @@ export default function SettingsPage() {
             </s-text>
           ) : (
             <s-text color="subdued">
-              Need help? Use the chat bubble at the bottom right.
+              Need help? Open Help in the app menu to start a support chat.
             </s-text>
           )}
         </s-stack>

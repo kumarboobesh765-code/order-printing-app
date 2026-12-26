@@ -16,23 +16,31 @@ import {
 import {
   billingErrorMessage,
   devPlanOverride,
+  syncPlanAccessFromBilling,
   syncPlanFromBilling,
 } from "../lib/billing.server";
 import { ensureShop, getMonthlyUsage } from "../lib/settings.server";
 import { PageIntro, UsageMeter, disabledProp } from "../components/ui";
 import { branding } from "../config/branding";
+import { getPdfAvailability } from "../lib/pdf-availability.server";
+import { planFeaturesForPdfAvailability } from "../lib/pdf";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
-  const plan = await syncPlanFromBilling(billing, shop);
+  const access = await syncPlanAccessFromBilling(billing, shop);
+  const plan = access.plan;
   const usage = await getMonthlyUsage(shop.id);
+  const pdfAvailable = (await getPdfAvailability()).available;
   return {
+    pdfAvailable,
     usage,
     currentHandle: plan.handle,
+    confirmedHandle: access.confirmedPlan.handle,
+    billingMessage: access.message ?? access.warningMessage,
     billingIsTest,
     trialDays: TRIAL_DAYS,
-    devOverrideHandle: devPlanOverride()?.handle ?? null,
+    devOverrideHandle: devPlanOverride(session.shop)?.handle ?? null,
   };
 };
 
@@ -44,7 +52,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   // Dev override forces the plan without a subscription; billing
   // changes would be meaningless (and confusing) while it is set.
-  const override = devPlanOverride();
+  const override = devPlanOverride(session.shop);
   if (override) {
     return {
       cancelled: false,
@@ -104,11 +112,18 @@ export default function PlansPage() {
         <s-stack gap="base">
           <PageIntro
             title={`${branding.appName} plans — flat pricing, no per-order surprises`}
-            text="Auto-print is included even on Free. Basic adds unlimited orders, your logo and PDF bulk download. Pro adds GST, visual editor, automations, auto-email and reports. Downgrading never removes access to documents already issued."
+            text={data.pdfAvailable
+              ? "Auto-print is included even on Free. Basic adds unlimited orders, your logo and PDF bulk download. Pro adds GST, visual editor, automations, auto-email and reports. Downgrading never removes access to documents already issued."
+              : "Auto-print is included even on Free. Basic adds unlimited orders and your logo. Pro adds GST, visual editor, automations, auto-email and reports. Downgrading never removes access to documents already issued."}
           />
           {actionData?.error ? (
             <s-banner tone="critical" heading="Billing unavailable">
               {actionData.error}
+            </s-banner>
+          ) : null}
+          {data.billingMessage ? (
+            <s-banner tone="warning" heading="Subscription check">
+              {data.billingMessage}
             </s-banner>
           ) : null}
           {testing ? (
@@ -156,7 +171,7 @@ export default function PlansPage() {
                         : `${plan.monthlyOrderLimit} printed orders per month`}
                     </s-text>
                   <div style={{ display: "grid", gap: 8, flex: 1 }}>
-                    {plan.features.map((feature) => (
+                    {planFeaturesForPdfAvailability(plan.features, data.pdfAvailable).map((feature) => (
                       <div key={feature} className="ui-check">
                         {feature}
                       </div>
