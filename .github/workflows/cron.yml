@@ -1,0 +1,11 @@
+name: Cron
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+jobs:
+  cron:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call Prinvera cron
+        run: curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" https://order-printing-app.onrender.com/cron/email-retry
