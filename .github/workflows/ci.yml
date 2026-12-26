@@ -1,0 +1,117 @@
+name: CI
+
+# Pull requests and the audit-fixes branch only (not every push to
+# main): main is what audit-fixes merges into, and its checks ran on
+# the PR / branch before merging.
+"on":
+  pull_request:
+  push:
+    branches: [audit-fixes]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    # Throwaway Postgres for migration tests + real DB tests. The
+    # credentials below are CI-only dummies for this service
+    # container; nothing here talks to a real database or Shopify.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: prinvera
+          POSTGRES_PASSWORD: prinvera-ci-only
+          POSTGRES_DB: prinvera_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prinvera -d prinvera_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://prinvera:prinvera-ci-only@localhost:5432/prinvera_ci?schema=public
+      # Migration script creates/drops its own prinvera_mig_* DBs.
+      CI_ADMIN_DATABASE_URL: postgresql://prinvera:prinvera-ci-only@localhost:5432/postgres
+      CI_DATABASE_URL_BASE: postgresql://prinvera:prinvera-ci-only@localhost:5432
+      # Dummy Shopify/env values: build + server modules require the
+      # vars to exist; no Shopify API call is made in CI.
+      SHOPIFY_API_KEY: ci-dummy-api-key
+      SHOPIFY_API_SECRET: ci-dummy-api-secret
+      SHOPIFY_APP_URL: https://example.invalid
+      SCOPES: read_orders,read_products
+      BILLING_TEST: "true"
+      DOCUMENT_LINK_SECRET: ci-dummy-document-link-secret
+      # Deliberately NOT set: RESEND_API_KEY (emails must stay
+      # queued, never sent) and S3_* (scripts/db-tests.ts sets dummy
+      # S3 vars itself only for the PDF-availability gate, after
+      # local file storage is pinned for the redaction tests).
+    steps:
+      # Full history: the migration upgrade test archives
+      # origin/main's prisma/ directory.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Smoke tests
+        run: npm run test:smoke
+
+      - name: Build
+        run: npm run build
+
+      # Non-failing by design: high/critical production advisories
+      # are listed in the log + job summary for a human decision,
+      # they do not block the merge on their own.
+      - name: Dependency audit (report only)
+        run: |
+          npm audit --omit=dev --json > audit.json || true
+          node scripts/audit-report.mjs audit.json
+
+      - name: Docker build
+        run: docker build -t prinvera-ci .
+
+      - name: Ensure psql client
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql-client
+          fi
+          psql --version
+
+      # A: empty DB -> migrate deploy (+ rerun, + schema drift diff)
+      # B: origin/main migrations -> seed sample data -> migrate
+      #    deploy current -> rows/numbers/usage preserved (+ rerun)
+      - name: Migration tests (empty + upgrade from origin/main)
+        run: bash scripts/ci-migration-test.sh
+
+      - name: Migrate CI database for DB tests
+        run: npx prisma migrate deploy
+
+      # Real Postgres tests against the service container:
+      # usage-limit race, automation idempotency/resume, invoice
+      # numbering race, shop isolation, shop/customers redaction.
+      - name: DB tests (real Postgres)
+        run: npm run test:db
