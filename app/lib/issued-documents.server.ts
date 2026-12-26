@@ -28,6 +28,7 @@ import {
   type IssuedDocumentType,
 } from "./document-snapshot";
 import type { DocumentBrandingOptions, RenderedDocument } from "./documents";
+import { emailsMatch } from "./privacy";
 import type { ResolvedPrintableTemplate } from "./printable-templates";
 import type { PrintOrder, TemplateSettings } from "./types";
 
@@ -74,6 +75,7 @@ interface IssuedDb {
     findMany: (args: unknown) => Promise<SnapshotRow[]>;
     create: (args: unknown) => Promise<SnapshotRow>;
     update: (args: unknown) => Promise<unknown>;
+    deleteMany: (args: unknown) => Promise<{ count: number }>;
   };
 }
 
@@ -351,8 +353,15 @@ export async function latestIssuedSnapshot(
 
 /**
  * customers/redact: scrub customer data from every snapshot for the
- * listed orders (and any snapshot carrying the customer's email when
- * Shopify lists no orders). Returns how many snapshots were scrubbed.
+ * listed orders (exact order ids) and any snapshot whose stored
+ * customer email exactly matches. Matching is never substring: one
+ * customer's email cannot scrub another's snapshot, and Order/123
+ * cannot scrub Order/1234. A snapshot for a listed order whose
+ * payload cannot be parsed cannot be scrubbed field-by-field, so
+ * the row is erased instead of silently kept. Idempotent: already
+ * scrubbed rows are skipped, so a Shopify retry after a partial
+ * failure finishes the rest. Errors throw to the caller.
+ * Returns how many snapshots were scrubbed or erased.
  */
 export async function redactSnapshotCustomerData(
   shopId: string,
@@ -360,30 +369,34 @@ export async function redactSnapshotCustomerData(
   email: string | null,
 ): Promise<number> {
   if (orderIds.length === 0 && !email) return 0;
+  const orderIdSet = new Set(orderIds);
   let scrubbed = 0;
-  // Batch through every matching snapshot (scrubbed rows drop out of
-  // the customerRedactedAt=null filter; non-matching email rows are
-  // only scanned once because orderIds scope the query when present,
-  // and the email-only scan is bounded by the first batch check).
-  for (let batch = 0; batch < 100; batch++) {
+  // Cursor-scan every unredacted snapshot for the shop: email
+  // matching needs the parsed payload, and a first-batch-only scan
+  // would miss matches deeper in the table.
+  let cursor: string | undefined;
+  for (;;) {
     const rows = await issuedDb.documentSnapshot.findMany({
-      where: {
-        shopId,
-        customerRedactedAt: null,
-        ...(orderIds.length > 0 ? { orderId: { in: orderIds } } : {}),
-      },
-      take: 1000,
+      where: { shopId, customerRedactedAt: null },
+      orderBy: { id: "asc" },
+      take: 500,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
     if (rows.length === 0) break;
-    let scrubbedInBatch = 0;
+    cursor = rows[rows.length - 1].id;
     for (const row of rows) {
+      const matchesOrder = orderIdSet.has(row.orderId);
       const payload = parseSnapshotPayload(row.dataJson);
-      if (!payload) continue;
-      const matchesOrder = orderIds.includes(row.orderId);
       const matchesEmail =
-        email !== null &&
-        (payload.order.email === email || row.dataJson.includes(email));
+        email !== null && payload !== null && emailsMatch(payload.order.email, email);
       if (!matchesOrder && !matchesEmail) continue;
+      if (!payload) {
+        await issuedDb.documentSnapshot.deleteMany({
+          where: { id: row.id, shopId },
+        });
+        scrubbed++;
+        continue;
+      }
       const clean = scrubSnapshotCustomerData(payload);
       await issuedDb.documentSnapshot.update({
         where: { id: row.id },
@@ -394,9 +407,8 @@ export async function redactSnapshotCustomerData(
         },
       });
       scrubbed++;
-      scrubbedInBatch++;
     }
-    if (scrubbedInBatch === 0) break;
+    if (rows.length < 500) break;
   }
   return scrubbed;
 }

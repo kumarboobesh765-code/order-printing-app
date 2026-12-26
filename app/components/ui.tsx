@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { PAPER_OPTIONS, paperOption } from "../lib/types";
+import { formatMoney as formatMoneyDecimal } from "../lib/money";
 
 // Shared presentation helpers for the admin pages (Polaris web components).
 //
@@ -52,16 +53,7 @@ export function formatMoney(
   currency: string,
 ): string {
   if (amount === null || amount === undefined || amount === "") return "—";
-  const value = Number(amount);
-  if (!Number.isFinite(value)) return `${currency} ${amount}`;
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency,
-    }).format(value);
-  } catch {
-    return `${currency} ${value.toFixed(2)}`;
-  }
+  return formatMoneyDecimal(amount, currency);
 }
 
 export function paperLabel(paperSize: string): string {

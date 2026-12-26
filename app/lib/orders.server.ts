@@ -17,6 +17,7 @@
 
 import type { PrintFulfilment, PrintLineItem, PrintOrder, PrintRefund } from "./types";
 import { gstStateFromProvince } from "./gst.ts";
+import { addMoney, compareMoney, normalizeMoney, prorateMoney } from "./money.ts";
 
 interface AdminClient {
   graphql: (
@@ -52,7 +53,7 @@ const FULFILLMENT_ORDERS_FIELDS = `
   fulfillmentOrders(first: 20) {
     nodes {
       status
-      assignedLocation { name }
+      assignedLocation { name location { id } }
       lineItems(first: 100) {
         nodes { lineItem { id } }
       }
@@ -209,7 +210,7 @@ interface RawRefund {
 }
 interface FulfillmentOrderNode {
   status: string;
-  assignedLocation: { name: string | null } | null;
+  assignedLocation: { name: string | null; location?: { id: string } | null } | null;
   lineItems: { nodes: Array<{ lineItem: { id: string } }> };
 }
 interface RawOrder {
@@ -283,22 +284,27 @@ export function mapLineItem(
   item: RawLineItem,
   quantity = item.quantity,
   locationName: string | null = null,
+  currency = "USD",
 ): PrintLineItem {
   const discountedTotal = item.discountedTotalSet
-    ? Number(amount(item.discountedTotalSet))
+    ? amount(item.discountedTotalSet)
     : null;
   const lineTotal =
     discountedTotal !== null && item.quantity > 0
-      ? (discountedTotal * (quantity / item.quantity)).toFixed(2)
-      : (
-          Number(
-            amount(item.discountedUnitPriceSet ?? item.originalUnitPriceSet),
-          ) * quantity
-        ).toFixed(2);
+      ? prorateMoney(discountedTotal, quantity, item.quantity, currency)
+      : prorateMoney(
+          amount(item.discountedUnitPriceSet ?? item.originalUnitPriceSet),
+          quantity,
+          1,
+          currency,
+        );
   const unitPrice =
     quantity > 0
-      ? (Number(lineTotal) / quantity).toFixed(2)
-      : amount(item.discountedUnitPriceSet ?? item.originalUnitPriceSet);
+      ? prorateMoney(lineTotal, 1, quantity, currency)
+      : normalizeMoney(
+          amount(item.discountedUnitPriceSet ?? item.originalUnitPriceSet),
+          currency,
+        );
   const image = item.image ?? item.variant?.image ?? null;
   return {
     title: item.title,
@@ -348,6 +354,7 @@ export function isCodOrder(raw: {
 export function mapRefund(
   raw: RawRefund,
   locationByLineItemId: Map<string, string> = new Map(),
+  currency = "USD",
 ): PrintRefund {
   const items = raw.refundLineItems.nodes.map((node) => {
     const lineTotal = amount(node.subtotalSet);
@@ -357,34 +364,33 @@ export function mapRefund(
       node.lineItem.id
         ? (locationByLineItemId.get(node.lineItem.id) ?? null)
         : null,
+      currency,
     );
     return {
       ...mapped,
       unitPrice:
         node.quantity > 0
-          ? (Number(lineTotal) / node.quantity).toFixed(2)
-          : lineTotal,
-      lineTotal,
+          ? prorateMoney(lineTotal, 1, node.quantity, currency)
+          : normalizeMoney(lineTotal, currency),
+      lineTotal: normalizeMoney(lineTotal, currency),
     };
   });
-  const shippingRefunded = raw.refundShippingLines.nodes
-    .reduce((sum, n) => sum + Number(amount(n.subtotalAmountSet)), 0)
-    .toFixed(2);
-  const taxRefunded = (
-    raw.refundLineItems.nodes.reduce(
-      (sum, n) => sum + Number(amount(n.totalTaxSet)),
-      0,
-    ) +
-    raw.refundShippingLines.nodes.reduce(
-      (sum, n) => sum + Number(amount(n.taxAmountSet)),
-      0,
-    )
-  ).toFixed(2);
+  const shippingRefunded = addMoney(
+    raw.refundShippingLines.nodes.map((n) => amount(n.subtotalAmountSet)),
+    currency,
+  );
+  const taxRefunded = addMoney(
+    [
+      ...raw.refundLineItems.nodes.map((n) => amount(n.totalTaxSet)),
+      ...raw.refundShippingLines.nodes.map((n) => amount(n.taxAmountSet)),
+    ],
+    currency,
+  );
   return {
     id: raw.id,
     createdAt: raw.createdAt,
     note: raw.note,
-    totalRefunded: amount(raw.totalRefundedSet),
+    totalRefunded: normalizeMoney(amount(raw.totalRefundedSet), currency),
     items,
     shippingRefunded,
     taxRefunded,
@@ -421,6 +427,22 @@ function addressGstState(address: RawAddress | null) {
   return gstStateFromProvince(address.provinceCode, address.province);
 }
 
+/** Assigned fulfilment location id (numeric tail), first open
+ *  fulfilment order wins; "" when Shopify has not assigned one. */
+export function orderLocationId(
+  raw: Pick<RawOrder, "fulfillmentOrders">,
+): string {
+  const fulfillmentOrders = Array.isArray(raw.fulfillmentOrders)
+    ? raw.fulfillmentOrders
+    : (raw.fulfillmentOrders?.nodes ?? []);
+  for (const fo of fulfillmentOrders) {
+    if (fo.status === "CLOSED" || fo.status === "CANCELLED") continue;
+    const id = fo.assignedLocation?.location?.id;
+    if (id) return id.split("/").filter(Boolean).pop() ?? "";
+  }
+  return "";
+}
+
 export function mapOrder(raw: RawOrder): PrintOrder {
   const locations = locationByLineItemId(raw);
   const locationFor = (item: RawLineItem) =>
@@ -432,7 +454,7 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     trackingNumber: f.trackingInfo[0]?.number ?? null,
     trackingUrl: f.trackingInfo[0]?.url ?? null,
     items: f.fulfillmentLineItems.nodes.map((node) =>
-      mapLineItem(node.lineItem, node.quantity, locationFor(node.lineItem)),
+      mapLineItem(node.lineItem, node.quantity, locationFor(node.lineItem), raw.currencyCode),
     ),
   }));
   const isCod = isCodOrder(raw);
@@ -445,7 +467,7 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     financialStatus: raw.displayFinancialStatus,
     isCod,
     codAmount: isCod
-      ? Number(outstanding) > 0
+      ? compareMoney(outstanding, "0", raw.currencyCode) > 0
         ? outstanding
         : amount(raw.totalPriceSet)
       : null,
@@ -458,6 +480,8 @@ export function mapOrder(raw: RawOrder): PrintOrder {
     customAttributes: (raw.customAttributes ?? [])
       .filter((attr) => attr && typeof attr.key === "string")
       .map((attr) => ({ key: attr.key, value: attr.value ?? "" })),
+    shippingCountryCode: (raw.shippingAddress?.countryCodeV2 ?? raw.billingAddress?.countryCodeV2 ?? "").toUpperCase(),
+    locationId: orderLocationId(raw),
     shippingStateCode: addressGstState(raw.shippingAddress)?.code ?? null,
     shippingStateName: addressGstState(raw.shippingAddress)?.name ?? null,
     billingStateCode: addressGstState(raw.billingAddress)?.code ?? null,
@@ -469,10 +493,10 @@ export function mapOrder(raw: RawOrder): PrintOrder {
       raw.shippingLines.nodes[0]?.title ??
       null,
     items: raw.lineItems.nodes.map((item) =>
-      mapLineItem(item, item.quantity, locationFor(item)),
+      mapLineItem(item, item.quantity, locationFor(item), raw.currencyCode),
     ),
     fulfillments,
-    refunds: (raw.refunds ?? []).map((refund) => mapRefund(refund, locations)),
+    refunds: (raw.refunds ?? []).map((refund) => mapRefund(refund, locations, raw.currencyCode)),
     amountPaid: amount(raw.totalReceivedSet ?? null),
     amountOutstanding: outstanding,
     subtotal: amount(raw.subtotalPriceSet),
@@ -718,7 +742,7 @@ export function mapQueueOrder(raw: RawQueueOrder): QueueOrder {
     financialStatus: raw.displayFinancialStatus,
     isCod,
     codAmount: isCod
-      ? Number(outstanding) > 0
+      ? compareMoney(outstanding, "0", raw.currencyCode) > 0
         ? outstanding
         : amount(raw.totalPriceSet)
       : null,
@@ -733,9 +757,10 @@ export function mapQueueOrder(raw: RawQueueOrder): QueueOrder {
     total: amount(raw.totalPriceSet),
     fulfilmentCount: raw.fulfillments.length,
     refundCount: refunds.length,
-    refundedTotal: refunds
-      .reduce((sum, r) => sum + Number(amount(r.totalRefundedSet)), 0)
-      .toFixed(2),
+    refundedTotal: addMoney(
+      refunds.map((r) => amount(r.totalRefundedSet)),
+      raw.currencyCode,
+    ),
   };
 }
 
@@ -965,6 +990,8 @@ export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
     note: raw.note2,
     customerName: raw.shippingAddress?.name ?? raw.billingAddress?.name ?? null,
     email: raw.email ?? null,
+        shippingCountryCode: (raw.shippingAddress?.countryCodeV2 ?? raw.billingAddress?.countryCodeV2 ?? "").toUpperCase(),
+    locationId: "",
     shippingStateCode: addressGstState(raw.shippingAddress)?.code ?? null,
     shippingStateName: addressGstState(raw.shippingAddress)?.name ?? null,
     billingStateCode: addressGstState(raw.billingAddress)?.code ?? null,
@@ -1002,6 +1029,8 @@ export function mapDraftOrder(raw: RawDraftOrder): PrintOrder {
           discountedTotalSet: item.discountedTotalSet,
         },
         item.quantity,
+        null,
+        raw.currencyCode,
       ),
     ),
     fulfillments: [],
@@ -1153,4 +1182,157 @@ export async function fetchPrintableByIds(
   ]);
   const byId = new Map([...orders, ...drafts].map((o) => [o.id, o]));
   return ids.map((id) => byId.get(id)).filter((o): o is PrintOrder => Boolean(o));
+}
+
+// ---- Missed-order reconciliation (Phase 3 task 6) ----
+// Light rows for the cron sweep: event times (created / paid /
+// cancelled / fulfilments / refunds) plus the facts automation
+// conditions match on. Paid time comes from the earliest successful
+// sale/capture transaction; when Shopify will not return
+// transactions for this app, the query retries without them and
+// paidAt stays null (conservative: no guessed payment events).
+
+export interface ReconciliationOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  paidAt: string | null;
+  cancelledAt: string | null;
+  fulfilmentStatus: string;
+  financialStatus: string;
+  isCod: boolean;
+  email: string | null;
+  tags: string[];
+  total: string;
+  country: string;
+  shippingMethod: string;
+  fulfillments: Array<{ id: string; createdAt: string; status: string }>;
+  refunds: Array<{ id: string; createdAt: string }>;
+}
+
+interface RawReconciliationOrder {
+  id: string;
+  name: string;
+  createdAt: string;
+  cancelledAt: string | null;
+  displayFulfillmentStatus: string;
+  displayFinancialStatus: string;
+  tags: string[];
+  paymentGatewayNames: string[];
+  email: string | null;
+  totalPriceSet: Money;
+  shippingAddress: { countryCodeV2: string | null } | null;
+  shippingLines: { nodes: Array<{ title: string }> };
+  fulfillments: Array<{ id: string; status: string; createdAt: string }>;
+  refunds: Array<{ id: string; createdAt: string }>;
+  transactions?: Array<{ kind: string; status: string; createdAt: string }>;
+}
+
+function reconciliationFields(includeTransactions: boolean): string {
+  return `
+  id
+  name
+  createdAt
+  cancelledAt
+  displayFulfillmentStatus
+  displayFinancialStatus
+  tags
+  paymentGatewayNames
+  email
+  totalPriceSet { shopMoney { amount } }
+  shippingAddress { countryCodeV2 }
+  shippingLines(first: 1) { nodes { title } }
+  fulfillments(first: 20) { id status createdAt }
+  refunds(first: 20) { id createdAt }
+  ${includeTransactions ? "transactions(first: 20) { kind status createdAt }" : ""}
+  `;
+}
+
+export function mapReconciliationOrder(
+  raw: RawReconciliationOrder,
+): ReconciliationOrder {
+  const paidTimes = (raw.transactions ?? [])
+    .filter(
+      (t) =>
+        t.status.toUpperCase() === "SUCCESS" &&
+        ["SALE", "CAPTURE"].includes(t.kind.toUpperCase()),
+    )
+    .map((t) => t.createdAt)
+    .sort();
+  return {
+    id: raw.id,
+    name: raw.name,
+    createdAt: raw.createdAt,
+    paidAt: paidTimes[0] ?? null,
+    cancelledAt: raw.cancelledAt,
+    fulfilmentStatus: raw.displayFulfillmentStatus,
+    financialStatus: raw.displayFinancialStatus,
+    isCod: isCodOrder(raw),
+    email: raw.email,
+    tags: raw.tags,
+    total: amount(raw.totalPriceSet),
+    country: raw.shippingAddress?.countryCodeV2 ?? "",
+    shippingMethod: raw.shippingLines.nodes[0]?.title ?? "",
+    fulfillments: raw.fulfillments,
+    refunds: raw.refunds,
+  };
+}
+
+/** Orders updated since `sinceIso`, newest first, cursor-paginated
+ *  up to `limit` (bounded sweep work per shop). */
+export async function fetchReconciliationOrders(
+  admin: AdminClient,
+  sinceIso: string,
+  limit = 1000,
+): Promise<ReconciliationOrder[]> {
+  const fetchPage = (
+    includeTransactions: boolean,
+    after: string | null,
+    first: number,
+  ) =>
+    graphqlJson<{
+      orders: {
+        nodes: RawReconciliationOrder[];
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+      };
+    }>(
+      admin,
+      `#graphql
+        query ReconciliationOrders($first: Int!, $query: String, $after: String) {
+          orders(first: $first, query: $query, after: $after, sortKey: UPDATED_AT, reverse: true) {
+            nodes { ${reconciliationFields(includeTransactions)} }
+            pageInfo { hasNextPage endCursor }
+          }
+        }`,
+      { first, query: `updated_at:>=${sinceIso}`, after },
+    );
+
+  let includeTransactions = true;
+  const orders: ReconciliationOrder[] = [];
+  let cursor: string | null = null;
+  while (orders.length < limit) {
+    const first = Math.min(250, limit - orders.length);
+    let data: Awaited<ReturnType<typeof fetchPage>>;
+    try {
+      data = await fetchPage(includeTransactions, cursor, first);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!includeTransactions || !/transaction/i.test(message)) throw error;
+      // Transactions unavailable to this app: retry without them
+      // (paidAt null — payment occurrences are skipped, the rest
+      // of the sweep still runs).
+      console.error(
+        "fetchReconciliationOrders: transactions unavailable, retrying without:",
+        message,
+      );
+      includeTransactions = false;
+      data = await fetchPage(false, cursor, first);
+    }
+    orders.push(...data.orders.nodes.map(mapReconciliationOrder));
+    if (!data.orders.pageInfo.hasNextPage || !data.orders.pageInfo.endCursor) {
+      break;
+    }
+    cursor = data.orders.pageInfo.endCursor;
+  }
+  return orders;
 }

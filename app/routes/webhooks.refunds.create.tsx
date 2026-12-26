@@ -3,9 +3,13 @@ import { authenticate } from "../shopify.server";
 import { handleAutomationWebhook } from "../lib/automation-webhook.server";
 
 // refund_created: HMAC verified by authenticate.webhook; automation runs
-// are idempotent, duplicate deliveries create nothing twice.
+// are saved first, answered quickly, processed in the background;
+// duplicate deliveries create nothing twice.
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { shop, topic, payload } = await authenticate.webhook(request);
+  const { shop, topic, payload, webhookId, eventId, triggeredAt } =
+    await authenticate.webhook(request);
   console.log(`Received ${topic} webhook for ${shop}`);
-  return handleAutomationWebhook(shop, "refund_created", payload);
+  return handleAutomationWebhook(shop, "refund_created", payload, {
+    webhookId, eventId, triggeredAt,
+  });
 };

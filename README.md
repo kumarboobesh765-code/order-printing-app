@@ -7,18 +7,19 @@ in one click. Final name **Prinvera** (chosen 2026-12-25; Packora rejected after
 dev store and dev app keep their `order-printing-*` / "Order
 Printing Dev" names. All branding lives in `app/config/branding.ts`.
 
-Phases 1–4 are built (see the phase notes below): embedded admin with a
-single Shopify admin menu (`s-app-nav` — Home / Orders / Templates /
-Documents / Templates / Automations / Plans / Settings, no in-app sidebar),
+All build phases are in code (see the phase notes below and
+`docs/AUDIT.md` for what is verified vs still needs live testing):
+embedded admin with a single Shopify admin menu (`s-app-nav` — Home /
+Orders / Documents / Templates / Automations / Plans / Settings, no
+in-app sidebar),
 Orders with COD/prepaid + fulfilment filters, collated print setup
 (documents incl. receipts, proformas, delivery notes and credit
 notes, all paper sizes, sort by courier/COD/SKU/
 age, print by fulfilment), consolidated + per-order pick lists, template
 gallery + named custom-template library, print history with
 single-document reprint on every plan, draft-order
-printing, bulk ZIP export, custom invoice numbering, Shopify Billing
-(Free/Basic visible; Pro visible with real features (Phase 7)
-invoices, a public landing page (`/`) and draft privacy page
+printing, bulk ZIP export, custom invoice numbering, Shopify Billing (Free/Basic/Pro all visible), automations + document
+email, GST invoices, a public landing page (`/`) and draft privacy page
 (`/privacy`), a light orders-list GraphQL query (full details only at
 print/export/station time). A CI workflow
 (`.github/workflows/ci.yml`) is in the repo; it starts running once
@@ -65,7 +66,7 @@ On first `npm run dev`, Shopify CLI asks to link/create the app:
 
 Success looks like: the app opens embedded in your dev store admin with
 the single Shopify admin menu (`s-app-nav`: Home / Orders /
-Templates / Documents / Templates / Automations / Plans / Settings — there is
+Documents / Templates / Automations / Plans / Settings — there is
 no second in-app sidebar), and the Orders lists your dev store
 orders. Select a few orders → Print → the **Print N orders** dialog
 opens (templates, paper, More options) → **Print N documents** opens
@@ -390,7 +391,11 @@ Render auto-deploys `main`.
 
 ## Known limits
 
-- Print output is browser print (HTML + print CSS), not generated PDF.
+- Browser print (HTML + print CSS) always works. Generated PDF needs
+  the background worker + shared S3 storage provisioned (see Phase 1
+  below); while the worker is down, PDF buttons/claims are hidden and
+  new PDF jobs are refused with a clear reason instead of queueing
+  forever, and invoice emails send without a PDF attachment.
 - Orders shows 50 at a time (Load more adds 50, selection kept)
   using the light query; selection/print batches support up to 500
   orders (full details fetched by ID at print time). read_orders
@@ -406,9 +411,8 @@ Render auto-deploys `main`.
 
 - Public landing `/` replaces the Shopify template placeholder with
   real copy for existing features only. Pricing renders from
-  `visiblePlansFor(null)` in `app/config/plans.ts`, so only Free and
-  Basic and Pro are offered — Pro ($14.99)
-  to shops already on it. Copy states the actual behaviour: print
+  `visiblePlansFor(null)` in `app/config/plans.ts`; Free, Basic
+  ($6.99) and Pro ($14.99) are all offered. Copy states the actual behaviour: print
   history + reprints on every plan (never count against usage),
   auto-print batches ask "Did these print?" after the dialog closes,
   and silent printing is optional, per-device, off by default
@@ -468,14 +472,24 @@ Render auto-deploys `main`.
 | `TAWK_WIDGET_ID` | optional | Tawk widget id from the same embed code; defaults to `default` |
 | `BILLING_TEST` | staging | Test charges unless `false` (set `false` only at public launch) |
 | `RESEND_API_KEY` | optional | Enables auto-email invoices; without it jobs queue pending |
-| `EMAIL_FROM` | optional | From address for invoice email (Resend-verified domain) |
+| `EMAIL_FROM` | required in production for email | From address on a Resend-verified domain you own. In production, leaving it unset or on the Resend test sender (`onboarding@resend.dev`) turns email clearly OFF — it never silently fails to reach customers |
+| `RESEND_WEBHOOK_SECRET` | optional | Signing secret for the Resend bounce webhook |
+| `OPERATOR_PASSWORD_HASH` / `OPERATOR_SESSION_SECRET` | optional | Operator area login (scrypt hash) + session signing; area disabled until both set |
+| `ERROR_WEBHOOK_URL` | optional | https webhook for scrubbed error alerts (no customer data) |
+| `S3_BUCKET` / `S3_ENDPOINT` / `S3_REGION` / `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | PDF worker | Shared S3/R2 storage for generated files; identical on web + worker or PDF stays off |
+| `DOCUMENT_STORAGE_DIR` | dev only | Local generated-file fallback (ephemeral on Render) |
+| `DOCUMENT_LINK_SECRET` | optional | Signs download links; falls back to `SHOPIFY_API_SECRET`, production refuses to start with neither |
+| `CHROMIUM_PATH` | worker | Chromium binary for PDF rendering (Dockerfile sets `/usr/bin/chromium`) |
+| `CHROMIUM_ALLOW_NO_SANDBOX` | last resort | `true` only if the host cannot run Chromium's sandbox (see DEPLOY.md) |
+| `DEV_PLAN_OVERRIDE_SHOPS` | dev only | Comma-separated shop domains the plan override may apply to; without it the override never applies |
 | `CRON_SECRET` | optional | Bearer secret for `GET /cron/email-retry`; endpoint disabled until set |
 | `DEV_PLAN_OVERRIDE` | dev only | `basic`/`pro` (legacy `starter`/`growth`) forces a plan for testing; ignored when `BILLING_TEST=false`, never persisted |
 | `SHOP_CUSTOM_DOMAIN` | optional | Extra custom shop domain passed to the Shopify app config |
 | `HOST` / `PORT` | host-provided | Bind address/port for `react-router-serve` (Render injects `PORT`) |
 
-`render.yaml` declares the deployed subset (secrets as `sync: false`,
-entered in the Render dashboard). Local `.env` is managed by Shopify
+`render.yaml` declares every setting above by name (secrets as
+`sync: false`, values entered in the Render dashboard, never
+committed). Local `.env` is managed by Shopify
 CLI during `npm run dev` plus any of the above you set yourself.
 
 ## Scopes
@@ -502,8 +516,11 @@ in `app/routes/webhooks.*.tsx`, all HMAC-verified via
 - `app/uninstalled` — deletes sessions, clears unsent customer
   emails, marks the shop uninstalled.
 - `app/scopes_update` — updates the stored session scopes.
-- `customers/data_request` — logs how many pending invoice-email jobs
-  are held for the customer.
+- `customers/data_request` — compiles everything held for the
+  customer into an export the store owner can download (30-day
+  expiry); failures return 500 so Shopify retries.
+- `app_subscriptions/update` — ends a cancelled plan immediately
+  (also self-registered on app load).
 - `customers/redact` — deletes the customer's invoice-email jobs,
   related auto-print/print-history entries and generated files for
   the listed orders, and scrubs customer data from issued
@@ -513,8 +530,10 @@ in `app/routes/webhooks.*.tsx`, all HMAC-verified via
   snapshots) and sessions.
 
 Verify the compliance-topic subscriptions are present in the Dev
-Dashboard app configuration before launch; only `orders/create` is
-self-registered by the app.
+Dashboard app configuration before launch. The six automation order
+topics and `app_subscriptions/update` are self-registered by the app
+on load; compliance/uninstall/scopes topics come from the app
+version configuration.
 
 ## Phase 1: PDFs and background jobs (code only, no paid services yet)
 - pg-boss Postgres queue (no Redis); worker process `npm run worker` (separate service in production, not yet provisioned — paid plan needs approval).
@@ -634,7 +653,7 @@ and on every GST document.
   under concurrency, GraphQL GST fields and the Settings UI still
   need a live run on the dev store.
 
-## Phase 5 (automations + email) — built 2026-12-23, not pushed/live-verified
+## Phase 5 (automations + email) — built 2026-12-23; live webhook/email delivery still to verify on the dev store
 
 - **Automations** menu (Print station is a tab inside it; `/app/station`
   still works): rules are "When this happens, if these conditions
@@ -653,7 +672,9 @@ and on every GST document.
   AutoPrintJob unique per shop+order+event). Runs show last run,
   success/failure counts, message and Retry (same keys, no
   duplicates). **Test with an order** reports what would happen —
-  never emails a customer, never uses an invoice number.
+  never emails a customer, never uses an invoice number, and checks
+  every condition (payment, country, tag, value, shipping, location)
+  — a non-matching order says exactly which conditions failed.
 - Webhooks self-register on app load for all six topics
   (ORDERS_CREATE/PAID/FULFILLED/PARTIALLY_FULFILLED/CANCELLED,
   REFUNDS_CREATE); HMAC verified by `authenticate.webhook`.
@@ -664,7 +685,10 @@ and on every GST document.
   `RESEND_WEBHOOK_SECRET`), provider behind
   `lib/email-provider.server.ts` (Resend only). PDF attachment is
   a setting, **off by default until the PDF worker is provisioned**
-  (attached emails wait for the worker-generated PDF). Duplicate
+  (while the worker is down, emails send immediately without an
+  attachment — they never wait). Cron (`/cron/email-retry`) retries
+  both legacy invoice jobs and EmailMessages and recovers messages
+  stuck in "sending". Duplicate
   warning shown: check Shopify notifications before enabling
   email rules.
 - Tables: `Automation`, `AutomationRun`, `EmailMessage`

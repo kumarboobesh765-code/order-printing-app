@@ -1,5 +1,6 @@
 // Self-register automation webhooks (orders create/paid/fulfilled/
-// partly-fulfilled/cancelled, refunds create) via Admin GraphQL.
+// partly-fulfilled/cancelled, refunds create) and the
+// app_subscriptions/update billing webhook via Admin GraphQL.
 //
 // Why: the Dev Dashboard UI cannot add webhook subscriptions, and running
 // Shopify CLI on Ajith's slow Windows machine just to release a version is
@@ -79,7 +80,19 @@ async function ensure(admin: AdminClient, shopDomain: string): Promise<void> {
   const cached = cache.get(shopDomain);
   if (cached && cached.callbackUrl === appUrl && Date.now() < cached.nextCheckAt) return;
   try {
-    const topics = AUTOMATION_EVENTS.map((e) => EVENT_TO_TOPIC[e]);
+    const subscriptions = [
+      ...AUTOMATION_EVENTS.map((e) => ({
+        topic: EVENT_TO_TOPIC[e],
+        path: EVENT_TO_PATH[e],
+      })),
+      // Cancelled subscription ends paid access without the
+      // merchant opening the app (see billing.ts decision logic).
+      {
+        topic: "APP_SUBSCRIPTIONS_UPDATE",
+        path: "/webhooks/app/subscriptions/update",
+      },
+    ];
+    const topics = subscriptions.map((s) => s.topic);
     const data = await graphqlJson<{
       webhookSubscriptions: { nodes: Array<{
         id: string; topic: string;
@@ -92,9 +105,8 @@ async function ensure(admin: AdminClient, shopDomain: string): Promise<void> {
               ... on WebhookHttpEndpoint { callbackUrl } } }
           }
         }`, { topics });
-    for (const event of AUTOMATION_EVENTS) {
-      const topic = EVENT_TO_TOPIC[event];
-      const callbackUrl = `${appUrl}${EVENT_TO_PATH[event]}`;
+    for (const { topic, path } of subscriptions) {
+      const callbackUrl = `${appUrl}${path}`;
       const existing = data.webhookSubscriptions.nodes.find((n) =>
         n.topic === topic && n.endpoint.__typename === "WebhookHttpEndpoint" &&
         (n.endpoint.callbackUrl || "").replace(/\/+$/, "") === callbackUrl);

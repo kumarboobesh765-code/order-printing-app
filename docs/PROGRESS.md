@@ -1,6 +1,6 @@
 # Progress — order-printing-app
 
-Updated: 2026-12-24 (Phase 7 plans+launch built, not pushed by subagent).
+Updated: 2026-12-26 (audit-fix phases 0–5 in code; see docs/AUDIT.md for the verified/partly/not-done table and what still needs live testing). Historical sections below keep their original dates.
 
 Product promise: "New order in, correct document out, with as little
 work as possible." India first (COD, GST), works for any country.
@@ -10,40 +10,23 @@ history/retries/errors. Shopify admin free printing is the baseline.
 
 ## Current phase
 
-**Phase 5 — Automations + email (built, see section at end).**
-Rules When/If/Do, 4 ready rules off, legacy Settings migrated,
-idempotent runs, Print station tab inside Automations, editable
-email + manual send + bounces. Next: push (Ajith approval),
-deploy, live-test rules/webhooks on the dev store. Phase 4 GST
-accountant approval still open.
-
-Done so far in Phase 0:
-- Dead code removed (unused exports + skeleton CSS only; no tables
-  dropped, `TemplatePreset` is still used by the Templates page and
-  `ExportButton` is still used by Orders — both kept).
-- README/DEPLOY stale claims fixed (CI status, "Orders queue" name,
-  `DEV_PLAN_OVERRIDE` staging note).
-- This file created.
-
-Still open in Phase 0:
-- Confirm the latest pushed commit is Live on Render.
-- Get `.github/workflows/ci.yml` onto GitHub (push needs workflow
-  permission — Ajith approval/manual add) and first CI run green:
-  `npm ci` -> `prisma generate` -> lint -> typecheck (zero) ->
-  smoke -> build.
-- Live flow checklist with 20 dev-store orders: print 1 and 20,
-  several templates in one print, cancelled print, blocked print,
-  reload during automatic printing, duplicate webhook,
-  uninstall/reinstall. (50/250-order prints not yet live-tested;
-  dev store had 4 orders.)
-- Ajith confirms the 20 orders -> Phase 0 done.
+**Audit fixes Phase 5 (remaining) — done in code 2026-12-26, not
+pushed/deployed by subagent.** Security, privacy, printing, plans/PDF
+and remaining fixes (email cron + prod sender gate, decimal-safe
+money, optimistic concurrency, automation test conditions,
+storage-blocked support, >500 rejection) are committed locally on
+top of `bb1fc38`. Nothing here is live until Ajith approves push +
+deploy and the dev-store test list in `docs/AUDIT.md` passes.
+PDF worker, real billing, GST accountant sign-off, translation
+review, CI on GitHub and App Store steps remain Ajith actions
+(launch checklist).
 
 ## What exists (verified against code 2026-12-23)
 
 React Router 7 + TypeScript + Polaris web components + App Bridge,
-Prisma/PostgreSQL (Neon), Docker on Render free tier. Menu: Home /
-Orders / Templates / Print history / Print station / Plans /
-Settings (single `s-app-nav`, no in-app sidebar). Orders opens on
+Prisma/PostgreSQL (Neon), Docker on Render free tier. Menu (current): Home / Orders / Documents / Templates / Automations
+(Print station is a tab inside it) / Plans / Settings (single
+`s-app-nav`, no in-app sidebar). Orders opens on
 All (All / To print / COD to print / Printed), search, 50 + Load
 more, Printed badge, top-bar selection, print dialog choosing
 templates shown in Settings. Documents: invoice, packing slip,
@@ -327,7 +310,7 @@ audit, trademark/domain clearance for Prinvera + final
 icon/screenshots, GST accountant approval,
 translation review, real printer scan test.
 
-## Final name — Packora (2026-12-24)
+## Final name — Packora (2026-12-24) — SUPERSEDED by Prinvera below
 Ajith chose **Packora** (PrintStation/PackPrint/SlipStack rejected:
 existing conflicts found in search). Applied via
 `app/config/branding.ts` (landing, support, privacy, Plans, printed

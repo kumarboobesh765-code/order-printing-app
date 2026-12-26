@@ -31,7 +31,7 @@ export async function enqueuePdfJob(payload: PdfJobPayload): Promise<string> {
   const boss = await getBoss();
   const id = await boss.send(PDF_QUEUE, payload, {
     retryLimit: 3, retryDelay: 30, retryBackoff: true,
-    singletonKey: payload.idempotencyKey, expireInSeconds: 3600,
+    singletonKey: payload.idempotencyKey, expireInSeconds: 900,
   });
   if (!id) throw new Error("A PDF job with this idempotency key is already queued.");
   return id;

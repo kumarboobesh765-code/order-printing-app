@@ -1,29 +1,32 @@
 import type { ActionFunctionArgs } from "react-router";
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { recordEmailBounce } from "../lib/email-messages.server";
+import { verifyBounceWebhook } from "../lib/bounce-webhook.server";
 
 // Resend bounce/complaint webhook. Set RESEND_WEBHOOK_SECRET and
-// point Resend at /webhooks/email/bounce. Svix-style signature:
-// HMAC-SHA256(secret, "<id>.<timestamp>.<body>"), base64, header
-// svix-signature "v1,<sig>". Without the secret, rejects all.
+// point Resend at /webhooks/email/bounce. Svix-style signature
+// with a 5-minute freshness window (replays rejected). Without
+// the secret, rejects all.
 export const action = async ({ request }: ActionFunctionArgs) => {
   const secret = process.env.RESEND_WEBHOOK_SECRET;
   const body = await request.text();
   if (!secret) return new Response("Not configured", { status: 503 });
-  const id = request.headers.get("svix-id") ?? "";
-  const ts = request.headers.get("svix-timestamp") ?? "";
-  const sigHeader = request.headers.get("svix-signature") ?? "";
-  const key = Buffer.from(secret.replace(/^whsec_/, ""), "base64");
-  const expected = createHmac("sha256", key)
-    .update(`${id}.${ts}.${body}`).digest("base64");
-  const ok = sigHeader.split(" ").some((part) => {
-    const sig = part.split(",")[1] ?? "";
-    const a = Buffer.from(sig); const b = Buffer.from(expected);
-    return a.length === b.length && timingSafeEqual(a, b);
+  const verdict = verifyBounceWebhook({
+    secret,
+    id: request.headers.get("svix-id") ?? "",
+    timestamp: request.headers.get("svix-timestamp") ?? "",
+    signature: request.headers.get("svix-signature") ?? "",
+    body,
   });
-  if (!ok) return new Response("Bad signature", { status: 401 });
-  const event = JSON.parse(body) as {
-    type?: string; data?: { email_id?: string } };
+  if (!verdict.ok) {
+    console.warn(`[bounce] webhook rejected: ${verdict.reason}`);
+    return new Response("Bad signature", { status: 401 });
+  }
+  let event: { type?: string; data?: { email_id?: string } };
+  try {
+    event = JSON.parse(body) as typeof event;
+  } catch {
+    return new Response("Bad payload", { status: 400 });
+  }
   if (event.type === "email.bounced" || event.type === "email.complained") {
     await recordEmailBounce(event.data?.email_id ?? "",
       event.type.replace("email.", ""));

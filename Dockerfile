@@ -18,6 +18,17 @@ RUN DATABASE_URL="postgresql://placeholder:placeholder@localhost:5432/placeholde
 COPY . .
 RUN npm run build
 
+# Run as a non-root user: the PDF worker renders merchant HTML in
+# Chromium, so neither the web nor worker process may hold root.
+# Chromium's sandbox stays on (see pdf-render.server.ts); the
+# setuid sandbox helper shipped with Debian chromium keeps working
+# for non-root users. HOME is needed for Chromium/profile dirs.
+RUN useradd --create-home --uid 10001 app \
+ && mkdir -p /app/.documents \
+ && chown -R app:app /app
+USER app
+ENV HOME=/home/app
+
 ENV NODE_ENV=production
 ENV CHROMIUM_PATH=/usr/bin/chromium
 ENV HOST=0.0.0.0

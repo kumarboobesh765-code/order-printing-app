@@ -62,6 +62,9 @@ export interface PrintableTemplate {
   documentType: DocumentType;
   kind: "builtin" | "custom";
   enabled: boolean;
+  /** Custom templates only: "visual" templates are a Pro feature for
+   *  new documents (downgraded shops keep them readable). */
+  editorKind?: "code" | "visual";
 }
 
 /** A printable template plus what the renderer needs. Never sent to or
@@ -186,6 +189,7 @@ export function listPrintableTemplates(
         documentType: entry.documentType,
         kind: "custom",
         enabled: isEnabled(settings, id, initialShown),
+        editorKind: entry.editorKind === "visual" ? "visual" : "code",
       });
     }
   }

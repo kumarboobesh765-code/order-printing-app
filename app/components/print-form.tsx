@@ -17,12 +17,18 @@ import {
 // Two modes:
 // - "tab" (default, manual prints): open a blank tab synchronously on
 //   submit (popup blockers allow it during the user gesture), then
-//   navigate it to the Blob URL; its inline script triggers
-//   window.print(). onSuccess fires once the tab is open.
-// - "iframe" (Print station auto-print): print from a hidden iframe on
-//   this page — no popup for the browser to block, and the parent can
-//   hear the dialog close. onAfterPrint fires when the print dialog
-//   closes (Print OR Cancel — afterprint is not proof of printing).
+//   navigate it to the Blob URL and drive window.print() from here.
+//   The print document itself runs no script (strict CSP), so the
+//   parent is the only printer driver. onSuccess fires once the tab
+//   is open.
+// - "iframe" (Print station auto-print): print from a hidden,
+//   sandboxed iframe on this page — no popup for the browser to
+//   block, and the parent can hear the dialog close. The sandbox is
+//   minimal: allow-same-origin (parent print()/afterprint access to
+//   the Blob document) + allow-modals (the print dialog), never
+//   allow-scripts, so template HTML cannot execute. onAfterPrint
+//   fires when the print dialog closes (Print OR Cancel —
+//   afterprint is not proof of printing).
 //   If iframe printing is blocked (no content window, load failure,
 //   print() throws), it falls back to a print tab; if that is blocked
 //   too, onError fires so the station can fail the batch with Retry.
@@ -39,6 +45,8 @@ export interface PrintPreparedInfo {
   /** Templates the merchant continued without after a render
    *  failure, so callers can drop them from the remembered setup. */
   continueWithoutTemplateIds: string[];
+  /** PrintJob recorded awaiting_confirmation for this batch. */
+  printJobId: string | null;
 }
 
 interface PrintFormProps {
@@ -47,6 +55,9 @@ interface PrintFormProps {
     | ((printing: boolean, errorBanner: ReactNode) => ReactNode);
   style?: CSSProperties;
   mode?: "tab" | "iframe";
+  // Ask "Did it print?" after the dialog closes (default). The
+  // print station turns this off: its queue Yes/No answers instead.
+  askConfirmation?: boolean;
   // Where the error banner renders: "form" (default, above the
   // children) or "children" (handed to the render prop so a modal
   // can place it inside the dialog instead of behind it).
@@ -60,6 +71,8 @@ interface PrintFormProps {
   // documents printed — callers confirm with the merchant unless
   // silent/kiosk printing is on.
   onAfterPrint?: () => void;
+  // The merchant answered "Did it print?" for the prepared job.
+  onConfirmation?: (answer: "yes" | "no" | "later", jobId: string) => void;
   onError?: (message: string) => void;
   // A custom template failed to render; nothing was printed or
   // recorded and the banner offers to continue without it. Separate
@@ -78,10 +91,12 @@ export function PrintForm({
   children,
   style,
   mode = "tab",
+  askConfirmation = true,
   errorPlacement = "form",
   onSuccess,
   onPrepared,
   onAfterPrint,
+  onConfirmation,
   onError,
   onTemplateFailure,
   onPrintingChange,
@@ -95,6 +110,12 @@ export function PrintForm({
     formData: FormData;
     templateIds: string[];
   } | null>(null);
+  // Manual print prepared server-side (awaiting_confirmation): after
+  // the dialog closes, ask "Did it print?" Yes/No/Later. Unanswered
+  // jobs stay unconfirmed and answerable in Print history.
+  const [pendingConfirmation, setPendingConfirmation] = useState<string | null>(null);
+  const [confirmationMessage, setConfirmationMessage] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
   const busyRef = useRef(false);
@@ -115,16 +136,16 @@ export function PrintForm({
     onError?.(message);
   };
 
-  /** Fallback when iframe printing is blocked: a print tab. Resolves
-   *  true once its dialog closes / the tab is closed (onAfterPrint
-   *  fired), false if the tab itself was popup-blocked. */
-  const printInTab = (url: string): Promise<boolean> =>
+  /** Drive printing in a tab the parent opened: navigate it to the
+   *  Blob URL, wait for load, call print() from here (the document
+   *  is CSP-locked and runs no script of its own). Resolves true
+   *  once the dialog closes / the tab is closed, false if the tab
+   *  was popup-blocked. */
+  const driveTabPrint = (
+    printWindow: Window,
+    url: string,
+  ): Promise<boolean> =>
     new Promise((resolve) => {
-      const printWindow = window.open(url, "_blank");
-      if (!printWindow) {
-        resolve(false);
-        return;
-      }
       onSuccess?.();
       let settled = false;
       const settle = () => {
@@ -145,14 +166,39 @@ export function PrintForm({
             attached = true;
             printWindow.addEventListener("afterprint", settle);
             printWindow.focus();
-            printWindow.print();
+            // Match the old in-document delay so layout/fonts and
+            // logo images are ready before the dialog snapshots.
+            window.setTimeout(() => {
+              try {
+                printWindow.print();
+                // Grace period for afterprint, as in iframe mode,
+                // so the form never stays stuck "printing".
+                window.setTimeout(settle, AFTERPRINT_GRACE_MS);
+              } catch {
+                settle();
+              }
+            }, 350);
           }
         } catch {
           // Cross-origin while navigating; keep polling.
         }
       }, 250);
       cleanupRef.current = () => window.clearInterval(poll);
+      try {
+        if (printWindow.location.href !== url) {
+          printWindow.location.href = url;
+        }
+      } catch {
+        printWindow.location.href = url;
+      }
     });
+
+  /** Fallback when iframe printing is blocked: a print tab. */
+  const printInTab = (url: string): Promise<boolean> => {
+    const printWindow = window.open(url, "_blank");
+    if (!printWindow) return Promise.resolve(false);
+    return driveTabPrint(printWindow, url);
+  };
 
   /** Print the fetched HTML from the hidden iframe. */
   const printInIframe = (url: string): Promise<void> =>
@@ -269,10 +315,15 @@ export function PrintForm({
         throw new Error(html || `Print failed (HTTP ${response.status}).`);
       }
       setContinueWithout(null);
+      const preparedJobId = response.headers.get("X-Print-Job-Id");
+      const needsConfirmation =
+        response.headers.get("X-Print-Confirmation") ===
+        "awaiting_confirmation";
       onPrepared?.({
         continueWithoutTemplateIds: formData
           .getAll("continueWithoutTemplateIds")
           .map(String),
+        printJobId: preparedJobId,
       });
       const url = URL.createObjectURL(
         new Blob([html], { type: "text/html; charset=utf-8" }),
@@ -291,14 +342,18 @@ export function PrintForm({
           }
         }
       } else if (printWindow && !printWindow.closed) {
-        printWindow.location.href = url;
-        onSuccess?.();
-      } else if (!window.open(url, "_blank")) {
+        await driveTabPrint(printWindow, url);
+      } else if (!(await printInTab(url))) {
         throw new Error(
           "Your browser blocked the print tab. Allow popups for this app and try again.",
         );
-      } else {
-        onSuccess?.();
+      }
+      // Dialog closed (Print or Cancel — afterprint cannot tell):
+      // only the merchant knows, so ask. Station prints are
+      // confirmed on the AutoPrintJob queue, not here.
+      if (askConfirmation && needsConfirmation && preparedJobId) {
+        setPendingConfirmation(preparedJobId);
+        setConfirmationMessage(null);
       }
     } catch (e) {
       printWindow?.close();
@@ -322,6 +377,50 @@ export function PrintForm({
     return printWindow;
   };
 
+  const answerConfirmation = async (answer: "yes" | "no" | "later") => {
+    if (!pendingConfirmation || confirming) return;
+    setConfirming(true);
+    try {
+      const token = await window.shopify?.idToken();
+      if (!token) throw new Error("Could not get a Shopify session token.");
+      const formData = new FormData();
+      formData.set("jobId", pendingConfirmation);
+      formData.set("answer", answer);
+      const response = await fetch("/app/print/confirm", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const payload = (await response.json().catch(() => ({}))) as {
+        ok?: boolean;
+        status?: string;
+        error?: string;
+      };
+      if (!response.ok || !payload.ok) {
+        throw new Error(payload.error ?? "Could not save your answer.");
+      }
+      const answeredJobId = pendingConfirmation;
+      setPendingConfirmation(null);
+      onConfirmation?.(answer, answeredJobId);
+      setConfirmationMessage(
+        answer === "yes"
+          ? "Marked as printed."
+          : answer === "no"
+            ? "Marked as did not print — the orders stay in your to-print queue."
+            : "Left unconfirmed — you can answer later in Print history.",
+      );
+    } catch (e) {
+      // Keep the question up so the answer is not lost.
+      setError(
+        e instanceof Error
+          ? `${e.message} Did it print? Please answer again.`
+          : "Could not save your answer. Did it print? Please answer again.",
+      );
+    } finally {
+      setConfirming(false);
+    }
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busyRef.current) return;
@@ -330,8 +429,8 @@ export function PrintForm({
     // Open the tab now, while we still have the click gesture (tab mode).
     const printWindow = openPrintTab();
     if (mode === "iframe") {
-      // Iframe mode drives window.print() itself; ask the server for
-      // HTML without the auto-print script so it cannot double-print.
+      // Iframe mode drives window.print() itself; flag the job as
+      // station/automation-sourced for history.
       formData.set("embeddedPrint", "true");
     }
     await execute(formData, printWindow);
@@ -370,12 +469,50 @@ export function PrintForm({
     </s-banner>
   ) : null;
 
+  const confirmationBanner = pendingConfirmation ? (
+    <s-banner tone="info" heading="Did it print?">
+      <s-stack gap="small-100">
+        <s-text>
+          The print dialog closed, but that does not prove anything
+          printed. Did these documents print?
+        </s-text>
+        <s-stack direction="inline" gap="small-100">
+          <s-button
+            type="button"
+            variant="primary"
+            onClick={() => void answerConfirmation("yes")}
+          >
+            Yes, it printed
+          </s-button>
+          <s-button
+            type="button"
+            variant="secondary"
+            onClick={() => void answerConfirmation("no")}
+          >
+            No, it did not print
+          </s-button>
+          <s-button
+            type="button"
+            variant="tertiary"
+            onClick={() => void answerConfirmation("later")}
+          >
+            Not sure yet
+          </s-button>
+        </s-stack>
+      </s-stack>
+    </s-banner>
+  ) : confirmationMessage ? (
+    <s-banner tone="success" heading={confirmationMessage} />
+  ) : null;
+
   return (
     <form method="post" action="/app/print" onSubmit={handleSubmit} style={style}>
       {errorPlacement === "form" ? errorBanner : null}
+      {confirmationBanner}
       {mode === "iframe" ? (
         <iframe
           ref={iframeRef}
+          sandbox="allow-same-origin allow-modals"
           title="Print documents"
           aria-hidden="true"
           tabIndex={-1}

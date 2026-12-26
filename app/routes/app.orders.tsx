@@ -17,6 +17,7 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { MAX_BATCH_SIZE } from "../config/plans";
 import db from "../db.server";
 import { fetchQueueOrdersWithMeta } from "../lib/orders.server";
+import { safeStorageGet, safeStorageSet } from "../lib/browser-storage";
 import {
   ORDERS_RANGE_NOTE,
   ORDERS_TABS,
@@ -52,6 +53,7 @@ import { OrdersTopBar } from "../components/orders/orders-top-bar";
 import { PrintDialog } from "../components/orders/print-dialog";
 import { disabledProp, eventValue, loadingProp } from "../components/ui";
 import { isPaperSize } from "../lib/types";
+import { getPdfAvailability } from "../lib/pdf-availability.server";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -128,7 +130,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     templateSettings,
     shop.defaultDocuments.split(","),
   );
+  const pdfAvailable = (await getPdfAvailability()).available;
   return {
+    pdfAvailable,
     tab,
     search,
     tag,
@@ -279,6 +283,10 @@ export default function OrdersPage() {
     setup: PrintSetup;
   } | null>(null);
   const [showPrintAgain, setShowPrintAgain] = useState(false);
+  // Print-again is a verified reprint only after "Yes, it printed";
+  // after "No" it is a normal print (usage already counted this
+  // month, so it is not charged again).
+  const [printAgainAsReprint, setPrintAgainAsReprint] = useState(false);
   // Print dialog session: snapshot of the selection + choices taken
   // when the dialog opens, so counts/title stay stable while the
   // batch prepares and a failure keeps every choice in place.
@@ -290,9 +298,6 @@ export default function OrdersPage() {
   >([]);
   const [dialogSetup, setDialogSetup] = useState<PrintSetup | null>(null);
   const [dialogPrinting, setDialogPrinting] = useState(false);
-  // The batch was recorded server-side but printing was blocked:
-  // a retry from the still-open dialog is a reprint, not a new job.
-  const [dialogPrepared, setDialogPrepared] = useState(false);
   // Last setup actually used (this session), for ZIP export.
   const [usedSetup, setUsedSetup] = useState<PrintSetup | null>(null);
   const searchTimer = useRef<number | undefined>(undefined);
@@ -318,7 +323,7 @@ export default function OrdersPage() {
   const storageKey = `orders-print-setup:${data.shopDomain}`;
   const storedSetupRaw = useSyncExternalStore(
     () => () => {},
-    () => window.localStorage.getItem(storageKey),
+    () => safeStorageGet(undefined, storageKey),
     () => null,
   );
   const initialSetup = parseStoredSetup(
@@ -400,7 +405,6 @@ export default function OrdersPage() {
         })),
     );
     setDialogSetup(initialSetup);
-    setDialogPrepared(false);
     setDialogSession((n) => n + 1);
     setDialogOpen(true);
   };
@@ -428,22 +432,29 @@ export default function OrdersPage() {
     };
     setDialogSetup(used);
     setUsedSetup(used);
-    setDialogPrepared(true);
     setLastPrint({ orderIds: dialogOrderIds, setup: used });
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(used));
-    } catch {
-      // Storage unavailable (private mode): defaults still apply.
-    }
+    // Storage blocked (private mode / iframe policy): the setup
+    // still applies this session, defaults apply next reload.
+    safeStorageSet(undefined, storageKey, JSON.stringify(used));
   };
 
   const handleDialogAfterPrint = () => {
     // The browser print window closed (Print or Cancel — not proof
-    // of printing): close the dialog, clear the selection, and
-    // offer "Didn't print? Print again" without claiming it printed.
+    // of printing): close the dialog and clear the selection. The
+    // "Did it print?" prompt (from the print form) decides what
+    // happens next; print-again is offered only after the answer.
     setDialogOpen(false);
     setSelected(new Set());
-    setShowPrintAgain(true);
+    revalidator.revalidate();
+  };
+
+  const handlePrintConfirmation = (answer: "yes" | "no" | "later") => {
+    if (answer === "later") {
+      setShowPrintAgain(false);
+    } else {
+      setPrintAgainAsReprint(answer === "yes");
+      setShowPrintAgain(true);
+    }
     revalidator.revalidate();
   };
 
@@ -500,6 +511,7 @@ export default function OrdersPage() {
                 byFulfilment={setup.byFulfilment}
                 disabled={selected.size === 0 || setup.templateIds.length === 0}
               />
+              {data.pdfAvailable ? (
               <PdfButtons
                 orderIds={[...selected]}
                 templateIds={setup.templateIds}
@@ -509,6 +521,7 @@ export default function OrdersPage() {
                 byFulfilment={setup.byFulfilment}
                 disabled={selected.size === 0 || setup.templateIds.length === 0}
               />
+              ) : null}
             </s-stack>
             <s-text type="strong">More filters</s-text>
             <s-grid
@@ -588,6 +601,7 @@ export default function OrdersPage() {
                     }
                   }}
                   onAfterPrint={() => setShowPrintAgain(true)}
+                  onConfirmation={handlePrintConfirmation}
                 >
                   {(printing) => (
                     <>
@@ -603,7 +617,9 @@ export default function OrdersPage() {
                       {lastPrint.setup.byFulfilment ? (
                         <input type="hidden" name="byFulfilment" value="on" />
                       ) : null}
-                      <input type="hidden" name="isReprint" value="true" />
+                      {printAgainAsReprint ? (
+                        <input type="hidden" name="isReprint" value="true" />
+                      ) : null}
                       <s-button
                         type="submit"
                         variant="secondary"
@@ -760,9 +776,10 @@ export default function OrdersPage() {
             documentDefaultTemplateIds={data.documentDefaultTemplateIds}
             onSavePreset={savePreset}
             presetSaving={presetFetcher.state !== "idle"}
-            isReprint={dialogPrepared}
+            isReprint={false}
             onPrepared={handleDialogPrepared}
             onAfterPrint={handleDialogAfterPrint}
+            onConfirmation={handlePrintConfirmation}
             onError={handleDialogFailure}
             onTemplateFailure={handleDialogFailure}
             onPrintingChange={setDialogPrinting}

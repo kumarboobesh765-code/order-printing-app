@@ -406,3 +406,22 @@ export function parseStoredSetup(
       : fallback;
   }
 }
+
+/**
+ * Server-side batch-size guard: a selection over the limit is
+ * rejected whole with this message — never silently sliced to the
+ * first 500 (the merchant would think every order printed).
+ * `action` is the past-tense verb: "printed" / "exported" / "queued".
+ */
+export function batchSelectionError(
+  count: number,
+  max: number,
+  action: string,
+): string | null {
+  if (count <= max) return null;
+  return (
+    `You selected ${count} orders. One batch can include at most ` +
+    `${max} orders, so nothing was ${action}. ` +
+    `Split the selection into batches of ${max} or fewer and try again.`
+  );
+}

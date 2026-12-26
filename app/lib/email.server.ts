@@ -13,7 +13,8 @@
 import db from "../db.server";
 import { unauthenticated } from "../shopify.server";
 import { brandingOptionsForPlan, renderInvoice, printCss } from "./documents";
-import { effectivePlan } from "./billing.server";
+import { effectivePlan, planAccessForShop } from "./billing.server";
+import { planFeatureGate } from "./billing";
 import { fetchOrdersByIds } from "./orders.server";
 import { parseTemplateSettings } from "./settings.server";
 import { assignInvoiceNumbers } from "./numbering.server";
@@ -25,6 +26,7 @@ import {
 import { defaultTemplateForDocument } from "./printable-templates";
 import { branding as appBranding } from "../config/branding";
 import {
+  resolveEmailSender,
   MAX_EMAIL_ATTEMPTS,
   STUCK_SENDING_MS,
   emailBackoffMinutes,
@@ -35,7 +37,12 @@ import {
 export { MAX_EMAIL_ATTEMPTS };
 
 export function emailConfigured(): boolean {
-  return Boolean(process.env.RESEND_API_KEY);
+  return resolveEmailSender(process.env, appBranding.appName).configured;
+}
+
+/** Clear reason email is off, or null when it can send. */
+export function emailSetupError(): string | null {
+  return resolveEmailSender(process.env, appBranding.appName).error;
 }
 
 /**
@@ -94,7 +101,31 @@ export async function recoverStuckInvoiceEmails(
 
 /** Attempt to send one queued invoice email. Returns final status. */
 export async function attemptInvoiceEmail(jobId: string): Promise<string> {
-  if (!emailConfigured()) return "pending"; // queued until key configured
+  if (!emailConfigured()) {
+    // Queued (not failed, no attempt used) with the clear reason —
+    // e.g. production still on the Resend test sender.
+    await db.invoiceEmailJob.updateMany({
+      where: { id: jobId, status: { in: ["pending", "failed"] } },
+      data: { lastError: emailSetupError() },
+    }).catch(() => {});
+    return "pending";
+  }
+
+  // Server plan check before claiming: auto-email is Pro. Downgrade
+  // or billing pause keeps the job queued with a clear reason.
+  const preCheck = await db.invoiceEmailJob.findUnique({
+    where: { id: jobId },
+    include: { shop: true },
+  });
+  if (!preCheck) return "missing";
+  const emailGate = planFeatureGate(planAccessForShop(preCheck.shop), "autoEmail");
+  if (emailGate) {
+    await db.invoiceEmailJob.updateMany({
+      where: { id: jobId, status: { in: ["pending", "failed"] } },
+      data: { lastError: emailGate },
+    }).catch(() => {});
+    return "paused";
+  }
 
   // Atomic claim: only one caller flips pending|failed -> sending.
   const claimed = await db.invoiceEmailJob.updateMany({
@@ -213,7 +244,7 @@ export async function attemptInvoiceEmail(jobId: string): Promise<string> {
         "Idempotency-Key": job.id,
       },
       body: JSON.stringify({
-        from: process.env.EMAIL_FROM || `${appBranding.appName} <onboarding@resend.dev>`,
+        from: resolveEmailSender(process.env, appBranding.appName).from,
         to: [job.recipientEmail],
         subject: `Invoice for order ${order.name}`,
         html,

@@ -19,6 +19,7 @@ import {
   renderPickListPerOrder,
   renderProforma,
   renderReceipt,
+  printCspMeta,
   renderPrintDocument,
 } from "../lib/documents";
 import {
@@ -26,8 +27,11 @@ import {
   DEFAULT_CUSTOM_TEMPLATE_HTML,
   validateCustomTemplate,
 } from "../lib/custom-template";
-import { effectivePlan } from "../lib/billing.server";
-import { featureGateMessage } from "../config/plans";
+import {
+  effectivePlan,
+  syncPlanAccessFromBilling,
+} from "../lib/billing.server";
+import { planFeatureGate } from "../lib/billing";
 import {
   defaultTemplateForDocument,
   withAppliedDesignTheme,
@@ -35,6 +39,7 @@ import {
 import {
   ensureShop,
   parseTemplateSettings,
+  saveTemplateSettings,
   templateSettingsFromForm,
   withCustomTemplate,
   withDesignTheme,
@@ -79,6 +84,10 @@ import { Hero, PaperOptions, checkedProp, disabledProp } from "../components/ui"
 import { VisualEditorErrorBoundary, VisualTemplateEditor } from "../components/visual-template-editor";
 import { BLOCK_PRESETS, normalizeBlockTemplate } from "../lib/block-template";
 import { fetchOrdersByIds, fetchQueueOrders } from "../lib/orders.server";
+import {
+  SETTINGS_CONFLICT_MESSAGE,
+  settingsVersion,
+} from "../lib/concurrency";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { admin, session } = await authenticate.admin(request);
@@ -119,6 +128,7 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     appBranding: plan.appBranding,
     merchantLogo: plan.merchantLogo,
     settings: parseTemplateSettings(shop.templateSettingsJson),
+    settingsVersion: settingsVersion(shop.templateSettingsJson),
     defaultDocuments: shop.defaultDocuments.split(",").filter(Boolean),
     realOrder,
     presets: presets.map((p) => ({
@@ -130,26 +140,53 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 };
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { session } = await authenticate.admin(request);
+  const { session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "save");
   const existing = parseTemplateSettings(shop.templateSettingsJson);
+  // Optimistic concurrency: every settings write must present the
+  // version the page loaded; a stale tab is refused, not merged.
+  const expectedVersion = String(form.get("settingsVersion") ?? "");
+  let currentVersion = settingsVersion(shop.templateSettingsJson);
+  const persist = async (next: TemplateSettings): Promise<boolean> => {
+    const result = await saveTemplateSettings(shop, next, expectedVersion);
+    currentVersion = result.version;
+    return result.ok;
+  };
+  const conflict = (templateId: string | null = null) => ({
+    previewHtml: null, saved: false, intent, templateId,
+    libraryFull: false, templateError: SETTINGS_CONFLICT_MESSAGE,
+    settingsVersion: currentVersion,
+  });
+  // Fresh server plan check for paid (visual editor) actions.
+  // Downgraded shops keep visual templates readable; converting to
+  // code, deleting and deactivating stay allowed.
+  const access = await syncPlanAccessFromBilling(billing, shop);
+  const visualGate = planFeatureGate(access, "visualEditor");
+  const gateError = (error: string) => ({
+    previewHtml: null, saved: false, intent, templateId: null,
+    libraryFull: false, templateError: error,
+    settingsVersion: currentVersion,
+  });
 
   if (intent === "apply-theme") {
     const settings = withDesignTheme(
       existing,
       String(form.get("designTheme") ?? "classic"),
     );
-    await db.shop.update({
-      where: { id: shop.id },
-      data: { templateSettingsJson: JSON.stringify(settings) },
-    });
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
+    if (!(await persist(settings))) return conflict();
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null, settingsVersion: currentVersion };
   }
 
   if (intent === "save-custom" || intent === "reset-custom") {
     const doc = String(form.get("customDocumentType") ?? "invoice");
+    if (visualGate && intent === "save-custom" &&
+        (form.get("customEnabled") === "on" || form.get("customEnabled") === "true")) {
+      const activeId = existing.activeTemplateIds?.[doc as DocumentType];
+      const active = existing.templateLibrary.find((t) => t.id === activeId);
+      if (active?.editorKind === "visual") return gateError(visualGate);
+    }
     const documentType: DocumentType = (
       isDocumentType(doc)
         ? doc
@@ -167,6 +204,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           templateId: null,
           libraryFull: false,
           templateError,
+          settingsVersion: currentVersion,
         };
       }
     }
@@ -180,17 +218,13 @@ export const action = async ({ request }: ActionFunctionArgs) => {
             form.get("customEnabled") === "on" ||
               form.get("customEnabled") === "true",
           );
-    await db.shop.update({
-      where: { id: shop.id },
-      data: { templateSettingsJson: JSON.stringify(settings) },
-    });
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
+    if (!(await persist(settings))) return conflict();
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null, settingsVersion: currentVersion };
   }
 
   if (intent.startsWith("visual-")) {
-    const visualGate = featureGateMessage(effectivePlan(shop), "visualEditor");
     if (visualGate && intent !== "visual-convert-code") {
-      return { previewHtml: null, saved: false, intent, templateId: null, libraryFull: false, templateError: visualGate };
+      return { previewHtml: null, saved: false, intent, templateId: null, libraryFull: false, templateError: visualGate, settingsVersion: currentVersion };
     }
     const templateId = String(form.get("templateId") ?? "");
     const entry = existing.templateLibrary.find((t) => t.id === templateId);
@@ -211,7 +245,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         defaultDocuments: shop.defaultDocuments.split(",").filter(Boolean),
       });
       settings = created.settings;
-      if (!created.template) return { previewHtml: null, saved: false, intent, templateId: null, libraryFull: true, templateError: null };
+      if (!created.template) return { previewHtml: null, saved: false, intent, templateId: null, libraryFull: true, templateError: null, settingsVersion: currentVersion };
     } else if (!entry) {
       error = "Visual template not found.";
     } else if (intent === "visual-save-draft") {
@@ -225,10 +259,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     } else if (intent === "visual-convert-code") {
       settings = convertVisualToCode(existing, templateId);
     }
-    if (!error) await db.shop.update({ where: { id: shop.id },
-      data: { templateSettingsJson: JSON.stringify(settings) } });
+    if (!error && !(await persist(settings))) {
+      return conflict(templateId || null);
+    }
     return { previewHtml: null, saved: !error, intent,
-      templateId: templateId || null, libraryFull: false, templateError: error };
+      templateId: templateId || null, libraryFull: false, templateError: error,
+      settingsVersion: currentVersion };
   }
 
   // Named template library (many per document, one applied). All
@@ -245,6 +281,12 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     let settings = existing;
     let resultId: string | null = templateId || null;
     let libraryFull = false;
+    // library-apply / library-duplicate / library-save of a visual
+    // template is new paid work below Pro; delete/deactivate are not.
+    if (visualGate && ["library-apply", "library-duplicate", "library-save"].includes(intent)) {
+      const entry = existing.templateLibrary.find((t) => t.id === templateId);
+      if (entry?.editorKind === "visual") return gateError(visualGate);
+    }
 
     // Invalid code is never saved or applied: the editor shows the
     // error and the previously applied template keeps printing.
@@ -265,6 +307,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
           templateId: templateId || null,
           libraryFull: false,
           templateError,
+          settingsVersion: currentVersion,
         };
       }
     }
@@ -320,11 +363,8 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       resultId = null;
     }
 
-    if (!libraryFull) {
-      await db.shop.update({
-        where: { id: shop.id },
-        data: { templateSettingsJson: JSON.stringify(settings) },
-      });
+    if (!libraryFull && !(await persist(settings))) {
+      return conflict(resultId);
     }
     return {
       previewHtml: null,
@@ -333,6 +373,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       templateId: resultId,
       libraryFull,
       templateError: null,
+      settingsVersion: currentVersion,
     };
   }
 
@@ -366,7 +407,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       settings,
       "Template preview",
     );
-    return { previewHtml: html, saved: false, intent, templateId: null, libraryFull: false, templateError: null };
+    return { previewHtml: html, saved: false, intent, templateId: null, libraryFull: false, templateError: null, settingsVersion: currentVersion };
   }
 
   if (intent === "save-preset") {
@@ -381,22 +422,19 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         },
       });
     }
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null, settingsVersion: currentVersion };
   }
 
   if (intent === "delete-preset") {
     await db.templatePreset.deleteMany({
       where: { id: String(form.get("presetId") ?? ""), shopId: shop.id },
     });
-    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
+    return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null, settingsVersion: currentVersion };
   }
 
   const settings = templateSettingsFromForm(form, existing);
-  await db.shop.update({
-    where: { id: shop.id },
-    data: { templateSettingsJson: JSON.stringify(settings) },
-  });
-  return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null };
+  if (!(await persist(settings))) return conflict();
+  return { previewHtml: null, saved: true, intent, templateId: null, libraryFull: false, templateError: null, settingsVersion: currentVersion };
 };
 
 export const headers: HeadersFunction = (h) => boundary.headers(h);
@@ -566,16 +604,48 @@ export default function TemplatesPage() {
   >(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const editorSectionRef = useRef<HTMLDivElement>(null);
-  const themeFetcher = useFetcher<typeof action>();
   const libraryFetcher = useFetcher<typeof action>();
 
+  // Optimistic concurrency: track the settings version this page
+  // loaded / last saved. Sequential saves queue behind the in-flight
+  // one so each presents the fresh version (no false conflicts);
+  // a save from another tab still conflicts and is refused.
+  const [settingsVersionValue, setSettingsVersionValue] = useState(
+    data.settingsVersion,
+  );
+  const versionRef = useRef(data.settingsVersion);
+  const queuedSubmits = useRef<Array<Record<string, string>>>([]);
+  const adoptVersion = (version: string | undefined) => {
+    if (version) {
+      versionRef.current = version;
+      setSettingsVersionValue(version);
+    }
+  };
   const submitLibrary = (fields: Record<string, string>) => {
+    if (libraryFetcher.state !== "idle") {
+      queuedSubmits.current.push(fields);
+      return;
+    }
     const formData = new FormData();
     for (const [key, value] of Object.entries(fields)) {
       formData.set(key, value);
     }
+    formData.set("settingsVersion", versionRef.current);
     libraryFetcher.submit(formData, { method: "post" });
   };
+  useEffect(() => {
+    if (libraryFetcher.state !== "idle") return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- adopt server version after save
+    adoptVersion(libraryFetcher.data?.settingsVersion);
+    const next = queuedSubmits.current.shift();
+    if (next) submitLibrary(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [libraryFetcher.state, libraryFetcher.data]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- adopt server version after save
+    adoptVersion(actionData?.settingsVersion);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actionData]);
 
   const [visualTemplateId, setVisualTemplateId] = useState<string | null>(null);
   // Preset/new clicks open a LOCAL template only: no settings change,
@@ -868,10 +938,7 @@ export default function TemplatesPage() {
   // state, save happens in the background via fetcher.
   const applyTheme = (themeId: (typeof TEMPLATE_THEMES)[number]["id"]) => {
     setSettings((prev) => withAppliedDesignTheme(prev, themeId));
-    const formData = new FormData();
-    formData.set("intent", "apply-theme");
-    formData.set("designTheme", themeId);
-    themeFetcher.submit(formData, { method: "post" });
+    submitLibrary({ intent: "apply-theme", designTheme: themeId });
   };
 
   // s-button has no name/value form submission, so the intent travels in a
@@ -920,7 +987,8 @@ export default function TemplatesPage() {
       setSettings((prev) => ({ ...prev, [key]: checked }));
     };
 
-  // Live preview: invoice + packing slip for the sample order, built from
+  // Live preview (PRINT_DOCUMENT_CSP-locked, sandboxed iframe):
+  // invoice + packing slip for the sample order, built from
   // the same pure renderers + print CSS the print route uses.
   // renderPrintDocument is deliberately NOT used here — it embeds a Print
   // button and an auto window.print() script, which would pop a print
@@ -943,7 +1011,7 @@ export default function TemplatesPage() {
     );
     return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour, settings.designTheme)}
+<head><meta charset="utf-8" />${printCspMeta()}<style>${printCss(previewPaper, settings.accentColour, settings.designTheme)}
   body { background: #e8eaee; padding: 18px 12px; }
   .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: ${compact ? "14px" : "30px 34px"}; max-width: ${previewWidth}px; margin: 0 auto 18px; }
   .doc:last-child { margin-bottom: 0; }
@@ -986,7 +1054,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                 : customDoc === "delivery_note"
                   ? renderDeliveryNote(sample, settings, undefined, brandingOpts)
                   : renderPickListPerOrder(sample, settings, brandingOpts));
-    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(previewPaper, settings.accentColour, settings.designTheme)}
+    return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />${printCspMeta()}<style>${printCss(previewPaper, settings.accentColour, settings.designTheme)}
   body { background: #e8eaee; padding: 18px 12px; }
   .doc { background: #fff; border-radius: 4px; box-shadow: 0 1px 4px rgba(16,24,40,.18); padding: 30px 34px; max-width: 794px; margin: 0 auto; }
 </style></head><body class="paper-${previewPaper}">${rendered}</body></html>`;
@@ -1006,7 +1074,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
           storeName: settings.storeName || "Your Store",
           customTemplates: { ...DEFAULT_CUSTOM_TEMPLATES },
         };
-        const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" /><style>${printCss(theme.recommendedPaper, themed.accentColour, theme.id)}
+        const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8" />${printCspMeta()}<style>${printCss(theme.recommendedPaper, themed.accentColour, theme.id)}
   body { background: #fff; padding: 10px; zoom: 0.52; }
   .doc { margin: 0 auto; max-width: 720px; }
 </style></head><body class="paper-${theme.recommendedPaper}">${renderInvoice(sample, themed, { showAppBranding: data.appBranding, showMerchantLogo: data.merchantLogo })}</body></html>`;
@@ -1053,7 +1121,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
               <s-text color="subdued">
                 Currently using:{" "}
                 <strong>{themeById(settings.designTheme).name}</strong>
-                {themeFetcher.state !== "idle" ? " · saving design…" : ""}
+                {libraryFetcher.state !== "idle" ? " · saving design…" : ""}
                 {" · "}
                 {settings.templateLibrary.length} saved template
                 {settings.templateLibrary.length === 1 ? "" : "s"} in your
@@ -1232,6 +1300,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
               >
                 <s-stack direction="block" gap="small-200">
                   <iframe
+                    sandbox=""
                     title={`${theme.name} design preview`}
                     srcDoc={galleryPreviews[theme.id]}
                     style={{
@@ -1291,8 +1360,24 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
             {actionData?.saved ? (
               <s-banner tone="success" heading={savedMessage(actionData.intent)} />
             ) : null}
+            {actionData && !actionData.saved && actionData.templateError ? (
+              <s-banner tone="critical" heading="Not saved">
+                {actionData.templateError}{" "}
+                <s-button
+                  variant="tertiary"
+                  onClick={() => window.location.reload()}
+                >
+                  Reload page
+                </s-button>
+              </s-banner>
+            ) : null}
             <Form method="post">
               <input ref={intentRef} type="hidden" name="intent" value="save" />
+              <input
+                type="hidden"
+                name="settingsVersion"
+                value={settingsVersionValue}
+              />
               <input type="hidden" name="designTheme" value={settings.designTheme} />
               <s-stack direction="block" gap="base">
                 <s-text-field
@@ -1560,6 +1645,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
               Set this as your everyday paper in Settings → Print defaults.
             </s-text>
             <iframe
+              sandbox=""
               title="Template live preview — sample invoice and packing slip"
               srcDoc={previewHtml}
               style={{
@@ -2010,6 +2096,7 @@ ${renderPackingSlip(sample, settings, undefined, { showAppBranding: data.appBran
                   Live preview — {DOCUMENT_LABELS[customDoc]}
                 </s-heading>
                 <iframe
+                  sandbox=""
                   title="Custom template live preview"
                   srcDoc={customPreviewHtml}
                   style={{

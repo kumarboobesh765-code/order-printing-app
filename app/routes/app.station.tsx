@@ -14,6 +14,19 @@ import {
 import { isValidStationId } from "../lib/autoprint";
 import { retryDueInvoiceEmails } from "../lib/email.server";
 import { retryDueEmailMessages } from "../lib/email-messages.server";
+import db from "../db.server";
+import { confirmPrintJob } from "../lib/print-confirmation.server";
+
+// Narrow DB interface for the printJobId link (stale generated
+// client in the build VM; same runtime delegate).
+const stationDb = db as unknown as {
+  autoPrintJob: {
+    findMany: (args: unknown) => Promise<
+      Array<{ id: string; printJobId: string | null }>
+    >;
+    updateMany: (args: unknown) => Promise<{ count: number }>;
+  };
+};
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   const { session, billing } = await authenticate.admin(request);
@@ -63,6 +76,7 @@ function serializeJob(j: AutoPrintJobRow) {
 }
 
 type StationIntent =
+  | "prepared"
   | "done"
   | "awaiting"
   | "confirm_yes"
@@ -79,7 +93,36 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const intent = String(form.get("intent") ?? "done") as StationIntent;
   const claimToken = String(form.get("claimToken") ?? "") || null;
   if (!ids.length) return { ok: false, intent, updated: 0 };
+  // PrintJobs linked to these queue jobs, read before the status
+  // move so the queue answer can settle their confirmation too.
+  const linked = await stationDb.autoPrintJob.findMany({
+    where: { id: { in: ids }, shopId: shop.id },
+    select: { id: true, printJobId: true },
+  });
+  const linkedPrintJobIds = [
+    ...new Set(
+      linked
+        .map((j) => j.printJobId)
+        .filter((id): id is string => Boolean(id)),
+    ),
+  ];
   let updated = 0;
+  if (intent === "prepared") {
+    // A batch was prepared (PrintJob awaiting_confirmation): link
+    // it to the claimed queue jobs. Claim token must match.
+    const printJobId = String(form.get("printJobId") ?? "");
+    if (!printJobId) return { ok: false, intent, updated: 0 };
+    const result = await stationDb.autoPrintJob.updateMany({
+      where: {
+        id: { in: ids },
+        shopId: shop.id,
+        status: "printing",
+        ...(claimToken ? { claimToken } : {}),
+      },
+      data: { printJobId },
+    });
+    return { ok: result.count > 0, intent, updated: result.count };
+  }
   if (intent === "awaiting") {
     updated = await markAwaitingConfirmation(shop.id, ids, claimToken);
   } else if (intent === "confirm_yes") {
@@ -99,6 +142,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     updated = await retryFailedJobs(shop.id, ids);
   } else {
     updated = await completeClaimedJobs(shop.id, ids, claimToken);
+  }
+  // The queue answer is the PrintJob answer: Yes/silent-done ->
+  // printed, No/failed -> not_printed. Awaiting keeps waiting.
+  const answer =
+    intent === "confirm_yes" || intent === "done"
+      ? "yes"
+      : intent === "confirm_no" || intent === "fail"
+        ? "no"
+        : null;
+  if (answer && updated > 0) {
+    for (const printJobId of linkedPrintJobIds) {
+      await confirmPrintJob(shop.id, printJobId, answer).catch(
+        () => undefined,
+      );
+    }
   }
   return { ok: updated > 0, intent, updated };
 };

@@ -4,6 +4,7 @@ import db from "../db.server";
 import {
   brandingOptionsForPlan,
   renderBatchDocumentsWithFailures,
+  PRINT_DOCUMENT_CSP,
   renderPrintDocument,
 } from "../lib/documents";
 import {
@@ -17,11 +18,18 @@ import {
 } from "../lib/printable-templates";
 import { fetchPrintableByIds } from "../lib/orders.server";
 import { prepareInvoiceNumbers } from "../lib/numbering.server";
-import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
+import { ensureShop, parseTemplateSettings } from "../lib/settings.server";
+import { releaseOrderUsage, reserveOrderUsage } from "../lib/usage.server";
 import { MAX_BATCH_SIZE } from "../config/plans";
-import { effectivePlan, syncPlanFromBilling } from "../lib/billing.server";
+import { batchSelectionError } from "../lib/orders-page";
+import {
+  planAccessForShop,
+  syncPlanAccessFromBilling,
+} from "../lib/billing.server";
+import { paidDocumentGate } from "../lib/billing";
 import { isPaperSize } from "../lib/types";
 import { verifyReprintRequest } from "../lib/reprint";
+import { initialPrintJobStatus } from "../lib/print-confirmation";
 import { renderSnapshot } from "../lib/document-snapshot";
 import {
   issueRenderedDocuments,
@@ -40,10 +48,19 @@ import type {
 // PrintJobItems, and returns a collated HTML print view that triggers
 // window.print() (the station's hidden iframe drives print() itself).
 //
+// Prints are recorded awaiting_confirmation, never "printed" up
+// front: after the dialog closes the client asks "Did it print?"
+// and POSTs the answer to /app/print/confirm (Yes -> printed/reprint,
+// No -> not_printed, Later -> unconfirmed, answerable in History).
+// Station prints are answered through the AutoPrintJob queue.
+//
 // Reprints are included on every plan and never count against usage,
 // but isReprint is never trusted on its own: the requested documents
-// must match this shop's print history (lib/reprint.ts), otherwise the
-// request is refused instead of bypassing the Free limit.
+// must match this shop's confirmed print history (lib/reprint.ts),
+// otherwise the request is refused instead of bypassing the Free
+// limit. Usage counts once per order per calendar month, reserved
+// when the batch is prepared below — the Yes/No answer never moves
+// it, and repeating an order already counted this month is free.
 //
 // Templates (Task 1): `templateIds` selects several templates (each
 // renders per order); the old `documents` input prints each type's
@@ -121,10 +138,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const historyJobId = String(form.get("historyJobId") ?? "") || null;
   const embeddedPrint = form.get("embeddedPrint") === "true";
 
-  const orderIds = [...new Set(form.getAll("orderIds").map(String))].slice(
-    0,
-    MAX_BATCH_SIZE,
-  );
+  const orderIds = [...new Set(form.getAll("orderIds").map(String))];
+  const tooMany = batchSelectionError(orderIds.length, MAX_BATCH_SIZE, "printed");
+  if (tooMany) return new Response(tooMany, { status: 400 });
   if (orderIds.length === 0) {
     return new Response("No orders selected.", { status: 400 });
   }
@@ -210,6 +226,10 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     const historyJobs = await printDb.printJob.findMany({
       where: {
         shopId: shop.id,
+        // Only a job confirmed printed (or exported) vouches for a
+        // usage-free reprint; awaiting/unconfirmed/not-printed jobs
+        // never proved anything printed.
+        status: { in: ["printed", "reprint", "exported"] },
         ...(historyJobId ? { id: historyJobId } : {}),
         items: {
           some: {
@@ -303,21 +323,24 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     }
   }
 
-  // Plan limit hard stop (verified reprints don't count against usage).
-  // Never auto-charge: the merchant upgrades explicitly on Plans.
   // Fresh billing sync for normal prints; reprints use the stored /
-  // dev-override plan (no billing round-trip) for branding.
-  const plan = isReprint
-    ? effectivePlan(shop)
-    : await syncPlanFromBilling(billing, shop);
-  if (!isReprint && plan.monthlyOrderLimit !== null) {
-    const usage = await getMonthlyUsage(shop.id);
-    if (usage + orderIds.length > plan.monthlyOrderLimit) {
-      return new Response(
-        `${plan.name} plan limit reached: ${usage} of ${plan.monthlyOrderLimit} printed orders used this month. Upgrade on the Plans page to print more.`,
-        { status: 403 },
-      );
-    }
+  // dev-override plan (no billing round-trip) for branding. The
+  // plan-limit hard stop happens at prepare time below, when usage
+  // is reserved (never auto-charge; upgrade explicitly on Plans).
+  const access = isReprint
+    ? planAccessForShop(shop)
+    : await syncPlanAccessFromBilling(billing, shop);
+  const plan = access.plan;
+  // New paid work gate: GST documents / visual templates are Pro.
+  // Verified reprints are exempt — issued copies stay readable and
+  // reprintable on any plan after downgrade.
+  if (!isReprint) {
+    const gate = paidDocumentGate(access, {
+      documents: effectiveDocuments,
+      gstEnabled: Boolean(settings.gst?.enabled),
+      templates,
+    });
+    if (gate) return new Response(gate, { status: 403 });
   }
 
   const liveOrders =
@@ -386,62 +409,103 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     );
   }
 
+  // Reserve usage at prepare time: once per order per calendar
+  // month. Verified reprints reserve nothing; repeats of orders
+  // already counted this month reserve nothing new and are never
+  // refused. The Yes/No confirmation never moves usage.
+  const reservation = isReprint
+    ? null
+    : await reserveOrderUsage({
+        shopId: shop.id,
+        orderIds: orders.map((o) => o.id),
+        limit: plan.monthlyOrderLimit,
+        source: embeddedPrint ? "station" : "manual",
+      });
+  if (reservation && !reservation.allowed) {
+    return new Response(
+      `${plan.name} plan limit reached: ${reservation.used} of ${plan.monthlyOrderLimit} printed orders used this month. Upgrade on the Plans page to print more.`,
+      { status: 403 },
+    );
+  }
+
   // Issue snapshots for a normal print (a correction after an edit
   // becomes a new version); a reprint links the original snapshot.
-  const issuedRefs = isReprint
-    ? docs.map((doc) => {
-        const key = `${doc.orderId}|${doc.documentType}|${doc.refundId ?? ""}|${doc.templateId}`;
-        const snapshotId = snapshotIdByKey.get(key);
-        return snapshotId ? { snapshotId } : null;
-      })
-    : await issueRenderedDocuments({
-        shopId: shop.id,
-        orders,
-        documents: docs,
-        templates,
-        settings,
-        branding,
-        source: embeddedPrint ? "automation" : "manual",
-      });
+  let issuedRefs: Array<{ snapshotId: string } | null>;
+  let job: { id: string };
+  try {
+    issuedRefs = isReprint
+      ? docs.map((doc) => {
+          const key = `${doc.orderId}|${doc.documentType}|${doc.refundId ?? ""}|${doc.templateId}`;
+          const snapshotId = snapshotIdByKey.get(key);
+          return snapshotId ? { snapshotId } : null;
+        })
+      : await issueRenderedDocuments({
+          shopId: shop.id,
+          orders,
+          documents: docs,
+          templates,
+          settings,
+          branding,
+          source: embeddedPrint ? "automation" : "manual",
+        });
 
-  const job = await printDb.printJob.create({
-    data: {
-      shopId: shop.id,
-      documentTypes: effectiveDocuments.join(","),
-      orderIdsJson: JSON.stringify(orders.map((o) => o.id)),
-      // Usage counts orders, never documents/templates.
-      orderCount: orders.length,
-      paperSize: options.paperSize,
-      sortBy: options.sortBy,
-      pickListMode: options.pickListMode,
-      byFulfilment: effectiveOptions.byFulfilment,
-      status: isReprint ? "reprint" : "printed",
-      isReprint,
-      createdBy: (session as { email?: string | null }).email ?? null,
-      items: {
-        create: docs.map((doc, index) => ({
-          orderId: doc.orderId,
-          orderName: doc.orderName,
-          documentType: doc.documentType,
-          templateId: doc.templateId,
-          templateName: doc.templateName,
-          fulfilmentId: doc.fulfilmentId,
-          snapshotId: issuedRefs[index]?.snapshotId ?? null,
-          position: index,
-        })),
+    job = await printDb.printJob.create({
+      data: {
+        shopId: shop.id,
+        documentTypes: effectiveDocuments.join(","),
+        orderIdsJson: JSON.stringify(orders.map((o) => o.id)),
+        // Usage counts orders, never documents/templates.
+        orderCount: orders.length,
+        paperSize: options.paperSize,
+        sortBy: options.sortBy,
+        pickListMode: options.pickListMode,
+        byFulfilment: effectiveOptions.byFulfilment,
+        status: initialPrintJobStatus({ embeddedPrint, isReprint }),
+        isReprint,
+        createdBy: (session as { email?: string | null }).email ?? null,
+        items: {
+          create: docs.map((doc, index) => ({
+            orderId: doc.orderId,
+            orderName: doc.orderName,
+            documentType: doc.documentType,
+            templateId: doc.templateId,
+            templateName: doc.templateName,
+            fulfilmentId: doc.fulfilmentId,
+            snapshotId: issuedRefs[index]?.snapshotId ?? null,
+            position: index,
+          })),
+        },
       },
-    },
-  });
+    });
+  } catch (error) {
+    // Batch failed to prepare after reserving: give the slots back.
+    if (reservation) {
+      await releaseOrderUsage(shop.id, reservation.newUsageIds).catch(
+        () => undefined,
+      );
+    }
+    throw error;
+  }
 
   const html = renderPrintDocument(
     docs,
     options,
     settings,
     `Print job ${job.id.slice(-6)} — ${orders.length} orders`,
-    { autoPrint: !embeddedPrint },
   );
   return new Response(html, {
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      // Same strict policy as the in-document meta, as a header for
+      // any direct navigation to this response.
+      "Content-Security-Policy": PRINT_DOCUMENT_CSP,
+      "X-Content-Type-Options": "nosniff",
+      // Client asks "Did it print?" and answers against this id
+      // (the station suppresses the prompt and answers via its
+      // queue, linked by AutoPrintJob.printJobId).
+      "X-Print-Job-Id": job.id,
+      "X-Print-Confirmation": "awaiting_confirmation",
+    },
   });
 };
 

@@ -15,12 +15,15 @@ import {
   templateIdsFromForm,
 } from "../lib/printable-templates";
 import { fetchPrintableByIds } from "../lib/orders.server";
-import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
+import { ensureShop, parseTemplateSettings } from "../lib/settings.server";
+import { releaseOrderUsage, reserveOrderUsage } from "../lib/usage.server";
 import { prepareInvoiceNumbers } from "../lib/numbering.server";
 import { issueRenderedDocuments } from "../lib/issued-documents.server";
 import { buildZip, zipSafeName, type ZipEntry } from "../lib/zip";
 import { MAX_BATCH_SIZE } from "../config/plans";
-import { syncPlanFromBilling } from "../lib/billing.server";
+import { batchSelectionError } from "../lib/orders-page";
+import { syncPlanAccessFromBilling } from "../lib/billing.server";
+import { paidDocumentGate } from "../lib/billing";
 import { isDocumentType, isPaperSize } from "../lib/types";
 import type { DocumentType, PickListMode, PrintOptions, SortBy } from "../lib/types";
 
@@ -62,10 +65,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     byFulfilment:
       form.get("byFulfilment") === "on" || form.get("byFulfilment") === "true",
   };
-  const orderIds = [...new Set(form.getAll("orderIds").map(String))].slice(
-    0,
-    MAX_BATCH_SIZE,
-  );
+  const orderIds = [...new Set(form.getAll("orderIds").map(String))];
+  const tooMany = batchSelectionError(orderIds.length, MAX_BATCH_SIZE, "exported");
+  if (tooMany) return new Response(tooMany, { status: 400 });
   if (orderIds.length === 0) {
     return new Response("No orders selected.", { status: 400 });
   }
@@ -83,16 +85,14 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const templates = selection.templates;
   const effectiveDocuments = selection.documents;
 
-  const plan = await syncPlanFromBilling(billing, shop);
-  if (plan.monthlyOrderLimit !== null) {
-    const usage = await getMonthlyUsage(shop.id);
-    if (usage + orderIds.length > plan.monthlyOrderLimit) {
-      return new Response(
-        `${plan.name} plan limit reached: ${usage} of ${plan.monthlyOrderLimit} printed orders used this month. Upgrade on the Plans page to export more.`,
-        { status: 403 },
-      );
-    }
-  }
+  const access = await syncPlanAccessFromBilling(billing, shop);
+  const plan = access.plan;
+  const gate = paidDocumentGate(access, {
+    documents: effectiveDocuments,
+    gstEnabled: Boolean(settings.gst?.enabled),
+    templates,
+  });
+  if (gate) return new Response(gate, { status: 403 });
 
   const orders = await fetchPrintableByIds(admin, orderIds);
   if (orders.length === 0) {
@@ -118,6 +118,21 @@ export const action = async ({ request }: ActionFunctionArgs) => {
     return new Response(
       "Nothing to export for this selection (credit notes need orders with refunds).",
       { status: 400 },
+    );
+  }
+
+  // Reserve usage at prepare time, once per order per calendar
+  // month (repeats already counted this month are free).
+  const reservation = await reserveOrderUsage({
+    shopId: shop.id,
+    orderIds: orders.map((o) => o.id),
+    limit: plan.monthlyOrderLimit,
+    source: "export",
+  });
+  if (!reservation.allowed) {
+    return new Response(
+      `${plan.name} plan limit reached: ${reservation.used} of ${plan.monthlyOrderLimit} printed orders used this month. Upgrade on the Plans page to export more.`,
+      { status: 403 },
     );
   }
 
@@ -150,46 +165,54 @@ export const action = async ({ request }: ActionFunctionArgs) => {
 
   const zip = buildZip(entries, (data) => deflateRawSync(data));
 
-  const issuedRefs = await issueRenderedDocuments({
-    shopId: shop.id,
-    orders,
-    documents: docs,
-    templates,
-    settings,
-    branding: brandingOptionsForPlan(plan),
-    source: "export",
-  });
-  const exportDb = db as unknown as {
-    printJob: { create: (args: unknown) => Promise<unknown> };
-  };
-  await exportDb.printJob.create({
-    data: {
+  let issuedRefs: Awaited<ReturnType<typeof issueRenderedDocuments>>;
+  try {
+    issuedRefs = await issueRenderedDocuments({
       shopId: shop.id,
-      documentTypes: effectiveDocuments.join(","),
-      orderIdsJson: JSON.stringify(orders.map((o) => o.id)),
-      // Usage counts orders, never documents/templates.
-      orderCount: orders.length,
-      paperSize: options.paperSize,
-      sortBy: options.sortBy,
-      pickListMode: options.pickListMode,
-      byFulfilment: options.byFulfilment,
-      status: "exported",
-      isReprint: false,
-      createdBy: (session as { email?: string | null }).email ?? null,
-      items: {
-        create: docs.map((doc, index) => ({
-          orderId: doc.orderId,
-          orderName: doc.orderName,
-          documentType: doc.documentType,
-          templateId: doc.templateId,
-          templateName: doc.templateName,
-          fulfilmentId: doc.fulfilmentId,
-          snapshotId: issuedRefs[index]?.snapshotId ?? null,
-          position: index,
-        })),
+      orders,
+      documents: docs,
+      templates,
+      settings,
+      branding: brandingOptionsForPlan(plan),
+      source: "export",
+    });
+    const exportDb = db as unknown as {
+      printJob: { create: (args: unknown) => Promise<unknown> };
+    };
+    await exportDb.printJob.create({
+      data: {
+        shopId: shop.id,
+        documentTypes: effectiveDocuments.join(","),
+        orderIdsJson: JSON.stringify(orders.map((o) => o.id)),
+        // Usage counts orders, never documents/templates.
+        orderCount: orders.length,
+        paperSize: options.paperSize,
+        sortBy: options.sortBy,
+        pickListMode: options.pickListMode,
+        byFulfilment: options.byFulfilment,
+        status: "exported",
+        isReprint: false,
+        createdBy: (session as { email?: string | null }).email ?? null,
+        items: {
+          create: docs.map((doc, index) => ({
+            orderId: doc.orderId,
+            orderName: doc.orderName,
+            documentType: doc.documentType,
+            templateId: doc.templateId,
+            templateName: doc.templateName,
+            fulfilmentId: doc.fulfilmentId,
+            snapshotId: issuedRefs[index]?.snapshotId ?? null,
+            position: index,
+          })),
+        },
       },
-    },
-  });
+    });
+  } catch (error) {
+    await releaseOrderUsage(shop.id, reservation.newUsageIds).catch(
+      () => undefined,
+    );
+    throw error;
+  }
 
   const stamp = new Date().toISOString().slice(0, 10);
   return new Response(zip as BodyInit, {

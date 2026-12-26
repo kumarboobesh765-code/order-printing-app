@@ -4,14 +4,9 @@ import { boundary } from "@shopify/shopify-app-react-router/server";
 import { AppProvider } from "@shopify/shopify-app-react-router/react";
 
 import { authenticate } from "../shopify.server";
-import db from "../db.server";
 import { ensureWebhookSubscription } from "../lib/webhooks.server";
-import { parseTemplateSettings } from "../lib/settings.server";
-import { getTawkConfig } from "../lib/tawk.server";
-import { shopDisplayName } from "../lib/tawk";
-import { timed, withTimeout, withTimeoutFallback } from "../lib/timeout";
+import { timed, withTimeout } from "../lib/timeout";
 import { SharedUiStyles } from "../components/ui-styles";
-import { TawkChat } from "../components/tawk-chat";
 
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   // Bounded: a hung session-store lookup must error, not blank.
@@ -23,36 +18,16 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   // forget: awaiting it let one hung GraphQL call blank every page
   // (history/Home) for minutes. Cached/deduped/timeout-bounded inside.
   void ensureWebhookSubscription(admin, session.shop).catch(() => {});
-  // Support chat (Tawk.to): off unless TAWK_PROPERTY_ID is set.
-  // Shop display name labels the chat visitor; bounded + fallback so
-  // a slow DB can never delay the app for a chat label.
-  const tawk = getTawkConfig();
-  let shopName = shopDisplayName(session.shop);
-  if (tawk) {
-    const stored = await withTimeoutFallback(
-      db.shop.findUnique({
-        where: { shopDomain: session.shop },
-        select: { templateSettingsJson: true },
-      }),
-      2_000,
-      "tawk shop name",
-      null,
-    );
-    const configured = stored
-      ? parseTemplateSettings(stored.templateSettingsJson).storeName.trim()
-      : "";
-    if (configured) shopName = configured;
-  }
+  // Support chat deliberately does NOT load here: the third-party
+  // script only loads on the Help page after an explicit click
+  // (app.help.tsx), never on pages showing customer data.
   return {
     apiKey: process.env.SHOPIFY_API_KEY || "",
-    tawk,
-    shopDomain: session.shop,
-    shopName,
   };
 };
 
 export default function App() {
-  const { apiKey, tawk, shopDomain, shopName } = useLoaderData<typeof loader>();
+  const { apiKey } = useLoaderData<typeof loader>();
 
   return (
     <AppProvider apiKey={apiKey}>
@@ -69,12 +44,12 @@ export default function App() {
         <s-link href="/app/automations">Automations</s-link>
         <s-link href="/app/plans">Plans</s-link>
         <s-link href="/app/settings">Settings</s-link>
+        <s-link href="/app/help">Help</s-link>
       </s-app-nav>
       <SharedUiStyles />
       <main className="app-page">
         <Outlet />
       </main>
-      <TawkChat config={tawk} shopDomain={shopDomain} shopName={shopName} />
     </AppProvider>
   );
 }

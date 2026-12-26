@@ -5,6 +5,12 @@ import { createReadableStreamFromReadable } from "@react-router/node";
 import { type EntryContext } from "react-router";
 import { isbot } from "isbot";
 import { addDocumentResponseHeaders } from "./shopify.server";
+import { assertDownloadSecretConfigured } from "./lib/storage.server";
+
+// Fail startup in production if download links cannot be signed
+// (no DOCUMENT_LINK_SECRET / SHOPIFY_API_SECRET) instead of
+// silently minting forgeable links.
+assertDownloadSecretConfigured();
 
 export const streamTimeout = 5000;
 

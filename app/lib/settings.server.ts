@@ -13,8 +13,13 @@ import {
   type TemplateSettings,
 } from "./types";
 import { sanitizeCustomHtml } from "./custom-template";
+import {
+  isSettingsVersionCurrent,
+  settingsVersion,
+} from "./concurrency";
 import { normalizeGstSettings } from "./gst.ts";
 import { isDocumentLanguage, normalizeLabelOverrides } from "./i18n.ts";
+import { getMonthlyUsage } from "./usage.server";
 import {
   addLibraryTemplate,
   applyLibraryTemplate,
@@ -25,6 +30,7 @@ import {
   updateLibraryTemplate,
 } from "./template-library";
 
+export { getMonthlyUsage };
 export {
   addLibraryTemplate,
   applyLibraryTemplate,
@@ -53,7 +59,10 @@ export function parseTemplateSettings(json: string | null): TemplateSettings {
       if (entry && typeof entry === "object") {
         customTemplates[doc] = {
           enabled: entry.enabled === true,
-          html: typeof entry.html === "string" ? entry.html : "",
+          // Clean on load too: templates stored before the
+          // allowlist sanitizer (or written by another path) are
+          // never handed to a renderer unsanitized.
+          html: typeof entry.html === "string" ? sanitizeCustomHtml(entry.html) : "",
         };
       }
     }
@@ -211,17 +220,6 @@ export function templateSettingsFromForm(
   };
 }
 
-/** Printed-order usage this calendar month (for Phase 2 plan gating).
- *  Reprints do not count against usage. */
-export async function getMonthlyUsage(shopId: string): Promise<number> {
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), 1);
-  const agg = await db.printJob.aggregate({
-    where: { shopId, isReprint: false, createdAt: { gte: start } },
-    _sum: { orderCount: true },
-  });
-  return agg._sum.orderCount ?? 0;
-}
 
 /** Merge one custom template (advanced editor) into existing settings.
  *  HTML is sanitized on save as well as on render. */
@@ -269,4 +267,37 @@ export function withDesignTheme(
   return isDesignThemeId(themeId)
     ? withAppliedDesignTheme(existing, themeId)
     : existing;
+}
+
+
+/**
+ * Optimistic-concurrency save of the template-settings blob.
+ * `expectedVersion` is the token the page loaded; if the stored
+ * JSON changed since (another tab/staff member saved), nothing is
+ * written and the caller shows SETTINGS_CONFLICT_MESSAGE. The
+ * conditional updateMany on the exact stored JSON closes the race
+ * between this request's read and write too.
+ */
+export async function saveTemplateSettings(
+  shop: { id: string; templateSettingsJson: string | null },
+  settings: TemplateSettings,
+  expectedVersion: string | null | undefined,
+): Promise<{ ok: boolean; version: string }> {
+  const currentVersion = settingsVersion(shop.templateSettingsJson);
+  if (!isSettingsVersionCurrent(expectedVersion, shop.templateSettingsJson)) {
+    return { ok: false, version: currentVersion };
+  }
+  const nextJson = JSON.stringify(settings);
+  const updated = await db.shop.updateMany({
+    where: { id: shop.id, templateSettingsJson: shop.templateSettingsJson },
+    data: { templateSettingsJson: nextJson },
+  });
+  if (updated.count === 0) {
+    const fresh = await db.shop.findUnique({
+      where: { id: shop.id },
+      select: { templateSettingsJson: true },
+    });
+    return { ok: false, version: settingsVersion(fresh?.templateSettingsJson) };
+  }
+  return { ok: true, version: settingsVersion(nextJson) };
 }

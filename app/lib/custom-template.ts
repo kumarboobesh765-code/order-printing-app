@@ -15,75 +15,501 @@
 // in a single pass: if/unless/else/for nest arbitrarily, and order
 // data is only ever inserted as escaped text — a product title that
 // contains "{{ shop.name }}" prints literally, never evaluated.
-// Templates are sanitized before rendering AND before saving: script /
-// iframe / object / embed / form tags, on* handlers, javascript: /
-// vbscript: / data:text/html URLs, and dangerous CSS are stripped.
+// Templates are sanitized on save, on load, before parsing, and
+// again on the final rendered document, with a parser-based
+// allowlist (see sanitizeCustomHtml below).
 
 import type { DocumentType } from "./types.ts";
+import { formatMoney } from "./money.ts";
 
 export type TemplateContext = Record<string, unknown>;
 
 const MAX_TEMPLATE_LENGTH = 100_000;
+const MAX_RENDERED_LENGTH = 5_000_000;
 
-/** Strip anything executable from merchant HTML. CSS in <style> and
- *  style="" is allowed (plain HTML/CSS templates), minus @import,
- *  expression(), behavior, and javascript: URLs. */
-export function sanitizeCustomHtml(html: string): string {
-  let out = String(html ?? "").slice(0, MAX_TEMPLATE_LENGTH);
-  // Whole dangerous elements, including their contents.
-  out = out.replace(
-    /<(script|iframe|object|embed|form|noscript|template|title|base|link|meta)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,
-    "",
+// --- Parser-based allowlist HTML sanitizer ------------------------------
+// Merchant templates are parsed with a real HTML tokenizer (tags,
+// attributes, raw-text elements, comments), then re-serialized from
+// an allowlist of inert document tags/attributes only. Anything not
+// explicitly allowed — script/iframe/form/object/MathML, on*
+// handlers, javascript:/vbscript:/data:text/html URLs (entity- and
+// control-char-obfuscated included), SVG animation/foreignObject,
+// CSS @import/@font-face/external url()/expression()/behavior — is
+// dropped, never pattern-matched out of the raw string. Text nodes
+// pass through verbatim (the tokenizer has already established they
+// are not markup), attribute values are entity-decoded, checked,
+// and re-escaped, so safe templates round-trip unchanged.
+// No DOM is available in every runtime this file runs in (browser
+// preview, server, smoke tests), hence the in-repo parser instead of
+// a DOMPurify-style dependency.
+
+const ALLOWED_TAGS = new Set([
+  "a", "abbr", "address", "article", "aside", "b", "bdi", "bdo",
+  "blockquote", "br", "caption", "cite", "code", "col", "colgroup",
+  "data", "dd", "del", "details", "dfn", "div", "dl", "dt", "em",
+  "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5",
+  "h6", "header", "hr", "i", "img", "ins", "kbd", "li", "main",
+  "mark", "meter", "nav", "ol", "p", "pre", "progress", "q", "rp",
+  "rt", "ruby", "s", "samp", "section", "small", "span", "strong",
+  "style", "sub", "summary", "sup", "table", "tbody", "td", "tfoot",
+  "th", "thead", "time", "tr", "u", "ul", "wbr",
+  // Inert SVG shapes (app barcode/QR + merchant logos/icons). No
+  // script, animate/set, foreignObject, image, or external use.
+  "svg", "g", "defs", "rect", "circle", "ellipse", "line",
+  "polyline", "polygon", "path", "text", "tspan", "lineargradient",
+  "radialgradient", "stop", "clippath", "use",
+]);
+
+const CANONICAL_TAG_CASE: Record<string, string> = {
+  lineargradient: "linearGradient",
+  radialgradient: "radialGradient",
+  clippath: "clipPath",
+};
+
+const VOID_TAGS = new Set(["br", "col", "hr", "img", "wbr"]);
+// SVG shapes serialize self-closed when written that way; with an
+// explicit close tag they are pushed on the stack like normal tags.
+const SVG_SHAPE_TAGS = new Set([
+  "rect", "circle", "ellipse", "line", "polyline", "polygon", "path",
+  "stop", "use",
+]);
+
+// Elements whose contents are raw text / RCDATA in browsers: drop the
+// element AND everything up to its close tag, so a payload cannot
+// hide in the parser differential (e.g. </style> or </textarea>
+// breakouts, noscript/template content).
+const DROP_WITH_CONTENTS = new Set([
+  "script", "iframe", "object", "noscript", "template",
+  "title", "textarea", "xmp", "noembed", "noframes", "listing",
+  "plaintext", "foreignobject", "animate", "animatemotion",
+  "animatetransform", "set", "mpath",
+]);
+
+const GLOBAL_ATTRS = new Set([
+  "class", "id", "style", "title", "lang", "dir", "role", "tabindex",
+  "hidden", "align", "valign", "width", "height", "bgcolor",
+]);
+
+const TAG_ATTRS: Record<string, Set<string>> = {
+  a: new Set(["href", "target", "rel", "hreflang", "type", "name"]),
+  img: new Set(["src", "alt", "loading", "decoding"]),
+  td: new Set(["colspan", "rowspan", "scope", "headers"]),
+  th: new Set(["colspan", "rowspan", "scope", "headers"]),
+  table: new Set(["border", "cellpadding", "cellspacing", "summary"]),
+  col: new Set(["span"]),
+  colgroup: new Set(["span"]),
+  ol: new Set(["start", "reversed", "type"]),
+  ul: new Set(["type"]),
+  li: new Set(["value"]),
+  time: new Set(["datetime"]),
+  blockquote: new Set(["cite"]),
+  q: new Set(["cite"]),
+  del: new Set(["cite", "datetime"]),
+  ins: new Set(["cite", "datetime"]),
+  details: new Set(["open"]),
+  data: new Set(["value"]),
+  meter: new Set(["value", "min", "max", "low", "high", "optimum"]),
+  progress: new Set(["value", "max"]),
+  use: new Set(["href"]),
+};
+
+const SVG_ATTRS = new Set([
+  "viewbox", "preserveaspectratio", "fill", "stroke", "stroke-width",
+  "stroke-linecap", "stroke-linejoin", "stroke-dasharray",
+  "stroke-opacity", "fill-opacity", "fill-rule", "clip-rule",
+  "opacity", "transform", "x", "y", "x1", "y1", "x2", "y2", "cx",
+  "cy", "r", "rx", "ry", "d", "points", "pathlength",
+  "gradientunits", "gradienttransform", "spreadmethod", "offset",
+  "stop-color", "stop-opacity", "clip-path", "font-family",
+  "font-size", "font-weight", "text-anchor", "dominant-baseline",
+  "shape-rendering", "textlength", "lengthadjust", "dx", "dy",
+  "rotate", "clippathunits",
+]);
+
+const CANONICAL_ATTR_CASE: Record<string, string> = {
+  viewbox: "viewBox",
+  preserveaspectratio: "preserveAspectRatio",
+  pathlength: "pathLength",
+  gradientunits: "gradientUnits",
+  gradienttransform: "gradientTransform",
+  textlength: "textLength",
+  lengthadjust: "lengthAdjust",
+  clippathunits: "clipPathUnits",
+};
+
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0",
+  tab: "\t", newline: "\n", colon: ":", sol: "/", bsol: "\\",
+  equals: "=", semi: ";", num: "#", dollar: "$", percnt: "%",
+  lpar: "(", rpar: ")", ast: "*", plus: "+", comma: ",", period: ".",
+  excl: "!", quest: "?", commat: "@", lsqb: "[", rsqb: "]",
+  lcub: "{", rcub: "}", verbar: "|", hat: "^", grave: "`",
+  tilde: "~", lowbar: "_", hyphen: "-", copy: "\u00a9", reg: "\u00ae",
+  trade: "\u2122", hellip: "\u2026", mdash: "\u2014", ndash: "\u2013",
+  lsquo: "\u2018", rsquo: "\u2019", ldquo: "\u201c", rdquo: "\u201d",
+  laquo: "\u00ab", raquo: "\u00bb", deg: "\u00b0", middot: "\u00b7",
+  bull: "\u2022", rupee: "\u20b9",
+};
+
+/** Decode HTML entities in an attribute value the way a browser
+ *  would before URL parsing (numeric with/without semicolon, named
+ *  with semicolon, legacy amp/lt/gt/quot without). */
+function decodeEntities(value: string): string {
+  return value.replace(
+    /&(#(?:x[0-9a-fA-F]+|\d+);?|[a-zA-Z][a-zA-Z0-9]+;|amp|lt|gt|quot)/g,
+    (whole, body: string) => {
+      if (body.startsWith("#")) {
+        const hex = body[1] === "x" || body[1] === "X";
+        const code = parseInt(body.slice(hex ? 2 : 1).replace(/;$/, ""), hex ? 16 : 10);
+        if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return "\ufffd";
+        try {
+          return String.fromCodePoint(code);
+        } catch {
+          return "\ufffd";
+        }
+      }
+      const named = NAMED_ENTITIES[body.replace(/;$/, "").toLowerCase()];
+      return named ?? whole;
+    },
   );
-  // Self-closing / unclosed variants of the same + frame/applet.
-  out = out.replace(
-    /<\/?(script|iframe|object|embed|form|noscript|template|title|base|link|meta|frame|frameset|applet)\b[^>]*\/?>/gi,
-    "",
-  );
-  // Dangerous CSS inside <style> blocks.
-  out = out.replace(/<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi, (_m, css) => {
-    const clean = String(css)
-      .replace(/@import[^;]+;/gi, "")
-      .replace(/expression\s*\([^)]*\)/gi, "")
-      .replace(/behavior\s*:[^;]+;?/gi, "")
-      .replace(/url\s*\(\s*['"]?\s*(javascript|vbscript|data\s*:\s*text\/html)[^)]*\)/gi, "url()");
-    return `<style>${clean}</style>`;
+}
+
+function escapeAttr(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
+    .replaceAll("`", "&#96;");
+}
+
+const DATA_IMAGE_RE =
+  /^data:image\/(?:png|jpe?g|gif|webp|bmp|avif|x-icon|svg\+xml)[;,]/i;
+
+/** Validate a URL attribute. Returns the value to emit, or null to
+ *  drop the attribute. Scheme allowlist after entity decoding and
+ *  control-char stripping (browsers remove tab/newline anywhere in
+ *  a URL and trim leading C0 controls/space before scheme parsing). */
+function cleanUrl(raw: string, kind: "href" | "src" | "cite" | "use"): string | null {
+  const decoded = decodeEntities(raw).trim();
+  // Detect on the fully-decoded form: a value that was escaped for
+  // attribute insertion (&amp;#106;avascript:) must not slip a
+  // scheme past the check that a later decode would reveal.
+  let fullyDecoded = decoded;
+  for (let pass = 0; pass < 5; pass++) {
+    const next = decodeEntities(fullyDecoded);
+    if (next === fullyDecoded) break;
+    fullyDecoded = next;
+  }
+  // eslint-disable-next-line no-control-regex
+  const compact = fullyDecoded.replace(/[\u0000-\u0020\u007f]+/g, "");
+  if (kind === "use") {
+    // SVG <use> may only reference a fragment in the same document.
+    return compact.startsWith("#") ? decoded : null;
+  }
+  const scheme = compact.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/)?.[1]?.toLowerCase();
+  if (scheme) {
+    if (scheme === "http" || scheme === "https") return decoded;
+    if (kind === "href" && (scheme === "mailto" || scheme === "tel")) return decoded;
+    if (kind === "src" && DATA_IMAGE_RE.test(compact)) return decoded;
+    return null;
+  }
+  // No scheme: relative URL, fragment, query, or protocol-relative
+  // (http/https equivalent). Liquid placeholders ({{ ... }}) land
+  // here pre-render and are re-checked on the final render.
+  return decoded;
+}
+
+function decodeCssEscapes(css: string): string {
+  if (!css.includes("\\")) return css;
+  return css.replace(/\\(?:([0-9a-fA-F]{1,6})\s?|([\s\S]))/g, (_m, hex, ch) => {
+    if (hex) {
+      const code = parseInt(hex, 16);
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+    }
+    return ch === "\n" || ch === "\r" || ch === "\f" ? "" : ch;
   });
-  // Event handlers, srcdoc, and dangerous URLs in attributes.
+}
+
+function cssUrlAllowed(target: string): boolean {
+  const value = target.trim().replace(/^['"]|['"]$/g, "").trim();
+  // Only same-document fragments (SVG paint servers) and inline
+  // raster images: no external loads, no data:text/html, no
+  // relative loads against the app origin.
+  return value.startsWith("#") || DATA_IMAGE_RE.test(value);
+}
+
+function cssDeclarationDangerous(prop: string, value: string): boolean {
+  const p = prop.trim().toLowerCase();
+  if (p === "behavior" || p === "-moz-binding") return true;
+  const v = value.toLowerCase();
+  if (/expression\s*\(|javascript:|vbscript:/.test(v)) return true;
+  for (const match of value.matchAll(/url\(\s*([^)]*)\)/gi)) {
+    if (!cssUrlAllowed(match[1])) return true;
+  }
+  // An unterminated url( is dropped by browsers; drop it here too
+  // rather than guess where it ends.
+  if (/url\(/i.test(value) && !/url\([^)]*\)/i.test(value)) return true;
+  return false;
+}
+
+/** Remove external-load / scriptable CSS. Safe CSS is returned
+ *  byte-for-byte (removals only, no reformatting). */
+function cleanCss(css: string): string {
+  let out = decodeCssEscapes(css);
+  out = out.replace(/@import\b[^;{]*(?:;|$)/gi, "");
+  out = out.replace(/@font-face\b[^{]*\{(?:[^{}]|\{[^{}]*\})*\}/gi, "");
   out = out.replace(
-    /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-    "",
-  );
-  out = out.replace(/\s+srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
-  out = out.replace(
-    /(\s(?:href|src|xlink:href|action|formaction|poster|background)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,
-    (_m, prefix, dq, sq, bare) => {
-      const value = String(dq ?? sq ?? bare ?? "").trim();
-      // Browsers ignore whitespace/control chars inside the scheme.
-      // eslint-disable-next-line no-control-regex
-      const compact = value.replace(/[\s\u0000-\u0020]+/g, "").toLowerCase();
-      if (
-        compact.startsWith("javascript:") ||
-        compact.startsWith("vbscript:") ||
-        compact.startsWith("data:text/html")
-      ) {
-        return `${prefix}"#"`;
-      }
-      return _m;
-    },
-  );
-  // style="" with expression/javascript.
-  out = out.replace(
-    /(\sstyle\s*=\s*)(?:"([^"]*)"|'([^']*)')/gi,
-    (m, prefix, dq, sq) => {
-      const value = String(dq ?? sq ?? "");
-      if (/expression\s*\(|javascript:|vbscript:|behavior\s*:/i.test(value)) {
-        return `${prefix}""`;
-      }
-      return m;
-    },
+    /(^|[;{])(\s*)([-\w]+)(\s*:\s*)((?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*)(?=;|\}|$)/g,
+    (whole, lead, _ws, prop, _colon, value) =>
+      cssDeclarationDangerous(prop, value) ? `${lead}` : whole,
   );
   return out;
+}
+
+interface ParsedAttr {
+  name: string; // lowercased
+  value: string | null; // null = boolean attribute, no value written
+}
+
+function serializeAttrs(
+  tag: string,
+  attrs: ParsedAttr[],
+): string {
+  const allowed = TAG_ATTRS[tag];
+  const seen = new Set<string>();
+  let out = "";
+  let targetBlank = false;
+  let relEmitted = false;
+  for (const attr of attrs) {
+    const name = attr.name;
+    if (seen.has(name)) continue; // browsers keep the first
+    seen.add(name);
+    const isAria = /^aria-[a-z-]+$/.test(name);
+    const isData = /^data-[a-z0-9-]+$/.test(name);
+    if (
+      !GLOBAL_ATTRS.has(name) &&
+      !allowed?.has(name) &&
+      !SVG_ATTRS.has(name) &&
+      !isAria &&
+      !isData
+    ) {
+      continue;
+    }
+    if (attr.value === null) {
+      out += ` ${CANONICAL_ATTR_CASE[name] ?? name}`;
+      continue;
+    }
+    let value = decodeEntities(attr.value);
+    if (name === "href" || name === "src" || name === "cite") {
+      const kind =
+        tag === "use" ? "use" : name === "src" ? "src" : name === "cite" ? "cite" : "href";
+      const cleaned = cleanUrl(attr.value, kind);
+      if (cleaned === null) continue;
+      value = cleaned;
+    } else if (name === "style") {
+      value = cleanCss(value);
+      if (!value.trim()) continue;
+    } else if (name === "clip-path") {
+      // paint-server reference only: url(#id)
+      if (!/^\s*url\(\s*#[-\w]+\s*\)\s*$/.test(value)) continue;
+    }
+    if (name === "target" && value.trim().toLowerCase() === "_blank") {
+      targetBlank = true;
+    }
+    if (name === "rel") relEmitted = true;
+    out += ` ${CANONICAL_ATTR_CASE[name] ?? name}="${escapeAttr(value)}"`;
+  }
+  if (tag === "a" && targetBlank && !relEmitted) {
+    out += ` rel="noopener noreferrer"`;
+  }
+  return out;
+}
+
+/**
+ * Sanitize merchant HTML with the allowlist parser. Applied on save
+ * (settings/library), on load of stored templates, before template
+ * parsing, and again on the final rendered document.
+ */
+export function sanitizeCustomHtml(html: string): string {
+  return sanitizeHtml(String(html ?? "").slice(0, MAX_TEMPLATE_LENGTH));
+}
+
+function sanitizeHtml(input: string): string {
+  const out: string[] = [];
+  const stack: string[] = [];
+  const lower = input.toLowerCase();
+  let i = 0;
+  const n = input.length;
+
+  const closeThrough = (tag: string) => {
+    const at = stack.lastIndexOf(tag);
+    if (at === -1) return;
+    while (stack.length > at) {
+      const open = stack.pop()!;
+      out.push(`</${CANONICAL_TAG_CASE[open] ?? open}>`);
+    }
+  };
+
+  while (i < n) {
+    const lt = input.indexOf("<", i);
+    if (lt === -1) {
+      out.push(input.slice(i));
+      break;
+    }
+    if (lt > i) out.push(input.slice(i, lt));
+    i = lt;
+
+    // Comments, doctype, CDATA, processing instructions: dropped.
+    if (input.startsWith("<!--", i)) {
+      const end = input.indexOf("-->", i + 4);
+      i = end === -1 ? n : end + 3;
+      continue;
+    }
+    if (input.startsWith("<!", i) || input.startsWith("<?", i)) {
+      const end = input.indexOf(">", i + 2);
+      i = end === -1 ? n : end + 1;
+      continue;
+    }
+
+    const isEnd = input[i + 1] === "/";
+    const nameStart = i + (isEnd ? 2 : 1);
+    const nameMatch = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(input.slice(nameStart, nameStart + 64));
+    if (!nameMatch) {
+      // A "<" that does not open a tag is literal text.
+      out.push("&lt;");
+      i++;
+      continue;
+    }
+    const tag = nameMatch[0].toLowerCase();
+    let j = nameStart + nameMatch[0].length;
+
+    if (isEnd) {
+      const gt = input.indexOf(">", j);
+      i = gt === -1 ? n : gt + 1;
+      if (ALLOWED_TAGS.has(tag) && !VOID_TAGS.has(tag)) closeThrough(tag);
+      continue;
+    }
+
+    // Parse attributes until ">" or "/>".
+    const attrs: ParsedAttr[] = [];
+    let selfClosing = false;
+    let selfClosingSpace = false;
+    let closed = false;
+    while (j < n) {
+      while (j < n && /\s/.test(input[j])) j++;
+      if (j >= n) break;
+      if (input[j] === ">") {
+        j++;
+        closed = true;
+        break;
+      }
+      if (input[j] === "/") {
+        if (input[j + 1] === ">") {
+          selfClosing = true;
+          selfClosingSpace = /\s/.test(input[j - 1] ?? "");
+          closed = true;
+          j += 2;
+          break;
+        }
+        j++; // stray slash between attributes
+        continue;
+      }
+      const attrStart = j;
+      while (j < n && !/[\s=/>]/.test(input[j])) j++;
+      const attrName = input.slice(attrStart, j).toLowerCase();
+      if (!attrName) {
+        j++;
+        continue;
+      }
+      while (j < n && /\s/.test(input[j])) j++;
+      let value: string | null = null;
+      if (input[j] === "=") {
+        j++;
+        while (j < n && /\s/.test(input[j])) j++;
+        const quote = input[j];
+        if (quote === '"' || quote === "'") {
+          const end = input.indexOf(quote, j + 1);
+          value = end === -1 ? input.slice(j + 1) : input.slice(j + 1, end);
+          j = end === -1 ? n : end + 1;
+        } else {
+          const valueStart = j;
+          while (j < n && !/[\s>]/.test(input[j])) j++;
+          value = input.slice(valueStart, j);
+          // <img src=x/onerror=...> — browsers fold the slash into
+          // the unquoted value, but other parsers may not; truncate
+          // at a smuggled handler so it can never re-emerge.
+          const smuggled = value.search(/\/on[a-z]+\s*=/i);
+          if (smuggled !== -1) value = value.slice(0, smuggled);
+          if (value.endsWith("/") && input[j] === ">") {
+            value = value.slice(0, -1);
+            selfClosing = true;
+          }
+        }
+      }
+      attrs.push({ name: attrName, value });
+    }
+    i = j;
+    if (!closed) break; // unterminated tag at EOF: dropped
+
+    if (DROP_WITH_CONTENTS.has(tag)) {
+      if (!selfClosing) {
+        // Consume raw contents up to the matching close tag.
+        const closeAt = lower.indexOf(`</${tag}`, i);
+        if (closeAt === -1) {
+          i = n;
+        } else {
+          const gt = input.indexOf(">", closeAt);
+          i = gt === -1 ? n : gt + 1;
+        }
+      }
+      continue;
+    }
+    if (!ALLOWED_TAGS.has(tag)) {
+      // Unknown/disallowed element: drop the tag, keep its (separately
+      // sanitized) children. Void disallowed tags (input, embed,
+      // link, meta, base, frame) simply vanish.
+      continue;
+    }
+
+    const canonical = CANONICAL_TAG_CASE[tag] ?? tag;
+    if (tag === "style") {
+      // Raw-text element: contents are CSS, cleaned and re-emitted.
+      let css = "";
+      if (!selfClosing) {
+        const closeAt = lower.indexOf("</style", i);
+        css = closeAt === -1 ? input.slice(i) : input.slice(i, closeAt);
+        if (closeAt === -1) {
+          i = n;
+        } else {
+          const gt = input.indexOf(">", closeAt);
+          i = gt === -1 ? n : gt + 1;
+        }
+      }
+      // CSS never needs a literal "<"; escaping it keeps markup
+      // smuggled into a style block from re-emerging as tags.
+      const clean = cleanCss(css)
+        .replace(/<[^>]*>/g, "")
+        .replaceAll("<", "\\3c ");
+      if (clean.trim()) out.push(`<style>${clean}</style>`);
+      continue;
+    }
+
+    out.push(`<${canonical}${serializeAttrs(tag, attrs)}${selfClosing && (VOID_TAGS.has(tag) || SVG_SHAPE_TAGS.has(tag)) ? `${selfClosingSpace ? " " : ""}/` : ""}>`);
+    if (VOID_TAGS.has(tag)) continue;
+    if (selfClosing && SVG_SHAPE_TAGS.has(tag)) continue;
+    // A self-closing slash on a normal HTML element is ignored by
+    // browsers (<div/> stays open); mirror that so the serialized
+    // tree matches what a browser would build.
+    stack.push(tag);
+  }
+
+  while (stack.length) {
+    const tag = stack.pop()!;
+    out.push(`</${CANONICAL_TAG_CASE[tag] ?? tag}>`);
+  }
+  return out.join("");
 }
 
 function escapeHtml(value: string): string {
@@ -154,17 +580,8 @@ function applyFilter(
   const str = value === undefined || value === null ? "" : String(value);
   switch (name.trim()) {
     case "money": {
-      const n = Number(str);
-      if (!Number.isFinite(n)) return str;
       const currency = String(lookup(context, "order.currency") ?? "");
-      try {
-        return new Intl.NumberFormat("en", {
-          style: "currency",
-          currency: currency || "USD",
-        }).format(n);
-      } catch {
-        return `${currency} ${n.toFixed(2)}`.trim();
-      }
+      return formatMoney(str, currency || "USD");
     }
     case "date": {
       const d = new Date(str);
@@ -510,7 +927,12 @@ export function renderCustomTemplate(
   context: TemplateContext,
 ): string {
   const nodes = parseCustomTemplate(sanitizeCustomHtml(template));
-  return renderNodes(nodes, context, { steps: 0 });
+  const rendered = renderNodes(nodes, context, { steps: 0 });
+  // Final-render clean: raw *_html / barcode values and URLs built
+  // from substituted variables get the same allowlist treatment as
+  // the template itself. Rendered output can exceed the template
+  // length cap (line items, barcode/QR SVG), so use a larger bound.
+  return sanitizeHtml(rendered.slice(0, MAX_RENDERED_LENGTH));
 }
 
 /** Variable reference shown in the editor. */

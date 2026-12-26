@@ -9,7 +9,7 @@ import {
   type BlockTemplate, type BlockType,
 } from "../lib/block-template";
 import { renderCustomTemplate } from "../lib/custom-template";
-import { customTemplateContext } from "../lib/documents";
+import { customTemplateContext, printCspMeta } from "../lib/documents";
 import { SAMPLE_ORDER, SAMPLE_ORDER_40 } from "../lib/sample-order";
 import { DEFAULT_TEMPLATE_SETTINGS, PAPER_OPTIONS, isDocumentType } from "../lib/types";
 import type { PrintOrder, SavedCustomTemplate, TemplateSettings } from "../lib/types";
@@ -109,7 +109,9 @@ export function VisualTemplateEditor({ template, settings: rawSettings, realOrde
     : previewKind === "real" && realOrder ? realOrder : SAMPLE_ORDER;
   const previewHtml = useMemo(() => {
     try {
-      return renderCustomTemplate(compileBlockTemplate(doc),
+      // PRINT_DOCUMENT_CSP meta + sandboxed iframe: preview HTML
+      // can never run script or load external resources.
+      return printCspMeta() + renderCustomTemplate(compileBlockTemplate(doc),
         customTemplateContext(previewOrder, settings, {}, {}, undefined, documentType));
     } catch (e) { return `<p>Preview error: ${String(e)}</p>`; }
   }, [doc, previewOrder, settings, documentType]);
@@ -192,7 +194,7 @@ export function VisualTemplateEditor({ template, settings: rawSettings, realOrde
               <option value="stress">40 items, long address</option>
             </select>
           </div>
-          <iframe title="Template preview" srcDoc={previewHtml}
+          <iframe title="Template preview" sandbox="" srcDoc={previewHtml}
             style={{ width: "100%", height: 560, border: "1px solid #e3e6ea",
               borderRadius: 10, background: "#fff", marginTop: 8 }} />
         </div>

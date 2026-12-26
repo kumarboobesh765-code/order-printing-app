@@ -5,8 +5,11 @@ import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { ensureShop } from "../lib/settings.server";
-import { effectivePlan } from "../lib/billing.server";
-import { featureGateMessage } from "../config/plans";
+import {
+  planAccessForShop,
+  syncPlanAccessFromBilling,
+} from "../lib/billing.server";
+import { automationActionGate, planFeatureGate } from "../lib/billing";
 import {
   autoDb, ensureAutomations, retryAutomationRun, runAutomationsForEvent,
   syncLegacyShopFields,
@@ -18,11 +21,12 @@ import {
 } from "../lib/automations";
 import { fetchOrdersByIds, fetchQueueOrders } from "../lib/orders.server";
 import { queueManualEmail, retryDueEmailMessages } from "../lib/email-messages.server";
-import { emailConfigured } from "../lib/email.server";
+import { emailConfigured, emailSetupError } from "../lib/email.server";
 import { PrintStation } from "../components/print-station";
 import { loader as stationLoader } from "./app.station";
 import { PageIntro, PaperOptions, checkedProp, disabledProp, documentLabel, eventChecked, eventValue, formatDateTime } from "../components/ui";
 import { DOCUMENT_TYPES, type DocumentType } from "../lib/types";
+import { getPdfAvailability } from "../lib/pdf-availability.server";
 
 // Automations: When this happens, if these conditions match, do
 // this. Print station lives here as a tab (same component/route).
@@ -48,10 +52,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   const emails = await emailDb.emailMessage.findMany({
     where: { shopId: shop.id }, orderBy: { createdAt: "desc" }, take: 20 });
   const station = tab === "station" ? await stationLoader({ request } as never) : null;
+  const pdfAvailable = (await getPdfAvailability()).available;
   return {
+    pdfAvailable,
     tab, station,
-    automationsGate: featureGateMessage(effectivePlan(shop), "automations"),
+    automationsGate: planFeatureGate(planAccessForShop(shop), "automations"),
     emailConfigured: emailConfigured(),
+    emailSetupError: emailSetupError(),
     emailSettings: {
       subject: (shop as { emailSubject?: string }).emailSubject ?? "",
       message: (shop as { emailMessage?: string }).emailMessage ?? "",
@@ -86,32 +93,43 @@ async function factsForOrder(admin: never, query: string) {
     orderId: order.id, orderName: order.name, refundId: order.refunds[0]?.id ?? null,
     occurrenceId: order.refunds[0]?.id ?? "", email: order.email,
     financialStatus: order.financialStatus, isCod: order.isCod,
-    country: "", tags: order.tags, total: order.total,
-    shippingMethod: order.courier ?? "", locationId: "",
+    country: order.shippingCountryCode ?? "", tags: order.tags, total: order.total,
+    shippingMethod: order.courier ?? "", locationId: order.locationId ?? "",
   };
 }
 
 export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
+  const { admin, session, billing } = await authenticate.admin(request);
   const shop = await ensureShop(session.shop);
   await ensureAutomations(shop as never);
   const form = await request.formData();
   const intent = String(form.get("intent") ?? "");
   const id = String(form.get("automationId") ?? "");
   try {
-    const plan = effectivePlan(shop);
+    // Fresh server plan check for every paid action below.
+    const access = await syncPlanAccessFromBilling(billing, shop);
     if (intent === "toggle") {
       const rule = await autoDb.automation.findFirst({ where: { id, shopId: shop.id } });
       if (!rule) return { error: "Rule not found for this shop." };
       // Legacy auto-print stays on every plan; all other rules and
       // auto-email are Pro. Turning a rule off is always allowed.
       if (form.get("enabled") === "on" && rule.sourceKey !== "legacy:auto-print") {
-        const gate = featureGateMessage(plan,
+        const gate = planFeatureGate(access,
           rule.sourceKey === "legacy:auto-email" ? "autoEmail" : "automations");
         if (gate) return { error: gate };
+        for (const ruleAction of parseActions(rule.actionsJson)) {
+          const actionGate = automationActionGate(access, ruleAction.type);
+          if (actionGate) return { error: actionGate };
+        }
       }
+      const turningOn = form.get("enabled") === "on";
       await autoDb.automation.update({ where: { id },
-        data: { enabled: form.get("enabled") === "on" } });
+        data: { enabled: turningOn,
+          // Stamp when turned on (cron reconciliation boundary);
+          // turning off clears it, re-on stamps fresh.
+          enabledAt: turningOn
+            ? (rule.enabled && rule.enabledAt ? rule.enabledAt : new Date())
+            : null } });
       await syncLegacyShopFields(shop.id);
       return { ok: `Rule ${form.get("enabled") === "on" ? "turned on" : "turned off"}.` };
     }
@@ -123,7 +141,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { ok: "Rule deleted." };
     }
     if (intent === "save-rule") {
-      const gate = featureGateMessage(plan, "automations");
+      const gate = planFeatureGate(access, "automations");
       if (gate) return { error: gate };
       const name = String(form.get("name") ?? "").trim().slice(0, 120);
       const event = String(form.get("event") ?? "") as AutomationEvent;
@@ -141,16 +159,25 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         documentTypes: form.getAll("documentTypes").map(String),
         paperSize: form.get("paperSize") }]);
       if (!actions.length) return { error: "Choose what the rule does." };
+      for (const ruleAction of actions) {
+        const actionGate = automationActionGate(access, ruleAction.type);
+        if (actionGate) return { error: actionGate };
+      }
+      const enabled = form.get("enabled") === "on";
       const data = { name, event,
         conditionsJson: JSON.stringify(conditions),
         actionsJson: JSON.stringify(actions),
-        enabled: form.get("enabled") === "on" };
+        enabled };
       if (id) {
         const rule = await autoDb.automation.findFirst({ where: { id, shopId: shop.id } });
         if (!rule) return { error: "Rule not found for this shop." };
-        await autoDb.automation.update({ where: { id }, data });
+        await autoDb.automation.update({ where: { id }, data: { ...data,
+          enabledAt: enabled
+            ? (rule.enabled && rule.enabledAt ? rule.enabledAt : new Date())
+            : null } });
       } else {
-        await autoDb.automation.create({ data: { shopId: shop.id, ...data } });
+        await autoDb.automation.create({ data: { shopId: shop.id, ...data,
+          enabledAt: enabled ? new Date() : null } });
       }
       await syncLegacyShopFields(shop.id);
       return { ok: "Rule saved." };
@@ -179,16 +206,22 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         : { error: `Retry: ${result?.message ?? "failed"}` };
     }
     if (intent === "email-settings") {
-      const gate = featureGateMessage(plan, "autoEmail");
+      const gate = planFeatureGate(access, "autoEmail");
       if (gate) return { error: gate };
       await emailDb.shop.update({ where: { id: shop.id }, data: {
         emailSubject: String(form.get("emailSubject") ?? "").slice(0, 200),
         emailMessage: String(form.get("emailMessage") ?? "").slice(0, 4000),
-        emailAttachPdf: form.get("emailAttachPdf") === "on" } });
+        // While PDF is down the switch is hidden; preserve the
+        // merchant's saved preference instead of erasing it.
+        emailAttachPdf: (await getPdfAvailability()).available
+          ? form.get("emailAttachPdf") === "on"
+          : ((shop as { emailAttachPdf?: boolean }).emailAttachPdf ?? false) } });
       return { ok: "Email settings saved." };
     }
     if (intent === "manual-email") {
-      if (!emailConfigured()) return { error: "Email is not set up yet, so nothing was sent. Use the chat bubble if you need help." };
+      const gate = planFeatureGate(access, "autoEmail");
+      if (gate) return { error: gate };
+      if (!emailConfigured()) return { error: emailSetupError() ?? "Email is not set up yet, so nothing was sent." };
       const facts = await factsForOrder(admin as never,
         String(form.get("orderQuery") ?? ""));
       if (!facts?.email) return { error: "Order not found or it has no customer email." };
@@ -200,7 +233,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
       return { ok: `Email for ${facts.orderName}: ${status}.` };
     }
     if (intent === "retry-emails") {
-      if (!emailConfigured()) return { error: "Email is not set up yet, so queued emails cannot be sent." };
+      const gate = planFeatureGate(access, "autoEmail");
+      if (gate) return { error: gate };
+      if (!emailConfigured()) return { error: emailSetupError() ?? "Email is not set up yet, so queued emails cannot be sent." };
       const sent = await retryDueEmailMessages(shop.id);
       return { ok: `Retried queued emails — ${sent} sent.` };
     }
@@ -381,7 +416,7 @@ export default function AutomationsPage() {
           <s-section heading="Email"
             subheading={data.emailConfigured
               ? "Send invoices and other documents to customers by email."
-              : "Email is not set up yet. You can save your wording below, but sending is turned off until email is ready."}>
+              : `${data.emailSetupError ?? "Email is not set up yet."} You can save your wording below, but sending is turned off until email is ready.`}>
             <s-stack gap="base">
               <Form method="post">
                 <input type="hidden" name="intent" value="email-settings" />
@@ -390,9 +425,15 @@ export default function AutomationsPage() {
                     name="emailSubject" value={data.emailSettings.subject} />
                   <s-text-area label="Message" name="emailMessage"
                     value={data.emailSettings.message} rows={5} />
-                  <s-switch label="Attach a PDF copy (emails wait until the PDF is ready)"
-                    name="emailAttachPdf" value="on"
-                    {...checkedProp(data.emailSettings.attachPdf)} />
+                  {data.pdfAvailable ? (
+                    <s-switch label="Attach a PDF copy"
+                      name="emailAttachPdf" value="on"
+                      {...checkedProp(data.emailSettings.attachPdf)} />
+                  ) : (
+                    <s-text color="subdued">
+                      Invoice emails send without a PDF attachment right now.
+                    </s-text>
+                  )}
                   <s-button type="submit" variant="primary">Save email settings</s-button>
                 </s-stack>
               </Form>

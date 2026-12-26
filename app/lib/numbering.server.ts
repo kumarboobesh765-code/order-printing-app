@@ -4,6 +4,14 @@
 // invoiceNumberStart and only moves forward; changing the prefix later
 // keeps already-issued numbers (stored prefix) and applies the new
 // prefix to newly allocated ones.
+//
+// Retention (Phase 3): cancelling an order never frees its number —
+// it stays that order's forever (cancelledAt stamps it), and no other
+// order is ever issued the same formatted number. Allocation checks
+// formatted numbers from BOTH systems (legacy + GST, all financial
+// years) under a shop-row lock and skips taken ones, so a series
+// reset or a legacy<->GST switch cannot reissue a cancelled (or any)
+// order's number. DB unique indexes back this up.
 import db from "../db.server";
 import { formatInvoiceNumber } from "./documents";
 import {
@@ -12,6 +20,7 @@ import {
   validateSeriesPrefix,
 } from "./gst";
 import { loadGstContext } from "./gst.server";
+import { nextAvailableSequence } from "./numbering";
 import type { PrintOrder, TemplateSettings } from "./types";
 
 // GST numbering (Phase 4) uses narrow DB interfaces like the other
@@ -24,18 +33,35 @@ interface NumberAssignmentRow {
   createdAt?: Date;
 }
 interface SeriesTx {
+  $queryRaw: (
+    strings: TemplateStringsArray,
+    ...values: unknown[]
+  ) => Promise<unknown>;
   numberSeries: {
     upsert: (args: unknown) => Promise<{ nextNumber: number }>;
     update: (args: unknown) => Promise<{ nextNumber: number }>;
   };
   numberAssignment: {
     create: (args: unknown) => Promise<NumberAssignmentRow>;
+    findMany: (args: unknown) => Promise<NumberAssignmentRow[]>;
+  };
+  invoiceNumberAssignment: {
+    findMany: (
+      args: unknown,
+    ) => Promise<Array<{ prefix: string; number: number }>>;
+    create: (
+      args: unknown,
+    ) => Promise<{ prefix: string; number: number }>;
   };
 }
 interface NumberingDb {
   numberAssignment: {
     findMany: (args: unknown) => Promise<NumberAssignmentRow[]>;
     findFirst: (args: unknown) => Promise<NumberAssignmentRow | null>;
+    updateMany: (args: unknown) => Promise<{ count: number }>;
+  };
+  invoiceNumberAssignment: {
+    updateMany: (args: unknown) => Promise<{ count: number }>;
   };
   document: {
     findFirst: (args: unknown) => Promise<{ number: string | null } | null>;
@@ -50,6 +76,65 @@ function isUniqueConflict(error: unknown): boolean {
     error !== null &&
     (error as { code?: string }).code === "P2002"
   );
+}
+
+/** Serialize numbering allocation per shop (legacy and GST paths
+ *  both take this lock, so they can never race into the same
+ *  formatted number). Caller must be inside a transaction. */
+async function lockShopForNumbering(
+  tx: SeriesTx,
+  shopId: string,
+): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "Shop" WHERE "id" = ${shopId} FOR UPDATE`;
+}
+
+/** Every formatted number already issued for this shop + document
+ *  type, from both numbering systems and all financial years —
+ *  including cancelled orders' numbers, which stay taken forever. */
+async function takenFormattedNumbers(
+  tx: SeriesTx,
+  shopId: string,
+  documentType: "invoice" | "credit_note",
+): Promise<Set<string>> {
+  const gstRows = await tx.numberAssignment.findMany({
+    where: { shopId, documentType },
+    select: { formattedNumber: true },
+  });
+  const taken = new Set(gstRows.map((row) => row.formattedNumber));
+  if (documentType === "invoice") {
+    const legacyRows = await tx.invoiceNumberAssignment.findMany({
+      where: { shopId },
+      select: { prefix: true, number: true },
+    });
+    for (const row of legacyRows) {
+      taken.add(formatInvoiceNumber(row.prefix, row.number));
+    }
+  }
+  return taken;
+}
+
+/**
+ * Stamp an order's invoice/credit-note numbers as retained after
+ * cancellation. The assignments are never deleted or freed: the
+ * number stays this order's, and allocation skips it for every
+ * other order. Idempotent (first cancellation stamp wins).
+ */
+export async function retainInvoiceNumbersForCancelledOrder(
+  shopId: string,
+  orderId: string,
+  cancelledAt: Date = new Date(),
+): Promise<void> {
+  if (!orderId) return;
+  await Promise.all([
+    numberingDb.invoiceNumberAssignment.updateMany({
+      where: { shopId, orderId, cancelledAt: null },
+      data: { cancelledAt },
+    }),
+    numberingDb.numberAssignment.updateMany({
+      where: { shopId, orderId, cancelledAt: null },
+      data: { cancelledAt },
+    }),
+  ]);
 }
 
 /**
@@ -86,6 +171,7 @@ async function allocateGstNumber(input: {
   };
   try {
     const row = await numberingDb.$transaction(async (tx) => {
+      await lockShopForNumbering(tx, input.shopId);
       const series = await tx.numberSeries.upsert({
         where: seriesWhere,
         create: {
@@ -103,11 +189,26 @@ async function allocateGstNumber(input: {
           data: { nextNumber: input.start },
         });
       }
-      const bumped = await tx.numberSeries.update({
+      // Skip formatted numbers already issued to another order
+      // (cancelled orders included, other financial years and the
+      // legacy system included): burn sequence values, never
+      // reissue. The series counter jumps past the skipped range.
+      const taken = await takenFormattedNumbers(
+        tx,
+        input.shopId,
+        input.documentType,
+      );
+      const firstCandidate = Math.max(series.nextNumber, input.start);
+      const number = nextAvailableSequence(
+        input.prefix.trim(),
+        firstCandidate,
+        taken,
+        formatSeriesNumber,
+      );
+      await tx.numberSeries.update({
         where: seriesWhere,
-        data: { nextNumber: { increment: 1 } },
+        data: { nextNumber: number + 1 },
       });
-      const number = bumped.nextNumber - 1;
       const formattedNumber = formatSeriesNumber(input.prefix, number);
       if (formattedNumber.length > 16) {
         throw new Error(
@@ -251,9 +352,10 @@ async function assignGstCreditNoteNumbers(
 
 /**
  * Assign invoiceNumber on each order in place. No-op when no prefix is
- * configured. Safe under concurrency: unique (shop, order) prevents
- * duplicate allocation for an order, unique (shop, number) prevents two
- * orders sharing a number — conflicts retry with the next number.
+ * configured. An order that already has a number (legacy or GST,
+ * cancelled or not) keeps it. New allocations run under the shop
+ * lock and skip every formatted number already issued to another
+ * order, so a number is never reissued.
  */
 export async function assignInvoiceNumbers(
   shopId: string,
@@ -276,14 +378,9 @@ export async function assignInvoiceNumbers(
   const prefix = settings.invoiceNumberPrefix.trim();
   if (!prefix || eligible.length === 0) return;
 
-  const existing = await db.invoiceNumberAssignment.findMany({
-    where: { shopId, orderId: { in: eligible.map((o) => o.id) } },
-  });
-  const byOrderId = new Map(existing.map((row) => [row.orderId, row]));
-  for (const order of eligible) {
-    const row = byOrderId.get(order.id);
-    if (row) order.invoiceNumber = formatInvoiceNumber(row.prefix, row.number);
-  }
+  // Existing numbers from either system win (incl. GST numbers
+  // issued before GST was turned off, and cancelled orders').
+  await loadAssignedNumbers(shopId, eligible);
 
   const pending = eligible.filter((o) => !o.invoiceNumber);
   if (pending.length === 0) return;
@@ -297,22 +394,28 @@ export async function assignInvoiceNumbers(
   for (const order of pending) {
     for (let attempt = 0; attempt < 20; attempt++) {
       try {
-        const row = await db.invoiceNumberAssignment.create({
-          data: { shopId, orderId: order.id, number: next, prefix },
+        const row = await numberingDb.$transaction(async (tx) => {
+          await lockShopForNumbering(tx, shopId);
+          const taken = await takenFormattedNumbers(tx, shopId, "invoice");
+          const number = nextAvailableSequence(
+            prefix,
+            next,
+            taken,
+            formatInvoiceNumber,
+          );
+          return tx.invoiceNumberAssignment.create({
+            data: { shopId, orderId: order.id, number, prefix },
+          });
         });
         order.invoiceNumber = formatInvoiceNumber(row.prefix, row.number);
         next = row.number + 1;
         break;
       } catch {
         // Unique conflict: either this order was allocated concurrently
-        // (reuse it) or the number was taken (move to the next).
-        const raced = await db.invoiceNumberAssignment.findUnique({
-          where: { shopId_orderId: { shopId, orderId: order.id } },
-        });
-        if (raced) {
-          order.invoiceNumber = formatInvoiceNumber(raced.prefix, raced.number);
-          break;
-        }
+        // (reuse its number — it stays the order's) or the sequence
+        // value was taken (move to the next).
+        await loadAssignedNumbers(shopId, [order]);
+        if (order.invoiceNumber) break;
         next += 1;
       }
     }

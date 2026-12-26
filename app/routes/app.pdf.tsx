@@ -1,10 +1,17 @@
 import type { ActionFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
-import { ensureShop, getMonthlyUsage, parseTemplateSettings } from "../lib/settings.server";
+import { ensureShop, parseTemplateSettings } from "../lib/settings.server";
+import { releaseOrderUsage, reserveOrderUsage } from "../lib/usage.server";
 import { resolveTemplateSelection, templateIdsFromForm } from "../lib/printable-templates";
-import { syncPlanFromBilling } from "../lib/billing.server";
+import { syncPlanAccessFromBilling } from "../lib/billing.server";
+import { paidDocumentGate, planFeatureGate } from "../lib/billing";
 import { createPdfBatch } from "../lib/documents-service.server";
-import { MAX_BATCH_SIZE, featureGateMessage } from "../config/plans";
+import { MAX_BATCH_SIZE } from "../config/plans";
+import { batchSelectionError } from "../lib/orders-page";
+import {
+  getPdfAvailability,
+  PDF_UNAVAILABLE_MESSAGE,
+} from "../lib/pdf-availability.server";
 import { isDocumentType, isPaperSize, type DocumentType, type PickListMode, type SortBy } from "../lib/types";
 
 // Queue PDF generation (combined / separate ZIP / single). Always
@@ -16,7 +23,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const form = await request.formData();
   const modeRaw = String(form.get("mode") ?? "combined");
   const mode = modeRaw === "separate" ? "separate" : modeRaw === "single" ? "single" : "combined";
-  const orderIds = [...new Set(form.getAll("orderIds").map(String))].slice(0, MAX_BATCH_SIZE);
+  const orderIds = [...new Set(form.getAll("orderIds").map(String))];
+  const tooMany = batchSelectionError(orderIds.length, MAX_BATCH_SIZE, "queued");
+  if (tooMany) return Response.json({ error: tooMany }, { status: 400 });
   if (!orderIds.length) return Response.json({ error: "No orders selected." }, { status: 400 });
   const documents = form.getAll("documents").map(String).filter(isDocumentType) as DocumentType[];
   const templateIds = templateIdsFromForm(form);
@@ -24,14 +33,26 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   const selection = resolveTemplateSelection(settings, {
     documents: documents.length || templateIds.length ? documents : ["invoice"], templateIds });
   if (selection.error) return Response.json({ error: selection.error }, { status: 400 });
-  const plan = await syncPlanFromBilling(billing, shop);
-  const gate = featureGateMessage(plan, "pdfBulk");
+  const access = await syncPlanAccessFromBilling(billing, shop);
+  const plan = access.plan;
+  const gate = planFeatureGate(access, "pdfBulk") ??
+    paidDocumentGate(access, {
+      documents: selection.documents,
+      gstEnabled: Boolean(settings.gst?.enabled),
+      templates: selection.templates,
+    });
   if (gate) return Response.json({ error: gate }, { status: 403 });
-  if (plan.monthlyOrderLimit !== null) {
-    const usage = await getMonthlyUsage(shop.id);
-    if (usage + orderIds.length > plan.monthlyOrderLimit) {
-      return Response.json({ error: `${plan.name} plan limit reached: ${usage} of ${plan.monthlyOrderLimit} orders used this month.` }, { status: 403 });
-    }
+  const availability = await getPdfAvailability();
+  if (!availability.available) {
+    return Response.json({ error: PDF_UNAVAILABLE_MESSAGE }, { status: 503 });
+  }
+  // Reserve usage when the PDF batch is prepared (queued), once
+  // per order per calendar month; repeats already counted are free.
+  const reservation = await reserveOrderUsage({
+    shopId: shop.id, orderIds, limit: plan.monthlyOrderLimit, source: "pdf",
+  });
+  if (!reservation.allowed) {
+    return Response.json({ error: `${plan.name} plan limit reached: ${reservation.used} of ${plan.monthlyOrderLimit} orders used this month.` }, { status: 403 });
   }
   const paperRaw = String(form.get("paperSize") ?? "a4");
   try {
@@ -49,6 +70,7 @@ export const action = async ({ request }: ActionFunctionArgs) => {
         ? "Generating in the background — track progress on the Documents page."
         : "PDF queued — see the Documents page to download." });
   } catch (e) {
+    await releaseOrderUsage(shop.id, reservation.newUsageIds).catch(() => undefined);
     return Response.json({ error: e instanceof Error ? e.message : "Could not queue PDF generation." }, { status: 503 });
   }
 };

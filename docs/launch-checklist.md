@@ -33,7 +33,9 @@ against current Shopify docs at submission (requirements change).
 - ⏳ Final app name **Prinvera** (chosen 2026-12-25; prinvera.com/.app
   available at check, not bought; not legal trademark clearance.
   Packora rejected — close packaging/printing conflicts); icon 1200×1200;
-  screenshots 1600×900 (no prices in images); demo video.
+  5 listing screenshots exist as polished mockups — retake from the
+  live dev store at 1600×900 (no prices in images) before submission;
+  demo video.
 - ⏳ Privacy policy final review (draft at `/privacy`), support
   email set (`SUPPORT_EMAIL`), emergency contact in dashboard.
 - ✅ Support page `/support`; Help in Settings.
@@ -49,8 +51,10 @@ against current Shopify docs at submission (requirements change).
   secret; shops/plans/usage/failed jobs/health, no customer data).
 - ⏳ Paid always-on hosting + PDF worker (Render ~$25/mo 2GB
   worker checked 2026-12-23) + R2 storage — Ajith approval.
-  Until then PDFs queue with a clear failure reason; browser
-  printing works. Do not advertise PDF speed we cannot deliver.
+  Until then PDF buttons/claims are hidden, new PDF jobs are
+  refused with a clear reason (never queued forever), invoice
+  emails send without an attachment, and browser printing works.
+  Do not submit claiming PDF until the worker is live.
 - ⏳ Database backups: enable Neon/Render backups; do one tested
   restore into a scratch database and record date/result here.
 - ⏳ CI workflow on GitHub (workflow permission) green:
